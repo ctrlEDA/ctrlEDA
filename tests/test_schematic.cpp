@@ -2283,6 +2283,29 @@ TEST_CASE("The value of a part stands beside the pins that leave it downwards, n
     REQUIRE(symbolTexts(part).value.x == part.position.x - fromMm(3.81));
 }
 
+TEST_CASE("The texts of a connector of two pins stand over and under it, not on its wires") {
+    Schematic sheet;
+    SymbolDef plug;
+    plug.name = "PLUG";
+    SymbolGraphic body;
+    body.kind = SymbolGraphic::Kind::Rect;
+    body.a = {fromMm(-1.27), fromMm(1.27)};
+    body.b = {fromMm(1.27), fromMm(-3.81)};
+    plug.graphics.push_back(body);
+    for (const double y : {0.0, -2.54}) {
+        SymbolPin made;
+        made.number = y == 0 ? "1" : "2";
+        made.at = {fromMm(-5.08), fromMm(y)};
+        plug.pins.push_back(made);
+    }
+    SchSymbol part = makeSchSymbol(sheet, plug);
+    part.mirror = true;
+    part.position = {fromMm(50.8), fromMm(50.8)};
+    const SymbolTexts texts = symbolTexts(part);
+    REQUIRE(texts.reference.y > part.position.y + fromMm(1.27));
+    REQUIRE(texts.value.y < part.position.y - fromMm(3.81));
+}
+
 TEST_CASE("The standard frame has numbers along the top and letters down the sides, as KiCad's sheet") {
     Schematic sheet;
     sheet.frame = builtinFrame("Standard");

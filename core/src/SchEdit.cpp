@@ -187,7 +187,9 @@ SymbolTexts symbolTexts(const SchSymbol& symbol) {
         }
     }
     SymbolTexts texts;
-    texts.box = symbol.symbol.pins.size() > 2 || right - left > 6'000'000;
+    // Two pins on one side are a connector: beside it the text would lie on its wires.
+    const std::vector<SymbolPin>& ends = symbol.symbol.pins;
+    texts.box = ends.size() > 2 || right - left > 6'000'000 || (ends.size() == 2 && ends[0].angle == ends[1].angle);
     if (symbol.symbol.power) {
         texts.hasReference = false;
         texts.centred = true;
