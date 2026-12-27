@@ -2255,6 +2255,34 @@ TEST_CASE("A part named by no value takes the name of its symbol, and a part lyi
     REQUIRE(across.reference.x < std::max(a.x, b.x));
 }
 
+TEST_CASE("The value of a part stands beside the pins that leave it downwards, not on them") {
+    Schematic sheet;
+    SymbolDef pair;
+    pair.name = "PAIR";
+    SymbolGraphic body;
+    body.kind = SymbolGraphic::Kind::Rect;
+    body.a = {fromMm(-3.81), fromMm(2.54)};
+    body.b = {fromMm(3.81), fromMm(-2.54)};
+    pair.graphics.push_back(body);
+    const auto pin = [&](const char* number, double x, double y) {
+        SymbolPin made;
+        made.number = number;
+        made.at = {fromMm(x), fromMm(y)};
+        pair.pins.push_back(made);
+    };
+    pin("1", -2.54, -5.08);
+    pin("2", 2.54, -5.08);
+    pin("3", -5.08, 0);
+    SchSymbol part = makeSchSymbol(sheet, pair);
+    part.value = "BAV99";
+    part.position = {fromMm(50.8), fromMm(50.8)};
+    const SymbolTexts beside = symbolTexts(part);
+    REQUIRE(beside.value.x > part.position.x + fromMm(2.54));    // behind both
+    REQUIRE(beside.reference.x == part.position.x - fromMm(3.81));   // nothing leaves it upwards
+    part.symbol.pins[0].hidden = part.symbol.pins[1].hidden = true;
+    REQUIRE(symbolTexts(part).value.x == part.position.x - fromMm(3.81));
+}
+
 TEST_CASE("The standard frame has numbers along the top and letters down the sides, as KiCad's sheet") {
     Schematic sheet;
     sheet.frame = builtinFrame("Standard");

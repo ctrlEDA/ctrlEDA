@@ -192,10 +192,27 @@ SymbolTexts symbolTexts(const SchSymbol& symbol) {
         texts.hasReference = false;
         texts.centred = true;
         texts.box = false;
-        texts.value = isGroundSymbol(symbol.symbol) ? Point{symbol.position.x, bottom - 1'600'000} : Point{symbol.position.x, top + 500'000};
+        // A supply turned upside down hangs on its wire: its name stands under it, not on the wire.
+        const bool hanging = isGroundSymbol(symbol.symbol) || (top <= symbol.position.y && bottom < symbol.position.y);
+        texts.value = hanging ? Point{symbol.position.x, bottom - 1'600'000} : Point{symbol.position.x, top + 500'000};
     } else if (texts.box) {
-        texts.reference = {left, top + 600'000};
-        texts.value = {left, bottom - 1'800'000};
+        // From the left edge, or from behind the pins that leave the box where the text would stand.
+        const auto free = [&](const std::string& text, Coord size, double usual, bool over) {
+            const Coord wide = static_cast<Coord>(emText(text, strokeFace()).width * (size > 0 ? static_cast<double>(size) : usual));
+            std::vector<Coord> pins;
+            for (const SymbolPin& pin : symbol.symbol.pins) {
+                const Point end = symbolPoint(symbol, pin.at);
+                if (!pin.hidden && (over ? end.y > top : end.y < bottom)) pins.push_back(end.x);
+            }
+            std::sort(pins.begin(), pins.end());
+            Coord start = left;
+            for (Coord pin : pins) {
+                if (pin > start - 400'000 && pin < start + wide + 400'000) start = pin + 800'000;
+            }
+            return start;
+        };
+        texts.reference = {free(referenceText(symbol), symbol.referenceSize, 1.8e6, true), top + 600'000};
+        texts.value = {free(symbol.value, symbol.valueSize, 1.5e6, false), bottom - 1'800'000};
     } else if (symbol.symbol.pins.size() == 2 &&
                symbolPoint(symbol, symbol.symbol.pins[0].at).y == symbolPoint(symbol, symbol.symbol.pins[1].at).y) {
         // Lying across (turned a quarter): written over it, in the middle, as KiCad places the fields; on
