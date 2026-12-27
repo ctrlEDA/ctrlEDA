@@ -2255,6 +2255,57 @@ TEST_CASE("A part named by no value takes the name of its symbol, and a part lyi
     REQUIRE(across.reference.x < std::max(a.x, b.x));
 }
 
+TEST_CASE("The value of a part stands beside the pins that leave it downwards, not on them") {
+    Schematic sheet;
+    SymbolDef pair;
+    pair.name = "PAIR";
+    SymbolGraphic body;
+    body.kind = SymbolGraphic::Kind::Rect;
+    body.a = {fromMm(-3.81), fromMm(2.54)};
+    body.b = {fromMm(3.81), fromMm(-2.54)};
+    pair.graphics.push_back(body);
+    const auto pin = [&](const char* number, double x, double y) {
+        SymbolPin made;
+        made.number = number;
+        made.at = {fromMm(x), fromMm(y)};
+        pair.pins.push_back(made);
+    };
+    pin("1", -2.54, -5.08);
+    pin("2", 2.54, -5.08);
+    pin("3", -5.08, 0);
+    SchSymbol part = makeSchSymbol(sheet, pair);
+    part.value = "BAV99";
+    part.position = {fromMm(50.8), fromMm(50.8)};
+    const SymbolTexts beside = symbolTexts(part);
+    REQUIRE(beside.value.x > part.position.x + fromMm(2.54));    // behind both
+    REQUIRE(beside.reference.x == part.position.x - fromMm(3.81));   // nothing leaves it upwards
+    part.symbol.pins[0].hidden = part.symbol.pins[1].hidden = true;
+    REQUIRE(symbolTexts(part).value.x == part.position.x - fromMm(3.81));
+}
+
+TEST_CASE("The texts of a connector of two pins stand over and under it, not on its wires") {
+    Schematic sheet;
+    SymbolDef plug;
+    plug.name = "PLUG";
+    SymbolGraphic body;
+    body.kind = SymbolGraphic::Kind::Rect;
+    body.a = {fromMm(-1.27), fromMm(1.27)};
+    body.b = {fromMm(1.27), fromMm(-3.81)};
+    plug.graphics.push_back(body);
+    for (const double y : {0.0, -2.54}) {
+        SymbolPin made;
+        made.number = y == 0 ? "1" : "2";
+        made.at = {fromMm(-5.08), fromMm(y)};
+        plug.pins.push_back(made);
+    }
+    SchSymbol part = makeSchSymbol(sheet, plug);
+    part.mirror = true;
+    part.position = {fromMm(50.8), fromMm(50.8)};
+    const SymbolTexts texts = symbolTexts(part);
+    REQUIRE(texts.reference.y > part.position.y + fromMm(1.27));
+    REQUIRE(texts.value.y < part.position.y - fromMm(3.81));
+}
+
 TEST_CASE("The standard frame has numbers along the top and letters down the sides, as KiCad's sheet") {
     Schematic sheet;
     sheet.frame = builtinFrame("Standard");
