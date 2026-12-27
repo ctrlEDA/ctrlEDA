@@ -2007,6 +2007,47 @@ TEST_CASE("A differential pair is routed around what is in its way, through vias
     REQUIRE(!route::routeDiffPair(tight, pair).done);
 }
 
+TEST_CASE("Through vias pass a layer that keeps only tracks out") {
+    Board board;
+    board.copperLayers = 4;
+    board.setRectangularOutline(fromMm(20), fromMm(10));
+    const int net = board.addNet("A"), wall = board.addNet("B");
+    const auto pad = [&](const char* reference, double x) {
+        Footprint part;
+        part.reference = reference;
+        part.position = {fromMm(x), fromMm(5)};
+        Pad p;
+        p.name = "1";
+        p.width = p.height = fromMm(1);
+        p.net = net;
+        part.pads.push_back(p);
+        board.footprints.push_back(part);
+    };
+    pad("P1", 4);
+    pad("P2", 16);
+    board.tracks.push_back({wall, 0, {fromMm(10), fromMm(0.6)}, {fromMm(10), fromMm(9.4)}, fromMm(0.4)});
+    Keepout plane;
+    plane.outline = {{fromMm(-1), fromMm(-1)}, {fromMm(21), fromMm(-1)}, {fromMm(21), fromMm(11)}, {fromMm(-1), fromMm(11)}};
+    plane.vias = false;
+    for (int layer : {1, 2}) {
+        plane.layer = layer;
+        board.keepouts.push_back(plane);
+    }
+    route::Options options;
+    options.nets = {net};
+    Board shut = board;
+    const route::Result result = route::autoroute(board, options);
+    REQUIRE(result.nets.size() == 1);
+    INFO(result.nets[0].reason);
+    REQUIRE(result.nets[0].routed);
+    REQUIRE(result.nets[0].vias == 2);
+    for (const Track& track : board.tracks) REQUIRE((track.layer == 0 || track.layer == 3));
+    requireClean(board);
+    // An area that keeps vias out too leaves no way.
+    for (Keepout& keepout : shut.keepouts) keepout.vias = true;
+    REQUIRE(!route::autoroute(shut, options).nets[0].routed);
+}
+
 TEST_CASE("A BGA and a 0.4 mm QFN are fanned out: dog bones and staggered vias that keep the rules") {
     Board board;
     board.setRectangularOutline(fromMm(40), fromMm(20));

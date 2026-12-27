@@ -22,6 +22,9 @@ Versions are numbered MAJOR.MINOR.PATCH. Before version 1.0, MINOR means new fea
 - **3D models one by one.** A pack is installed without its 3D models, and each comes from the net when a part needs it: on a board, in a preview, in the library editor. Würth connectors take 28 MB instead of 388 MB. What was fetched stays on the disk and works without the net. The choice "Fetch 3D models only when a part needs them" in Library Packs turns it off; a pack installed then brings all its models. The command line tool fetches nothing.
 - Boards are not touched: a part on a board carries its footprint and model.
 
+### Autorouter
+- **An area that keeps out only tracks lets through vias pass.** A keepout with vias allowed on an inner layer, for example to keep a plane whole while signals are routed, used to stop every via of the board there and nets stayed open with "no free path".
+
 ### Board outline as in KiCad
 - **What is drawn on Edge.Cuts is the board.** The layer chosen in the Layers panel is used for drawing too; before, drawings went to F.SilkS regardless. As soon as the lines close, they are an outline with dimensions, and shapes inside are cut-outs. The same holds for drawings moved or pasted to Edge.Cuts or drawn there by an agent.
 - **The first shape drawn replaces the default outline of 100 x 80 mm** of a new board. A smaller shape inside used to become a cut-out. A shape around parts and tracks is always the outline.
