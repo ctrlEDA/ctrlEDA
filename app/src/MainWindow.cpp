@@ -154,6 +154,7 @@
 #include "DocumentPage.h"
 #include "ctrleda/core/Length.h"
 #include "ctrleda/io/Outputs.h"
+#include "ctrleda/io/SheetLayout.h"
 #include "ctrleda/route/Router.h"
 
 using namespace ctrleda;
@@ -2595,6 +2596,20 @@ void MainWindow::buildActions() {
         may->setChecked(QSettings().value(QLatin1String(key), false).toBool());
         connect(may, &QAction::toggled, this, [key = QString::fromLatin1(key)](bool on) { QSettings().setValue(key, on); });
     }
+    // On a dense board the drawing of the parts gets in the way: it can be left off, for the selected parts or for all.
+    {
+        QMenu* silk = board->addMenu(tr("Silkscreen of the Parts"));
+        for (const auto& [name, shown] : {std::pair<const char*, core::SilkShown>{QT_TR_NOOP("Show All of the Silkscreen"), core::SilkShown::All},
+                                          {QT_TR_NOOP("Leave the Texts Off"), core::SilkShown::NoTexts},
+                                          {QT_TR_NOOP("No Silkscreen"), core::SilkShown::None}}) {
+            add(silk, nullptr, "", name, {}, [this, shown] {
+                const bool all = activeView()->selectedFootprints().empty();
+                const int changed = activeView()->showSilkscreen(shown);
+                statusBar()->showMessage(all ? tr("Silkscreen changed on %1 parts: none was selected, so on all of them.").arg(changed)
+                                             : tr("Silkscreen changed on %1 parts.").arg(changed), 8000);
+            });
+        }
+    }
     add(board, nullptr, "", QT_TR_NOOP("Move Texts off the Pads"), {}, [this] {
         core::Board changed = m_session.board;
         int stuck = 0;
@@ -2892,6 +2907,7 @@ void MainWindow::buildActions() {
     for (const char* name : {"Update from Schematic", "Update the Schematic from the Board"}) schematicMenu->addAction(command(name));
     schematicMenu->addSeparator();
     add(schematicMenu, nullptr, "sch-frame", QT_TR_NOOP("Sheet and Frame..."), {}, [this] { editSheet(); });
+    add(schematicMenu, nullptr, "sch-sheet", QT_TR_NOOP("Move What Does Not Fit to New Sheets"), {}, [this] { moveToNewSheets(); });
     add(schematicMenu, nullptr, "", QT_TR_NOOP("Line Widths..."), {}, [this] { editLineWidths(); });
     for (const char* name : {"Place Part...", "Number New Parts", "Number All Parts Again", "Number Parts...", "Bus Aliases..."}) schematicMenu->addAction(command(name));
     // As KiCad's Align Items to Grid: what came in off the grid (from another program) gets onto it.
@@ -3025,6 +3041,7 @@ void MainWindow::buildActions() {
     only(command("Grid Origin Here"), B);
     only(command("Grid Origin Back to the Corner"), B);
     only(command("Sheet and Frame..."), S);
+    only(command("Move What Does Not Fit to New Sheets"), S);
     only(command("Line Widths..."), S);
     only(command("Simulate..."), S);
     only(command("SPICE Model from the Library..."), S);
@@ -8315,7 +8332,7 @@ void MainWindow::workMenu(const QPoint& global) {
         if (m_schematic->selected().empty()) {
             put({"Track / Wire", "Net Name", "Place Part...", "", "Paste", "Select All", ""});
             up();
-            put({"Fit", "Sheet and Frame..."});
+            put({"Fit", "Sheet and Frame...", "Move What Does Not Fit to New Sheets"});
         } else {
             if (picked.kind == Kind::Sheet) {
                 QAction* open = menu.addAction(Icons::get(QStringLiteral("sch-sheet")), tr("Open the Sheet"));
@@ -8418,8 +8435,38 @@ void MainWindow::editSheet() {
     m_session.notify();
     m_schematic->fit();
     if (!io::drawingFitsSheet(schematic)) {
-        statusBar()->showMessage(tr("The drawing is larger than the sheet: choose a larger paper."), 15000);
+        // The frame does not grow: the rest goes to further sheets, or a larger paper is chosen.
+        QMessageBox ask(QMessageBox::Question, tr("Sheet and Frame"), tr("The drawing is larger than the sheet."), QMessageBox::NoButton, this);
+        ask.setObjectName(QStringLiteral("largerThanSheet"));
+        ask.setInformativeText(tr("What does not fit can go to new sheets. Net names used on both sides become pins of their boxes, so the circuit stays the same."));
+        QPushButton* move = ask.addButton(tr("Move It to New Sheets"), QMessageBox::AcceptRole);
+        ask.addButton(tr("Leave It"), QMessageBox::RejectRole);
+        ask.setDefaultButton(move);
+        ask.exec();
+        if (ask.clickedButton() == move) moveToNewSheets();
     }
+}
+
+// What lies outside the frame of the sheet goes to further sheets, each with a box on this one.
+void MainWindow::moveToNewSheets() {
+    core::Schematic& root = m_session.board.schematic;
+    core::Schematic changed = root;
+    const io::SheetSplit split = io::moveOutsideToNewSheets(changed, m_schematic->sheetPath(), tr("Sheet").toStdString());
+    if (!split.trouble.empty()) {
+        statusBar()->showMessage(tr("Nothing was moved: %1.").arg(findings::inLanguage(split.trouble)), 15000);
+        return;
+    }
+    m_session.checkpoint();
+    root = std::move(changed);
+    m_session.notify();
+    m_schematic->fit();
+    if (split.sheets.empty()) {
+        statusBar()->showMessage(tr("The sheet lies around the drawing again."), 8000);
+        return;
+    }
+    QStringList names;
+    for (const std::string& name : split.sheets) names << QString::fromStdString(name);
+    statusBar()->showMessage(tr("Moved to new sheets: %1.").arg(names.join(QStringLiteral(", "))), 15000);
 }
 
 // A power symbol: ground, or a supply named by its net.
@@ -9139,6 +9186,7 @@ void MainWindow::checkSchematic() {
 void MainWindow::checkSchematicQuietly() {
     core::SchConnectivity result = core::findSchematicNets(m_session.board.schematic);
     for (core::SchProblem& problem : core::offGridPins(m_session.board.schematic)) result.problems.push_back(std::move(problem));
+    for (core::SchProblem& problem : io::outsideFrames(m_session.board.schematic)) result.problems.push_back(std::move(problem));
     QStringList lines;
     for (const core::SchProblem& problem : result.problems) {
         // With the sheet it is on, when that is not the top one.

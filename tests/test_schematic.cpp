@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <string>
 
 #include "ctrleda/core/BasicLibrary.h"
@@ -15,6 +16,7 @@
 #include "ctrleda/io/BoardFile.h"
 #include "ctrleda/io/KicadImport.h"
 #include "ctrleda/io/Outputs.h"
+#include "ctrleda/io/SheetLayout.h"
 #include "ctrleda/io/Simulation.h"
 #include "helpers.h"
 
@@ -2992,4 +2994,131 @@ TEST_CASE("Tidying wires never parts a joint where four of them meet") {
         tidyWires(plain);
         CHECK(plain.wires.size() == 1);
     }
+}
+
+namespace {
+
+// Every net as its pins, whatever it is called.
+std::multiset<std::vector<std::pair<std::string, std::string>>> pinsOfNets(const Schematic& schematic) {
+    std::multiset<std::vector<std::pair<std::string, std::string>>> all;
+    for (SchNet net : findSchematicNets(schematic).nets) {
+        std::sort(net.pins.begin(), net.pins.end());
+        if (net.pins.size() > 1) all.insert(net.pins);
+    }
+    return all;
+}
+
+// `count` resistors with a net name at each end, `pitch` mm apart in rows of `row`: R1 from N0 to N1, R2 from N1 to N2...
+Schematic chain(int count, double pitch, int row) {
+    Schematic schematic;
+    for (int i = 0; i < count; ++i) {
+        SchSymbol r = part("R", "R" + std::to_string(i + 1), pitch * (i % row), -pitch * (i / row));
+        schematic.symbols.push_back(r);
+        schematic.labels.push_back({"N" + std::to_string(i), pinPosition(r, r.symbol.pins[0])});
+        schematic.labels.push_back({"N" + std::to_string(i + 1), pinPosition(r, r.symbol.pins[1])});
+    }
+    return schematic;
+}
+
+}  // namespace
+
+TEST_CASE("The frame has the size of its paper: the smallest from A4 to A0 is chosen for an older drawing") {
+    REQUIRE(Schematic{}.sheet.paper == "A4");
+    REQUIRE(paperSizes()[0].name == "A4");
+    REQUIRE(paperSizes()[4].name == "A0");
+    const std::pair<double, std::string> papers[] = {{20, "A4"}, {34, "A3"}, {50, "A2"}, {70, "A1"}, {100, "A0"}, {200, "A0"}};
+    for (const auto& [pitch, paper] : papers) {
+        Schematic schematic = chain(40, pitch, 10);
+        io::choosePaper(schematic);
+        INFO(pitch);
+        CHECK(schematic.sheet.paper == paper);
+        CHECK(io::drawingFitsSheet(schematic) == (pitch < 150));
+        const io::SchematicFrame frame = io::schematicFrame(schematic);
+        CHECK((frame.maxX - frame.minX) / 1e6 == sheetSize(schematic.sheet).first);   // never larger than its paper
+    }
+    // A file from before sheets had a paper.
+    Board board;
+    board.schematic = chain(40, 50, 10);
+    std::string text = io::writeBoard(board);
+    const std::size_t from = text.find("\"paper\"");
+    REQUIRE(from != std::string::npos);
+    text.replace(from, 7, "\"pAper\"");
+    CHECK(io::readBoard(text).schematic.sheet.paper == "A2");
+    // One that has a paper keeps it, also when it is too small.
+    CHECK(io::readBoard(io::writeBoard(board)).schematic.sheet.paper == "A4");
+}
+
+TEST_CASE("What does not fit on a sheet goes to new sheets and the circuit stays the same") {
+    Schematic root = chain(60, 25.4, 20);
+    // Supplies: a name on one side of the drawing, the power symbol of that name on the other.
+    root.symbols.push_back(part("PWR", "#PWR1", 0, 40));
+    root.symbols.back().value = "+3V3";
+    root.labels.push_back({"+3V3", root.labels.back().at});
+    root.symbols.push_back(part("R", "R99", 0, 30));
+    root.labels.push_back({"+3V3", pinPosition(root.symbols.back(), root.symbols.back().symbol.pins[0])});
+    root.wires.push_back({pinPosition(root.symbols[60], root.symbols[60].symbol.pins[0]), {fromMm(10.16), fromMm(40.64)}});
+    io::centreSheet(root);
+    const auto before = pinsOfNets(root);
+    const std::vector<SchProblem> outside = io::outsideFrames(root);
+    REQUIRE(outside.size() == 1);
+    CHECK(outside[0].type == "outside_frame");
+
+    const io::SheetSplit split = io::moveOutsideToNewSheets(root, {}, "Sheet");
+    INFO(split.trouble);
+    REQUIRE(split.trouble.empty());
+    REQUIRE(!split.sheets.empty());
+    CHECK(split.sheets[0] == "Sheet 2");
+    CHECK(pinsOfNets(root) == before);
+    CHECK(io::outsideFrames(root).empty());
+    std::size_t parts = root.symbols.size();
+    for (const Schematic& child : root.children) {
+        CHECK(child.sheet.paper == "A4");
+        parts += child.symbols.size();
+    }
+    CHECK(parts == 62);
+    // Names on both sides are pins of the boxes, with a hierarchical name inside.
+    REQUIRE(!root.boxes[0].pins.empty());
+    const std::string shared = root.boxes[0].pins[0].name;
+    CHECK(std::any_of(root.children[0].labels.begin(), root.children[0].labels.end(), [&](const SchLabel& label) { return label.net == shared && label.hierarchical; }));
+    const SchConnectivity found = findSchematicNets(root);
+    CHECK(count(found, "sheet_pin_open") == 0);
+    CHECK(count(found, "sheet_pin_unused") == 0);
+    CHECK(count(found, "hierarchical_label_unconnected") == 0);
+    // Nothing more to move.
+    CHECK(io::moveOutsideToNewSheets(root, {}).trouble == "everything is inside the frame");
+
+    // One block larger than its paper: there is nothing to part.
+    Schematic wired = chain(2, 400, 10);
+    wired.wires.push_back({pinPosition(wired.symbols[0], wired.symbols[0].symbol.pins[1]), pinPosition(wired.symbols[1], wired.symbols[1].symbol.pins[1])});
+    const Schematic was = wired;
+    CHECK(io::moveOutsideToNewSheets(wired, {}).trouble == "all of the drawing is wired together");
+    CHECK(wired.symbols.size() == was.symbols.size());
+    CHECK(wired.boxes.empty());
+}
+
+TEST_CASE("A bus and its signals stay joined when one of them goes to a new sheet") {
+    Schematic root;
+    // The bus with two of its signals at the left, a part with one of them and one with the whole bus far to the right.
+    const auto tap = [&](double x, const std::string& name, const std::string& net) {
+        SchSymbol r = part("R", name, x, 0);
+        root.labels.push_back({net, pinPosition(r, r.symbol.pins[0])});
+        root.symbols.push_back(r);
+    };
+    const auto bus = [&](double x) {
+        root.wires.push_back({{fromMm(x), fromMm(25.4)}, {fromMm(x + 25.4), fromMm(25.4)}, true});
+        root.labels.push_back({"D[0..3]", {fromMm(x), fromMm(25.4)}});
+    };
+    bus(0);
+    tap(0, "R1", "D1");
+    tap(20.32, "R2", "D2");
+    tap(500.38, "R3", "D1");
+    tap(525.78, "R4", "D2");
+    io::centreSheet(root);
+    const auto before = pinsOfNets(root);
+    REQUIRE(before.size() == 2);
+    const io::SheetSplit split = io::moveOutsideToNewSheets(root, {});
+    INFO(split.trouble);
+    REQUIRE(split.sheets.size() == 1);
+    CHECK(pinsOfNets(root) == before);
+    CHECK(io::outsideFrames(root).empty());
 }

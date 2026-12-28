@@ -163,6 +163,40 @@ TEST_CASE("An agent builds a board, routes it and gets a clean check") {
     REQUIRE(call(server, "drc_check")["clean"] == true);
 }
 
+TEST_CASE("The silkscreen of the parts can be left off the board") {
+    using namespace ctrleda::core;
+    Board board;
+    board.setRectangularOutline(fromMm(30), fromMm(20));
+    board.footprints = {test::chip("R1", 8, 10), test::chip("J1", 20, 10)};
+    for (Footprint& part : board.footprints) {
+        FootprintGraphic line, text;
+        line.kind = FootprintGraphic::Kind::Line;
+        line.layer = DrawLayer::Silkscreen;
+        line.b = {fromMm(1), 0};
+        text.kind = FootprintGraphic::Kind::Text;
+        text.layer = DrawLayer::Silkscreen;
+        text.text = "${REFERENCE}";
+        text.size = fromMm(1);
+        FootprintGraphic room = line;
+        room.layer = DrawLayer::Courtyard;
+        part.graphics = {line, text, room};
+    }
+    REQUIRE(placedGraphics(board).size() == 6);
+    const std::string path = (std::filesystem::temp_directory_path() / "ctrleda-silk.ctrlboard").string();
+    ctrleda::io::saveBoard(board, path);
+    Server server;
+    call(server, "board_open", {{"path", path}});
+    CHECK(call(server, "silkscreen_parts", {{"show", "none"}, {"except", {"J1"}}})["changed"] == 1);
+    CHECK(call(server, "footprint_update", {{"reference", "J1"}, {"silkscreen", "no_texts"}})["silkscreen"] == "no_texts");
+    call(server, "board_save", {{"path", path}});
+    const Board saved = ctrleda::io::loadBoard(path);
+    CHECK(saved.footprints[0].silk == SilkShown::None);
+    CHECK(saved.footprints[0].graphics.size() == 3);   // the drawing stays with the part
+    CHECK(placedGraphics(saved).size() == 3);          // two courtyards and the line of J1
+    CHECK(call(server, "silkscreen_parts", {{"show", "all"}})["changed"] == 2);
+    std::filesystem::remove(path);
+}
+
 TEST_CASE("Edits can be undone and a failed edit changes nothing") {
     Server server;
     TempFolder folder;
@@ -2100,4 +2134,29 @@ TEST_CASE("Every tool answers to extreme arguments", "[mcp]") {
         }
     }
     CHECK(answered > 1500);
+}
+
+TEST_CASE("The server keeps the frame at its paper and moves what does not fit to new sheets") {
+    Server server;
+    call(server, "board_new", {{"name", "wide"}, {"width", 50}, {"height", 40}});
+    REQUIRE(call(server, "sch_sheet", json::object())["paper"] == "A4");
+    // Placed outside the frame, which has room for it: the sheet comes to it.
+    json placed = call(server, "sch_place", {{"symbol", "R"}, {"x", -254}, {"y", 508}});
+    REQUIRE(!placed.contains("outside_frame"));
+    call(server, "sch_label", {{"net", "EN"}, {"x", placed["pins"][0]["at"][0]}, {"y", placed["pins"][0]["at"][1]}});
+    placed = call(server, "sch_place", {{"symbol", "R"}, {"x", 508}, {"y", 508}});
+    REQUIRE(placed.contains("outside_frame"));
+    const json labelled = call(server, "sch_label", {{"net", "EN"}, {"x", placed["pins"][0]["at"][0]}, {"y", placed["pins"][0]["at"][1]}});
+    const json split = call(server, "sch_sheet_split", {{"name", "Rest"}});
+    REQUIRE(split["new_sheets"] == json::array({"Rest 2"}));
+    REQUIRE(split["drawing_fits"] == true);
+    const json info = call(server, "sch_info", json::object());
+    REQUIRE(info["all_sheets"].size() == 2);
+    bool joined = false;
+    for (const json& net : info["nets"]) joined = joined || net["pins"].size() == 2;
+    REQUIRE(joined);
+    callExpectingToolError(server, "sch_sheet_split", json::object());
+    // Or a larger paper: the smallest that holds it.
+    call(server, "undo", json::object());
+    REQUIRE(call(server, "sch_sheet", {{"paper", "auto"}})["paper"] == "A1");
 }

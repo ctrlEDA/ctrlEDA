@@ -53,6 +53,7 @@
 #include "ctrleda/core/Length.h"
 #include "ctrleda/core/PowerLoss.h"
 #include "ctrleda/io/Outputs.h"
+#include "ctrleda/io/SheetLayout.h"
 #include "ctrleda/io/Simulation.h"
 #include "ctrleda/io/EagleImport.h"
 #include "ctrleda/io/EasyEdaImport.h"
@@ -997,6 +998,7 @@ struct Server::Impl {
         if (footprint.locked) {
             result["locked"] = true;
         }
+        if (footprint.silk != SilkShown::All) result["silkscreen"] = footprint.silk == SilkShown::None ? "none" : "no_texts";
         if (!footprint.fields.empty()) {
             result["fields"] = footprint.fields;
         }
@@ -1251,7 +1253,7 @@ struct Server::Impl {
             rules["layer_use"] = json::object();
             for (int layer = 0; layer < board.copperLayers && layer < static_cast<int>(r.layerUse.size()); ++layer) {
                 const LayerUse use = r.layerUse[static_cast<std::size_t>(layer)];
-                rules["layer_use"][board.layerName(layer)] = use == LayerUse::Horizontal ? "horizontal" : use == LayerUse::Vertical ? "vertical" : use == LayerUse::Power ? "power" : "any";
+                rules["layer_use"][board.layerName(layer)] = use == LayerUse::Horizontal ? "horizontal" : use == LayerUse::Vertical ? "vertical" : use == LayerUse::Power ? "power" : use == LayerUse::Plane ? "plane" : "any";
             }
         }
         json classes = json::array();
@@ -1783,7 +1785,7 @@ struct Server::Impl {
              {"via_spans", {{"type", "array"}, {"items", {{"type", "array"}, {"items", {{"type", "string"}}}}},
                             {"description", "The blind and buried vias the maker drills, each as its first and last copper layer, e.g. [[\"F.Cu\", \"In1.Cu\"], [\"In1.Cu\", \"In2.Cu\"]]. "
                                             "The autorouter uses them besides through vias; the rule check reports a via that joins other layers. [] = any (the autorouter lays through vias only)."}}},
-             {"layer_use", {{"type", "object"}, {"description", "What each copper layer is for when autorouting, by layer name: 'any', 'horizontal' (tracks left-right; the other way costs double), 'vertical', or 'power' (signals only when there is no other way). Example: {\"F.Cu\": \"horizontal\", \"B.Cu\": \"vertical\", \"In1.Cu\": \"power\"}"}}},
+             {"layer_use", {{"type", "object"}, {"description", "What each copper layer is for when autorouting, by layer name: 'any', 'horizontal' (tracks left-right; the other way costs double), 'vertical', 'power' (signals only when there is no other way) or 'plane' (no tracks at all, only vias pass; for a layer with a pour of GND or a supply, so that no signal cuts it). Example: {\"F.Cu\": \"horizontal\", \"B.Cu\": \"vertical\", \"In1.Cu\": \"power\"}"}}},
              {"checks", {{"type", "object"}, {"description", "Kind of finding to error, warning or ignore, for example {\"silk_over_pad\": \"ignore\"}"}}}},
             {}, true, [this](const json& args) {
                 Rules r = board.rules;
@@ -1839,9 +1841,9 @@ struct Server::Impl {
                     r.layerUse.resize(static_cast<std::size_t>(board.copperLayers), LayerUse::Any);
                     for (const auto& [name, use] : args["layer_use"].items()) {
                         const std::string what = use.is_string() ? use.get<std::string>() : std::string();
-                        if (what != "any" && what != "horizontal" && what != "vertical" && what != "power") throw ParamError("A layer is for 'any', 'horizontal', 'vertical' or 'power'");
+                        if (what != "any" && what != "horizontal" && what != "vertical" && what != "power" && what != "plane") throw ParamError("A layer is for 'any', 'horizontal', 'vertical', 'power' or 'plane'");
                         r.layerUse[static_cast<std::size_t>(layerOf(name))] =
-                            what == "horizontal" ? LayerUse::Horizontal : what == "vertical" ? LayerUse::Vertical : what == "power" ? LayerUse::Power : LayerUse::Any;
+                            what == "horizontal" ? LayerUse::Horizontal : what == "vertical" ? LayerUse::Vertical : what == "power" ? LayerUse::Power : what == "plane" ? LayerUse::Plane : LayerUse::Any;
                     }
                 }
                 if (args.contains("pair_clearances")) {
@@ -2604,6 +2606,7 @@ struct Server::Impl {
              {"do_not_place", boolean("The part is not assembled")},
              {"mask_expansion", num("Mask opening larger than the pads of this part by this much, mm; a negative number goes back to the rules of the board")},
              {"paste_shrink", num("Paste opening smaller than the pads of this part by this much, mm; a negative number goes back to the rules of the board")},
+             {"silkscreen", {{"type", "string"}, {"enum", {"all", "no_texts", "none"}}, {"description", "How much of its silkscreen the part shows on the board; the library is not changed. silkscreen_parts sets many at once."}}},
              {"locked", boolean("A locked footprint cannot be moved, turned or flipped until it is unlocked")},
              {"model", str("STEP file of the 3D model of this part; an empty text removes the model. A part "
                            "without a model is not drawn in the 3D view and is left out of the collision check.")},
@@ -2701,6 +2704,30 @@ struct Server::Impl {
                 const PlaceResult placed = autoPlace(board, options);
                 return json{{"placed", placed.placed}, {"turned", placed.turned}, {"flipped", placed.flipped}, {"no_room", placed.noRoom}, {"kept_at_edge", placed.atEdge},
                             {"channel", toMm(placed.channel)}, {"wires_mm", round3(placed.wiresMm)}, {"crossings", placed.crossings}};
+            }});
+
+        add("silkscreen_parts", {"Leave the silkscreen of the parts off the board or bring it back: the lines and texts the footprints draw. "
+                                 "On a dense board they only get in the way. The library and the drawings on the board itself stay as they are.",
+            {{"show", {{"type", "string"}, {"enum", {"all", "no_texts", "none"}}}},
+             {"references", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Only these parts. Default: all of them."}}},
+             {"except", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "All but these, such as a connector whose pin 1 must stay marked."}}}},
+            {"show"}, true, [this](const json& args) {
+                const SilkShown shown = silkShown(text(args, "show"));
+                std::set<std::string> only, without;
+                for (const auto& [key, into] : {std::pair<const char*, std::set<std::string>*>{"references", &only}, {"except", &without}}) {
+                    if (!args.contains(key)) continue;
+                    for (const std::string& reference : args[key].get<std::vector<std::string>>()) {
+                        if (board.findFootprint(reference) < 0) throw ToolError("There is no footprint '" + reference + "' on the board");
+                        into->insert(reference);
+                    }
+                }
+                int changed = 0;
+                for (Footprint& footprint : board.footprints) {
+                    if ((args.contains("references") && !only.count(footprint.reference)) || without.count(footprint.reference) || footprint.silk == shown) continue;
+                    footprint.silk = shown;
+                    ++changed;
+                }
+                return json{{"changed", changed}};
             }});
 
         add("silk_tidy", {"Move the texts of the footprints on the silkscreen (reference, value) that are printed over a pad, or over the "
@@ -5840,8 +5867,9 @@ struct Server::Impl {
             {{"title", str("Title of the sheet. Empty: the name of the project.")},
              {"number", str("Drawing number")}, {"revision", str("Revision")}, {"date", str("Date")},
              {"author", str("Who drew it")}, {"company", str("Company")},
-             {"paper", str("auto (the sheet grows with the drawing), A5, A4, A3, A2, A1, A0, Letter, Legal, Tabloid, A, B, C, D, E, "
-                           "or User with user_width and user_height")},
+             {"paper", str("A4 (every new sheet), A3, A2, A1, A0, A5, Letter, Legal, Tabloid, A, B, C, D, E, or User with user_width and "
+                           "user_height; auto: the smallest of A4 to A0 that holds the drawing as it is now. The frame has the size of "
+                           "the paper and does not grow: what does not fit goes to further sheets (sch_sheet_split)")},
              {"user_width", num("Width of a User paper in mm")}, {"user_height", num("Height of a User paper in mm")},
              {"comments", json{{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Comment 1 to 9 of the title block (${COMMENT1}...)"}}},
              {"landscape", boolean("Wide (true, default) or tall sheet")},
@@ -5866,7 +5894,9 @@ struct Server::Impl {
                 if (args.contains("landscape") && args["landscape"].is_boolean()) {
                     sheet.landscape = args["landscape"].get<bool>();
                 }
-                if (sheet.paper != "auto" && sheetSize(sheet).first <= 0) {
+                const bool choose = sheet.paper == "auto";
+                if (choose) sheet.paper = "A4";
+                if (sheetSize(sheet).first <= 0) {
                     throw ToolError(sheet.paper == "User" ? "A User paper needs user_width and user_height in mm"
                                                           : "'paper' must be auto, A5, A4, A3, A2, A1, A0, Letter, Legal, Tabloid, A, B, C, D, E or User");
                 }
@@ -5892,12 +5922,26 @@ struct Server::Impl {
                 }
                 const bool moved = sheet.paper != schematic.sheet.paper || sheet.landscape != schematic.sheet.landscape;
                 schematic.sheet = sheet;
-                if (moved) {
+                if (choose) {
+                    io::choosePaper(schematic);
+                } else if (moved) {
                     io::centreSheet(schematic);
                 }
                 const io::SchematicFrame bounds = io::schematicFrame(schematic);
-                return json{{"paper", sheet.paper}, {"frame", schematic.frame.name}, {"drawing_fits", io::drawingFitsSheet(schematic)},
+                return json{{"paper", schematic.sheet.paper}, {"frame", schematic.frame.name}, {"drawing_fits", io::drawingFitsSheet(schematic)},
                             {"width_mm", (bounds.maxX - bounds.minX) / 1e6}, {"height_mm", (bounds.maxY - bounds.minY) / 1e6}};
+            }});
+
+        add("sch_sheet_split", {"Move what lies outside the frame of the current sheet to new sheets, each with a box on this one. What is wired "
+                                "together stays together; net names used on both sides become pins of the boxes, so the circuit stays the same. "
+                                "Use it when an answer says outside_frame and a larger paper is not wanted.",
+            {{"name", str("Name of the new sheets; a number is put after it. Default Sheet.")}},
+            {}, true, [this](const json& args) {
+                const std::string name = text(args, "name", "Sheet");
+                if (name.empty() || name.find('/') != std::string::npos) throw ToolError("The name of a sheet must not be empty or hold '/'");
+                const io::SheetSplit split = io::moveOutsideToNewSheets(board.schematic, sheetPath, name);
+                if (!split.trouble.empty()) throw ToolError("Nothing was moved: " + split.trouble);
+                return json{{"moved", split.moved}, {"new_sheets", split.sheets}, {"drawing_fits", io::drawingFitsSheet(sch())}};
             }});
 
         add("sch_connect", {"Join pins into a net by name, without drawing wires: every pin gets a label with "
@@ -6012,7 +6056,8 @@ struct Server::Impl {
                     if (label.global || label.hierarchical) labels.back()["shape"] = labelShapeName(label.shape);
                 }
                 // Nets and problems are those of the whole drawing, all sheets together.
-                const SchConnectivity connectivity = findSchematicNets(board.schematic);
+                SchConnectivity connectivity = findSchematicNets(board.schematic);
+                for (SchProblem& problem : io::outsideFrames(board.schematic)) connectivity.problems.push_back(std::move(problem));
                 json nets = json::array();
                 for (const SchNet& net : connectivity.nets) {
                     json pins = json::array();
@@ -6502,6 +6547,11 @@ struct Server::Impl {
         return indices;
     }
 
+    static SilkShown silkShown(const std::string& name) {
+        if (name != "all" && name != "no_texts" && name != "none") throw ParamError("The silkscreen of a part is 'all', 'no_texts' or 'none'");
+        return name == "all" ? SilkShown::All : name == "none" ? SilkShown::None : SilkShown::NoTexts;
+    }
+
     void applyFootprintFields(Footprint& footprint, const json& args) {
         if (args.contains("rotation")) footprint.rotation = number(args, "rotation");
         if (args.contains("side")) {
@@ -6514,6 +6564,7 @@ struct Server::Impl {
         if (args.contains("value")) footprint.value = text(args, "value");
         if (args.contains("do_not_place")) footprint.doNotPlace = args["do_not_place"].get<bool>();
         if (args.contains("locked")) footprint.locked = args["locked"].get<bool>();
+        if (args.contains("silkscreen")) footprint.silk = silkShown(text(args, "silkscreen"));
         for (const auto& [key, slot] : {std::pair<const char*, std::optional<Coord>*>{"mask_expansion", &footprint.maskExpansion}, {"paste_shrink", &footprint.pasteShrink}}) {
             if (!args.contains(key)) continue;
             const double value = number(args, key);
@@ -6594,6 +6645,18 @@ struct Server::Impl {
                 result.erase("_png");
             }
             if (it->second.edits) {
+                if (it->first.rfind("sch_", 0) == 0 && board.schematic.sheetAt(sheetPath)) {
+                    // The frame is as large as its paper. Something put outside it: the sheet moves to lie around the drawing
+                    // while the paper is large enough for it; then the answer says so.
+                    Schematic& sheet = sch();
+                    if (!io::drawingFitsSheet(sheet) && (!io::centreSheet(sheet) || !io::drawingFitsSheet(sheet)) && result.is_object()) {
+                        const io::OutsideFrame out = io::outsideFrame(sheet);
+                        if (out.count > 0) {
+                            result["outside_frame"] = "The drawing is larger than the paper " + sheet.sheet.paper + ": " + std::to_string(out.count) +
+                                                      " things are outside the frame. sch_sheet_split moves them to new sheets, sch_sheet takes a larger paper.";
+                        }
+                    }
+                }
                 dropBrokenDimensions(board);
                 refreshLayerDimensions(board);
                 // Poured copper follows every edit. autoroute and board_open pour it themselves.

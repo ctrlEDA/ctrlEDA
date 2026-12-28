@@ -412,6 +412,19 @@ TEST_CASE("Texts are drawn with strokes of a pen") {
     REQUIRE(face == StrokeFace::Osifont);
     REQUIRE_FALSE(strokeFaceNamed("TGL 31034-1", face));
 
+    // A name that is active low: the line over the letters is one stroke more, and the braces take no room.
+    for (const StrokeFace lettering : {StrokeFace::Osifont, StrokeFace::Newstroke}) {
+        const EmText plain = emText("CS", lettering), low = emText("~{CS}", lettering);
+        CHECK(low.width == plain.width);
+        REQUIRE(low.runs.size() == plain.runs.size() + 1);
+        CHECK(low.runs.back().front().second > capHeightEm(lettering));
+        CHECK(emText("R/~{W}", lettering).runs.size() == emText("R/W", lettering).runs.size() + 1);
+        CHECK(emText("~{CS", lettering).width > plain.width);  // no closing brace: written as it is
+        CHECK(emText("a~b", lettering).runs.size() > emText("ab", lettering).runs.size());
+    }
+    CHECK(overbarLetters("R/~{WE}") == "R/W\xCC\x85" "E\xCC\x85");
+    CHECK(overbarLetters("~{") == "~{");
+
     // The reference of a part is written on the silkscreen layer of the Gerber files and in the 3D view.
     Board board;
     board.setRectangularOutline(fromMm(20), fromMm(10));

@@ -1583,6 +1583,7 @@ int tidySilkTexts(Board& board, int* stuck) {
     };
     for (std::size_t f = 0; f < board.footprints.size(); ++f) {
         Footprint& footprint = board.footprints[f];
+        if (footprint.silk != SilkShown::All) continue;   // its texts are not on the board
         for (FootprintGraphic& graphic : footprint.graphics) {
             if (graphic.kind != FootprintGraphic::Kind::Text || graphic.layer != DrawLayer::Silkscreen || graphic.text.empty()) continue;
             // As it is placed now; the list is made anew because the footprints change as texts move.

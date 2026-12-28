@@ -1368,7 +1368,8 @@ private:
             const int x = cell % m_width;
             const int y = cell / m_width;
             const int came = m_direction[state];
-            for (int d = 0; d < 8; ++d) {
+            // A plane carries no tracks: a via passes it, and its own net is joined where it meets the pour.
+            for (int d = m_layerUse[layer] == core::LayerUse::Plane ? 8 : 0; d < 8; ++d) {
                 const int nx = x + kDx[d];
                 const int ny = y + kDy[d];
                 if (nx < 0 || ny < 0 || nx >= m_width || ny >= m_height) {
@@ -2734,7 +2735,45 @@ int straighten(Board& board, const std::vector<std::size_t>& tracks, int* viasMo
     return router.straightenTracks(tracks, viasMoved);
 }
 
+namespace {
+
+// Tracks of a poured net that led to a piece of the pour which is not there any more, because it touched nothing
+// else: they end on nothing and are taken away again. Only what this run laid; `before` are the tracks there were.
+void removeLooseEnds(Board& board, const std::vector<core::Track>& before) {
+    if (board.zones.empty()) return;
+    std::set<int> poured;
+    for (const core::Zone& zone : board.zones) poured.insert(zone.net);
+    const auto same = [](const core::Track& a, const core::Track& b) {
+        return a.net == b.net && a.layer == b.layer && a.width == b.width && ((a.a == b.a && a.b == b.b) || (a.a == b.b && a.b == b.a));
+    };
+    bool any = false;
+    for (int round = 0; round < 50; ++round) {
+        const std::vector<core::CopperItem> items = core::collectCopper(board);
+        std::vector<std::size_t> loose;
+        for (std::size_t t = 0; t < board.tracks.size(); ++t) {
+            const core::Track& track = board.tracks[t];
+            if (!poured.count(track.net) || track.locked) continue;
+            if (std::any_of(before.begin(), before.end(), [&](const core::Track& old) { return same(old, track); })) continue;
+            const auto held = [&](Point end) {
+                const Shape tip = Shape::circle(core::toVec(end), 0);
+                return std::any_of(items.begin(), items.end(), [&](const core::CopperItem& item) {
+                    return item.net == track.net && item.onLayer(track.layer) && !(item.kind == core::CopperItem::Kind::Track && item.index == static_cast<int>(t)) &&
+                           core::distance(tip, item.shape) <= 1000.0;
+                });
+            };
+            if (!held(track.a) || !held(track.b)) loose.push_back(t);
+        }
+        if (loose.empty()) break;
+        for (auto t = loose.rbegin(); t != loose.rend(); ++t) board.tracks.erase(board.tracks.begin() + static_cast<std::ptrdiff_t>(*t));
+        any = true;
+    }
+    if (any) core::fillZones(board);
+}
+
+}  // namespace
+
 Result autoroute(Board& board, const Options& options) {
+    const std::vector<core::Track> tracksBefore = board.tracks;
     int pairs = 0;
     std::vector<std::string> notes;
     // Ball grids first: their inner balls reach the other layers through vias of their own.
@@ -2805,6 +2844,7 @@ Result autoroute(Board& board, const Options& options) {
         result.seconds += more.seconds;
         result.stopped = more.stopped;
     }
+    removeLooseEnds(board, tracksBefore);
     result.pairs = pairs;
     result.pairNotes = notes;
     result.fanoutVias = fanoutVias;

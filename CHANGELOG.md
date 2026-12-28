@@ -13,6 +13,19 @@ Versions are numbered MAJOR.MINOR.PATCH. Before version 1.0, MINOR means new fea
 - **The window for AI agents** gives the finished settings for any MCP client.
 - The documentation is in English.
 
+### Fixed sheets from A4 to A0
+- **The frame of a sheet has a fixed size**: A4, A3, A2, A1 or A0 (A5, the US papers and a size of your own are still there for boards from other programs). The sheet that grew with the drawing and had any size is gone. A new sheet is A4, in the window and for agents.
+- **What does not fit goes to a further sheet**: Schematic → Move What Does Not Fit to New Sheets; Sheet and Frame offers it when the chosen paper is too small. What is wired together or has a drawn frame around it stays together. Net names used on both sides become pins of the box with arrows by what the parts do, and the circuit is compared before and after.
+- **The check says what lies outside the frame**, on which sheet and how much.
+- **Older boards**, and schematics of EAGLE, Altium and EasyEDA, open on the smallest paper from A4 to A0 that holds the drawing.
+- For agents: `sch_sheet_split`, and an answer that says `outside_frame` when the drawing is larger than its paper.
+
+### Dense boards and clearer schematics
+- **Names that are active low have a line above them.** `~{CS}` is drawn as CS with an overbar, as in KiCad: pin names, net names, texts, on the sheet, on the board and in the outputs. Before, the braces were printed.
+- **The silkscreen of the parts can be left off**: Board → Silkscreen of the Parts, for the selected parts or for all, whole or only its texts; also in the properties of a part. The library stays as it is and the silkscreen can be brought back at any time. For agents: `silkscreen_parts`.
+- **A layer can be a plane**: Board Setup → layers → Plane. The autorouter lays no track there, only vias pass it, so no signal cuts the ground or the supply apart.
+- **The autorouter takes away its loose ends**: pieces of track of a poured net that led to a piece of the pour which is not there in the end.
+
 ### Libraries named by kind, as in KiCad
 - **The `fab_` libraries are gone.** Their parts are divided by kind and named as in KiCad: `STM32_MCU_F4`, `NXP_MCU_MCX_N`, `TI_MCU`, `Regulator_Linear`, `Interface_CAN`, `Driver_Motor`, `Diode_TVS`, `Connector_USB`, `Package_SO`… A part that was in two libraries is there once.
 - **They are packs** in the repository `ctrlEDA_library`: Common, STM32, NXP MCX, power modules, GaN, open hardware, a selection of Würth Elektronik. File → Library Packs… offers them.

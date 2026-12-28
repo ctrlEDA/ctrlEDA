@@ -273,6 +273,8 @@ public:
     void alignSelected(ctrleda::core::Align align);
     void distributeSelected(bool horizontal);
     void toggleLockSelected();
+    // How much of the silkscreen the selected parts show, or all the parts when none is selected; how many changed.
+    int showSilkscreen(ctrleda::core::SilkShown shown);
     void arraySelected(int columns, int rows, double dxMm, double dyMm);
     // The net drawn brighter than the rest; 0 = none.
     void setHighlightedNet(int net);

@@ -13,6 +13,7 @@
 
 #include "ctrleda/core/Checked.h"
 #include "ctrleda/core/Zones.h"
+#include "ctrleda/io/SheetLayout.h"
 #include "ctrleda/io/Stl.h"
 
 namespace ctrleda::io {
@@ -273,6 +274,7 @@ json footprintJson(const Footprint& footprint, const Board* board, ModelTable* t
     if (footprint.group != 0) result["group"] = footprint.group;
     if (footprint.maskExpansion) result["mask_expansion"] = *footprint.maskExpansion;
     if (footprint.pasteShrink) result["paste_shrink"] = *footprint.pasteShrink;
+    if (footprint.silk != SilkShown::All) result["silkscreen"] = footprint.silk == SilkShown::None ? "none" : "no_texts";
     if (!footprint.fields.empty()) result["fields"] = footprint.fields;
     if (!footprint.schematicFields.empty()) result["schematic_fields"] = footprint.schematicFields;
     if (table && footprint.model) result["model"] = table->nameOf(footprint.model);
@@ -326,6 +328,7 @@ Footprint footprintFrom(const json& j, Board* board, const ModelTable* table = n
     footprint.locked = j.value("locked", false);
     footprint.fitted = j.value("fitted", false);
     footprint.group = j.value("group", 0);
+    if (const std::string silk = j.value("silkscreen", "all"); silk != "all") footprint.silk = silk == "none" ? SilkShown::None : SilkShown::NoTexts;
     if (j.contains("mask_expansion")) footprint.maskExpansion = j["mask_expansion"].get<Coord>();
     if (j.contains("paste_shrink")) footprint.pasteShrink = j["paste_shrink"].get<Coord>();
     if (j.contains("fields")) footprint.fields = j["fields"].get<std::map<std::string, std::string>>();
@@ -665,12 +668,10 @@ json sheetJson(const SheetInfo& sheet) {
     }
     for (std::size_t i = 0; i < used; ++i) comments.push_back(sheet.comments[i]);
     if (used > 0) j["comments"] = comments;
-    if (sheet.paper != "auto") {
-        j["paper"] = sheet.paper;
-        if (sheet.paper == "User") j["user_size"] = {sheet.userWidth, sheet.userHeight};
-        j["landscape"] = sheet.landscape;
-        j["origin"] = point(sheet.origin);
-    }
+    j["paper"] = sheet.paper;
+    if (sheet.paper == "User") j["user_size"] = {sheet.userWidth, sheet.userHeight};
+    j["landscape"] = sheet.landscape;
+    j["origin"] = point(sheet.origin);
     return j;
 }
 
@@ -685,7 +686,7 @@ SheetInfo sheetFrom(const json& j) {
     if (j.contains("comments") && j["comments"].is_array()) {
         for (std::size_t i = 0; i < std::min<std::size_t>(9, j["comments"].size()); ++i) sheet.comments[i] = j["comments"][i].get<std::string>();
     }
-    sheet.paper = j.value("paper", std::string("auto"));
+    sheet.paper = j.value("paper", std::string());  // none: a file from before sheets had a paper, see schematicFrom()
     if (j.contains("user_size") && j["user_size"].is_array() && j["user_size"].size() == 2) {
         sheet.userWidth = j["user_size"][0].get<double>();
         sheet.userHeight = j["user_size"][1].get<double>();
@@ -803,7 +804,7 @@ json schematicJson(const Schematic& schematic) {
     if (!texts.empty()) result["texts"] = texts;
     if (!noConnects.empty()) result["no_connects"] = noConnects;
     if (!schematic.busAliases.empty()) result["bus_aliases"] = schematic.busAliases;
-    if (!(schematic.sheet == SheetInfo{})) result["sheet"] = sheetJson(schematic.sheet);
+    if (!(schematic.sheet == SheetInfo{}) || !schematic.empty()) result["sheet"] = sheetJson(schematic.sheet);
     if (!(schematic.frame == builtinFrame("ctrlEDA"))) result["frame"] = frameJson(schematic.frame);
     // Sheets drawn inside this one, each with its box.
     json sheets = json::array();
@@ -931,6 +932,7 @@ Schematic schematicFrom(const json& j) {
         schematic.noConnects.push_back(toPoint(at));
     }
     if (j.contains("sheet")) schematic.sheet = sheetFrom(j["sheet"]);
+    const bool noPaper = !j.contains("sheet") || schematic.sheet.paper.empty() || schematic.sheet.paper == "auto";
     if (j.contains("frame")) {
         schematic.frame = frameFrom(j["frame"]);
         // The standard frame as it was before it had its zones: it gets them, as it is drawn now.
@@ -955,6 +957,8 @@ Schematic schematicFrom(const json& j) {
         schematic.boxes.push_back(box);
         schematic.children.push_back(entry.contains("schematic") ? schematicFrom(entry["schematic"]) : Schematic{});
     }
+    // The sheets of older files grew with the drawing: they get the smallest paper that holds it.
+    if (noPaper) choosePaper(schematic);
     return schematic;
 }
 
@@ -1130,7 +1134,7 @@ std::string writeBoard(const Board& board) {
     if (std::any_of(board.rules.layerUse.begin(), board.rules.layerUse.end(), [](LayerUse use) { return use != LayerUse::Any; })) {
         j["rules"]["layer_use"] = json::array();
         for (LayerUse use : board.rules.layerUse) {
-            j["rules"]["layer_use"].push_back(use == LayerUse::Horizontal ? "horizontal" : use == LayerUse::Vertical ? "vertical" : use == LayerUse::Power ? "power" : "any");
+            j["rules"]["layer_use"].push_back(use == LayerUse::Horizontal ? "horizontal" : use == LayerUse::Vertical ? "vertical" : use == LayerUse::Power ? "power" : use == LayerUse::Plane ? "plane" : "any");
         }
     }
     if (!board.rules.excluded.empty()) {
@@ -1454,7 +1458,7 @@ Board readBoard(const std::string& text) {
             rules.maskBridge = r.value("mask_bridge", rules.maskBridge);
             for (const json& entry : r.value("layer_use", json::array())) {
                 const std::string use = entry.is_string() ? entry.get<std::string>() : std::string();
-                rules.layerUse.push_back(use == "horizontal" ? LayerUse::Horizontal : use == "vertical" ? LayerUse::Vertical : use == "power" ? LayerUse::Power : LayerUse::Any);
+                rules.layerUse.push_back(use == "horizontal" ? LayerUse::Horizontal : use == "vertical" ? LayerUse::Vertical : use == "power" ? LayerUse::Power : use == "plane" ? LayerUse::Plane : LayerUse::Any);
             }
             for (const json& entry : r.value("excluded", json::array())) {
                 if (entry.contains("type") && entry.contains("at")) rules.excluded.push_back({entry["type"].get<std::string>(), toPoint(entry["at"])});

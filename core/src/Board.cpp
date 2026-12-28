@@ -1817,6 +1817,8 @@ std::vector<PlacedGraphic> placedGraphics(const Board& board) {
     for (std::size_t index = 0; index < board.footprints.size(); ++index) {
         const Footprint& footprint = board.footprints[index];
         for (const FootprintGraphic& graphic : footprint.graphics) {
+            if (graphic.layer == DrawLayer::Silkscreen &&
+                (footprint.silk == SilkShown::None || (footprint.silk == SilkShown::NoTexts && graphic.kind == FootprintGraphic::Kind::Text))) continue;
             PlacedGraphic placed;
             placed.graphic = &graphic;
             placed.footprint = static_cast<int>(index);
@@ -1885,7 +1887,7 @@ std::vector<std::pair<Point, Point>> placedTextStrokes(const PlacedGraphic& plac
     const std::string& font = placed.graphic->font;
     const auto write = [&](Point centre, double rotation) {
         return font.empty() ? textStrokes(placed.text, centre, height, rotation, mirrored)
-                            : outlineTextStrokes(placed.text, font, centre, height, rotation, mirrored, outlinePen(height));
+                            : outlineTextStrokes(overbarLetters(placed.text), font, centre, height, rotation, mirrored, outlinePen(height));
     };
     if (std::abs(stretch - 1) > 1e-6 || align != 0 || valign != 0) {
         // Narrower or wider letters, or a text that begins or ends at its place: laid out flat around

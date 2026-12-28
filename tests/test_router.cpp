@@ -412,7 +412,28 @@ TEST_CASE("A layer for horizontal tracks carries the vertical ones at a price; a
     power.rules.layerUse = {LayerUse::Power, LayerUse::Any};
     REQUIRE(route::autoroute(power).routed == 1);
     REQUIRE(lengthOn(power, 1) > 20);
+    // The front as a plane: nothing runs there, though the pads are on it and the back is far away; with both layers
+    // as planes there is no way at all.
+    Board plane = build();
+    plane.copperLayers = 4;
+    plane.rules.layerUse = {LayerUse::Vertical, LayerUse::Plane, LayerUse::Plane, LayerUse::Any};
+    // A wall over the front: the signal has to dive under it, past the planes to the back.
+    Keepout wall;
+    wall.layer = 0;
+    wall.outline = {{0, fromMm(18)}, {fromMm(20), fromMm(18)}, {fromMm(20), fromMm(22)}, {0, fromMm(22)}};
+    plane.keepouts.push_back(wall);
+    Board anyLayer = plane;
+    REQUIRE(route::autoroute(plane).routed == 1);
+    CHECK(lengthOn(plane, 1) == 0);
+    CHECK(lengthOn(plane, 2) == 0);
+    CHECK(lengthOn(plane, 3) > 4);
+    requireClean(plane);
+    anyLayer.rules.layerUse = {LayerUse::Any, LayerUse::Plane, LayerUse::Plane, LayerUse::Plane};
+    CHECK(route::autoroute(anyLayer).routed == 0);
     // It comes back from the file.
+    const std::string planes = (std::filesystem::temp_directory_path() / "ctrleda-layer-plane.ctrlboard").string();
+    io::saveBoard(plane, planes);
+    CHECK(io::loadBoard(planes).rules.layerUse == plane.rules.layerUse);
     const std::string path = (std::filesystem::temp_directory_path() / "ctrleda-layer-use.ctrlboard").string();
     io::saveBoard(crossed, path);
     REQUIRE(io::loadBoard(path).rules.layerUse == crossed.rules.layerUse);

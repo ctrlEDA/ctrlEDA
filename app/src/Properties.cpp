@@ -1009,6 +1009,10 @@ bool editFootprint(QWidget* parent, ctrleda::mcp::Session& session, int index) {
     auto* skip = new QCheckBox(tr("Do not place"), &window.dialog);
     skip->setObjectName(QStringLiteral("doNotPlace"));
     skip->setChecked(part.doNotPlace);
+    auto* silk = new QComboBox(&window.dialog);
+    silk->setObjectName(QStringLiteral("silkscreen"));
+    silk->addItems({tr("All of it"), tr("Without texts"), tr("None")});   // in the order of core::SilkShown
+    silk->setCurrentIndex(static_cast<int>(part.silk));
     // The mask and paste openings of this part alone; an empty field leaves them to the rules of the board.
     const auto opening = [&](const char* name, const std::optional<Coord>& value) {
         auto* field = new QLineEdit(value ? LengthBox::tableText(toMm(*value)) + QLatin1Char(' ') + LengthBox::units() : QString(), &window.dialog);
@@ -1027,6 +1031,7 @@ bool editFootprint(QWidget* parent, ctrleda::mcp::Session& session, int index) {
     general->addRow(tr("Side"), side);
     general->addRow(locked);
     general->addRow(skip);
+    general->addRow(tr("Silkscreen"), silk);
     general->addRow(tr("Mask opening larger than the pads by (mm)"), maskOpening);
     general->addRow(tr("Paste opening smaller than the pads by (mm)"), pasteOpening);
 
@@ -1077,6 +1082,7 @@ bool editFootprint(QWidget* parent, ctrleda::mcp::Session& session, int index) {
     changed.rotation = rotation->value();
     changed.locked = locked->isChecked();
     changed.doNotPlace = skip->isChecked();
+    changed.silk = static_cast<SilkShown>(silk->currentIndex());
     for (const auto& [field, slot] : {std::pair<QLineEdit*, std::optional<Coord>*>{maskOpening, &changed.maskExpansion}, {pasteOpening, &changed.pasteShrink}}) {
         bool isNumber = false;
         const double millimetres = LengthBox::tableValue(field->text(), &isNumber);  // in the chosen units, or in those written after the number

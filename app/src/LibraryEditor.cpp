@@ -4011,7 +4011,7 @@ void PartCanvas::paintPin(QPainter& painter, const SymbolPin& pin, bool selected
     const QColor numberColour = Appearance::colour(style.pinNumber);
     const QColor nameColour = Appearance::colour(ctrleda::io::DrawingStyle::orElse(style.pinName, style.text));
     // The number sits on the pin line, the name inside the body; on a pin that stands both are written upwards.
-    const QString number = QString::fromStdString(pin.number), name = QString::fromStdString(pin.name);
+    const QString number = QString::fromStdString(pin.number), name = QString::fromStdString(ctrleda::core::overbarLetters(pin.name));
     // Each moved from its usual place by its own shift, as the schematic draws it.
     const QPointF nameBy = QPointF(static_cast<double>(pin.nameShift.x), -static_cast<double>(pin.nameShift.y)) / 1e6 * m_scale;
     const QPointF numberBy = QPointF(static_cast<double>(pin.numberShift.x), -static_cast<double>(pin.numberShift.y)) / 1e6 * m_scale;
