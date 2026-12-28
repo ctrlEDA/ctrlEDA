@@ -897,9 +897,9 @@ void MainWindow::buildActions() {
         }
     });
     QMenu* fromOthers = import->addMenu(QStringLiteral("PADS, P-CAD, gEDA"));
-    add(fromOthers, nullptr, "import", QT_TR_NOOP("Import a Board of PADS, P-CAD or gEDA..."), {}, [this] {
+    add(fromOthers, nullptr, "import", QT_TR_NOOP("Import a Project of PADS, P-CAD or gEDA..."), {}, [this] {
         if (!confirmDiscard()) return;
-        const QString path = QFileDialog::getOpenFileName(this, tr("Import a Board of PADS, P-CAD or gEDA"), startFolder(), tr("Boards saved as text by PADS, P-CAD and gEDA (*.asc *.pcb)"));
+        const QString path = QFileDialog::getOpenFileName(this, tr("Import a Project of PADS, P-CAD or gEDA"), startFolder(), tr("Boards and schematics saved as text by PADS, P-CAD and gEDA (*.asc *.txt *.pcb *.sch)"));
         if (!path.isEmpty()) importKicadProject(path);
     });
     file->addSeparator();
@@ -4829,7 +4829,7 @@ void MainWindow::open() {
     }
     // A project of another program opens here as well; its ending says whose it is.
     const QString path = QFileDialog::getOpenFileName(this, tr("Open Board"), startFolder(),
-                                                      tr("Boards and projects") + QStringLiteral(" (*.ctrlboard *.kicad_pro *.kicad_sch *.kicad_pcb *.pro *.sch *.brd *.PrjPcb *.SchDoc *.PcbDoc *.epro *.epro2 *.asc *.pcb);;") +
+                                                      tr("Boards and projects") + QStringLiteral(" (*.ctrlboard *.kicad_pro *.kicad_sch *.kicad_pcb *.pro *.sch *.brd *.PrjPcb *.SchDoc *.PcbDoc *.epro *.epro2 *.asc *.pcb *.txt);;") +
                                                           tr("ctrlEDA boards (*.ctrlboard)"));
     if (path.isEmpty()) return;
     keepFolder(path);
@@ -4989,7 +4989,12 @@ QString MainWindow::foreignProject(const QString& path) {
     if ((ending == QStringLiteral("sch") || ending == QStringLiteral("brd")) && startsWithText("<eagle")) {
         return QFileInfo::exists(base + QStringLiteral(".brd")) ? base + QStringLiteral(".brd") : path;
     }
-    if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb")) return isTextBoardFile(path) ? path : QString();
+    if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb") || ending == QStringLiteral("txt") || (ending == QStringLiteral("sch") && isTextBoardFile(path))) {
+        if (!isTextBoardFile(path)) return {};
+        // The board and the schematic of one name are one project: it goes by its board.
+        for (const char* known : {".pcb", ".asc"}) if (path != base + QLatin1String(known) && QFileInfo::exists(base + QLatin1String(known)) && isTextBoardFile(base + QLatin1String(known))) return base + QLatin1String(known);
+        return path;
+    }
     if (ending == QStringLiteral("prjpcb")) return path;
     if (ending == QStringLiteral("schdoc") || ending == QStringLiteral("pcbdoc")) {
         const QString project = ofFolder(QStringLiteral("*.PrjPcb"));
@@ -5036,7 +5041,7 @@ static core::Board readForeign(const QString& path, io::KicadProjectReport* repo
         return io::importEasyEdaProject(path.toStdString(), report, which.toStdString());
     }
     if (ending == QStringLiteral("prjpcb") || ending == QStringLiteral("schdoc") || ending == QStringLiteral("pcbdoc")) return io::importAltiumProject(path.toStdString(), report);
-    if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb")) return io::importTextBoard(path.toStdString(), report);
+    if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb") || ending == QStringLiteral("txt") || (ending == QStringLiteral("sch") && isTextBoardFile(path))) return io::importTextBoard(path.toStdString(), report);
     if (ending == QStringLiteral("sch") || ending == QStringLiteral("brd")) {
         // KiCad 5 and EAGLE both call a schematic .sch.
         QFile look(path);
@@ -6198,7 +6203,7 @@ void MainWindow::showWelcome() {
 
 void MainWindow::importBoard() {
     const QString path = QFileDialog::getOpenFileName(this, tr("Import a Board"), startFolder(),
-                                                      tr("Projects of KiCad, EAGLE, Altium, EasyEDA, PADS, P-CAD and gEDA (*.kicad_pro *.kicad_pcb *.kicad_sch *.pro *.sch *.brd *.PrjPcb *.PcbDoc *.SchDoc *.prjpcb *.pcbdoc *.schdoc *.epro *.epro2 *.json *.zip *.asc *.pcb)"));
+                                                      tr("Projects of KiCad, EAGLE, Altium, EasyEDA, PADS, P-CAD and gEDA (*.kicad_pro *.kicad_pcb *.kicad_sch *.pro *.sch *.brd *.PrjPcb *.PcbDoc *.SchDoc *.prjpcb *.pcbdoc *.schdoc *.epro *.epro2 *.json *.zip *.asc *.pcb *.txt)"));
     if (path.isEmpty()) return;
     keepFolder(path);
     if (foreignProject(path).isEmpty()) {
@@ -6249,7 +6254,10 @@ static QString droppedFile(const QMimeData* data) {
                                       QStringLiteral("pro"),       QStringLiteral("sch"),       QStringLiteral("brd"),       QStringLiteral("prjpcb"),
                                       QStringLiteral("schdoc"),    QStringLiteral("pcbdoc"),    QStringLiteral("epro"),      QStringLiteral("epro2")};
     if (known.contains(ending) || isCadDrawing(path)) return path;
-    if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb")) return isTextBoardFile(path) ? path : QString();
+    if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb") || ending == QStringLiteral("txt") || (ending == QStringLiteral("sch") && isTextBoardFile(path))) {
+        if (!isTextBoardFile(path)) return {};
+        return path;
+    }
     // JSON and ZIP are of anything: only those of EasyEDA are boards.
     const bool maybe = ending == QStringLiteral("json") || ending == QStringLiteral("zip");
     return maybe && !io::easyEdaProject(path.toStdString()).empty() ? path : QString();
@@ -6795,7 +6803,7 @@ bool MainWindow::importKicadProject(const QString& path) {
     QApplication::setOverrideCursor(Qt::WaitCursor);
     try {
         board = readForeign(path, &report, &kicad, which);
-        if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb")) title = tr("Import a Board of PADS, P-CAD or gEDA");
+        if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb") || ending == QStringLiteral("txt") || (ending == QStringLiteral("sch") && isTextBoardFile(path))) title = tr("Import a Project of PADS, P-CAD or gEDA");
         else if (!kicad && !altium && !easyEda) title = tr("Import EAGLE Project");
     } catch (const std::exception& error) {
         QApplication::restoreOverrideCursor();

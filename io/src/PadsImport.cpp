@@ -36,7 +36,7 @@ public:
     Pads(const std::string& text, TextBoard& into) : m_to(into), m_board(into.board) {
         split(text);
         const std::string& head = m_lines.empty() ? std::string() : m_lines[0].text;
-        if (head.rfind("!PADS-POWERPCB", 0) != 0) throw std::runtime_error("This is not a board of PADS, P-CAD or gEDA saved as text. PADS and P-CAD write one with File > Export or Save As, kind ASCII");
+        if (head.rfind("!PADS-POWERPCB", 0) != 0) throw std::runtime_error("This is no board and no schematic of PADS, P-CAD or gEDA saved as text. PADS and P-CAD write one with File > Export or Save As, kind ASCII");
         m_basic = head.find("BASIC") != std::string::npos;
         if (head.find("METRIC") != std::string::npos || head.find("-MM") != std::string::npos) m_unit = 1e6;
         else if (head.find("INCH") != std::string::npos) m_unit = 25.4e6;

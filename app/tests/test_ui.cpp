@@ -6995,6 +6995,29 @@ private slots:
         for (const auto* button : dialog.findChildren<QPushButton*>()) QVERIFY2(button->width() >= button->sizeHint().width(), qPrintable(button->text()));
     }
 
+    // A schematic of gEDA and the board of its name: dropped, opened by either of the two, one project.
+    void schematicsOfGedaOpenWithTheirBoard() {
+        QTemporaryDir folder;
+        const auto write = [&](const QString& name, const QByteArray& text) {
+            QFile file(folder.filePath(name));
+            if (file.open(QIODevice::WriteOnly)) file.write(text);
+            return file.fileName();
+        };
+        const QString sheet = write(QStringLiteral("job.sch"), "v 20130925 2\nC 40000 40000 1 0 0 resistor-1.sym\n{\nT 40200 40300 5 10 1 1 0 0 1\nrefdes=R1\n}\n");
+        const QString board = write(QStringLiteral("job.pcb"), "FileVersion[20070407]\nPCB[\"\" 100000 100000]\n");
+        for (const QString& path : {sheet, board}) {
+            MainWindow window;
+            QTimer closing;
+            connect(&closing, &QTimer::timeout, this, [] { if (QWidget* told = QApplication::activeModalWidget()) told->close(); });
+            closing.start(50);
+            QVERIFY(window.openForeign(path));
+            QCOMPARE(window.session().board.schematic.symbols.size(), std::size_t(1));
+            QCOMPARE(QString::fromStdString(window.session().board.schematic.symbols[0].reference), QStringLiteral("R1"));
+            QCOMPARE(window.session().board.outline.size(), std::size_t(4));
+            QCOMPARE(QDir(folder.path()).entryList({QStringLiteral("*.ctrlboard")}, QDir::Files), QStringList{QStringLiteral("job.ctrlboard")});
+        }
+    }
+
     void aProjectOfEasyEdaIsOpened() {
         QTemporaryDir place;
         // Two boards in one project of EasyEDA Pro: which one is asked.

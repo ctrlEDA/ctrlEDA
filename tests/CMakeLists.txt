@@ -25,6 +25,7 @@ add_executable(ctrleda_tests
   test_barcode.cpp
   test_like_kicad.cpp
   test_text_boards.cpp
+  test_text_schematics.cpp
   test_fabrication.cpp
   test_router.cpp
   test_schematic.cpp

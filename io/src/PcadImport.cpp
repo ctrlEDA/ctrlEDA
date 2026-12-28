@@ -6,6 +6,7 @@
 #include <map>
 #include <stdexcept>
 
+#include "PcadFile.h"
 #include "TextBoard.h"
 #include "ctrleda/io/BoardFile.h"
 #include "ctrleda/io/TextBoards.h"
@@ -13,78 +14,22 @@
 namespace ctrleda::io {
 
 using namespace core;
+using namespace pcad;
 
 namespace {
 
-struct Node {
-    std::string name;                 // the first word, in lower case
-    std::vector<std::string> words;   // those after it
-    std::vector<Node> inside;
-
-    const Node* child(const char* called) const {
-        for (const Node& one : inside) if (one.name == called) return &one;
-        return nullptr;
-    }
-    std::string word(std::size_t i = 0) const { return i < words.size() ? words[i] : std::string(); }
-    std::string of(const char* called) const { const Node* one = child(called); return one ? one->word() : std::string(); }
-};
-
-std::string lower(std::string text) {
-    for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return text;
-}
-
-Node parse(const std::string& text) {
-    std::size_t i = text.find('(');
-    std::vector<Node> stack;
-    stack.push_back({});
-    bool named = true;   // the word that comes is the name of the list
-    while (i < text.size()) {
-        const char c = text[i];
-        if (std::isspace(static_cast<unsigned char>(c))) { ++i; continue; }
-        if (c == '(') {
-            if (stack.size() > 60) throw std::runtime_error("The board of P-CAD cannot be read: the file is damaged");
-            stack.push_back({}), named = false, ++i;
-        } else if (c == ')') {
-            if (stack.size() < 2) throw std::runtime_error("The board of P-CAD cannot be read: the file is damaged");
-            Node made = std::move(stack.back());
-            stack.pop_back();
-            stack.back().inside.push_back(std::move(made));
-            named = true, ++i;
-        } else {
-            std::string word;
-            if (c == '"') {
-                for (++i; i < text.size() && text[i] != '"'; ++i) {
-                    if (text[i] == '\\' && i + 1 < text.size() && (text[i + 1] == '"' || text[i + 1] == '\\')) ++i;
-                    word += text[i];
-                }
-                ++i;
-            } else {
-                while (i < text.size() && !std::isspace(static_cast<unsigned char>(text[i])) && text[i] != '(' && text[i] != ')') word += text[i++];
-            }
-            if (!named) stack.back().name = lower(word), named = true;
-            else stack.back().words.push_back(word);
-        }
-    }
-    if (stack.size() != 1) throw std::runtime_error("The board of P-CAD cannot be read: the file is damaged");
-    return std::move(stack.back());
-}
-
-class Pcad {
+class Pcad : PcadUnits {
 public:
     Pcad(const std::string& text, TextBoard& into) : m_to(into), m_board(into.board) {
-        if (text.substr(0, 200).find("ACCEL_ASCII") == std::string::npos) throw std::runtime_error("This is not a board of PADS, P-CAD or gEDA saved as text. PADS and P-CAD write one with File > Export or Save As, kind ASCII");
-        m_top = parse(text);
-        if (const Node* head = m_top.child("asciiheader")) {
-            const std::string unit = lower(head->of("fileunits"));
-            m_unit = unit == "mm" ? 1e6 : 25400;
-        }
+        if (text.substr(0, 200).find("ACCEL_ASCII") == std::string::npos) throw std::runtime_error("This is no board and no schematic of PADS, P-CAD or gEDA saved as text. PADS and P-CAD write one with File > Export or Save As, kind ASCII");
+        m_top = parsePcad(text);
+        readUnit(m_top);
         for (const Node& one : m_top.inside) {
             if (one.name == "library") m_library = &one;
             else if (one.name == "netlist") m_netlist = &one;
             else if (one.name == "pcbdesign") m_design = &one;
         }
-        if (!m_design) throw std::runtime_error("The board of P-CAD cannot be read: the file is damaged");
+        if (!m_design) throw std::runtime_error("The file of P-CAD cannot be read: the file is damaged");
     }
 
     void read() {
@@ -114,36 +59,11 @@ private:
     const Node* m_library = nullptr;
     const Node* m_netlist = nullptr;
     const Node* m_design = nullptr;
-    double m_unit = 25400;
     std::map<int, int> m_copper;                     // number of the layer in the file -> copper layer here
     std::map<int, std::pair<DrawLayer, bool>> m_drawn;
     std::map<std::string, const Node*> m_padStyles, m_viaStyles, m_textStyles, m_patterns, m_components;
     std::map<std::string, int> m_pinNet;
 
-    Coord length(const std::string& value, const std::string& unit = {}) const {
-        char* end = nullptr;
-        const double number = std::strtod(value.c_str(), &end);
-        const std::string own = lower(!unit.empty() && !std::isdigit(static_cast<unsigned char>(unit[0])) ? unit : end);
-        const double nm = number * (own == "mm" ? 1e6 : own == "mil" ? 25400 : own == "in" ? 25.4e6 : own == "um" ? 1e3 : m_unit);
-        if (!(std::abs(nm) < 1e13)) throw std::runtime_error("The board of P-CAD cannot be read: the file is damaged");
-        return static_cast<Coord>(std::llround(nm));
-    }
-    Coord length(const Node& in, const char* called, Coord otherwise = 0) const {
-        const Node* one = in.child(called);
-        return one && !one->words.empty() ? length(one->word(0), one->word(1)) : otherwise;
-    }
-    // "(pt 1 2)", or with units "(pt 1 mm 2 mm)"
-    Point point(const Node& pt) const {
-        const std::vector<std::string>& w = pt.words;
-        if (w.size() >= 4) return {length(w[0], w[1]), length(w[2], w[3])};
-        return {length(pt.word(0)), length(pt.word(1))};
-    }
-    static std::vector<const Node*> pointsOf(const Node& in) {
-        std::vector<const Node*> points;
-        for (const Node& one : in.inside) if (one.name == "pt") points.push_back(&one);
-        return points;
-    }
-    static double angle(const Node& in, const char* called = "rotation") { return std::strtod(in.of(called).c_str(), nullptr); }
     int netCalled(const std::string& name) {
         if (name.empty()) return 0;
         const int known = m_board.findNet(name);
@@ -479,33 +399,6 @@ void importPcadBoard(const std::string& text, Board& board, KicadProjectReport* 
         into.adopt();
         into.finish();
     });
-}
-
-namespace {
-enum class Kind { None, Pads, Geda, Pcad };
-Kind kindOf(const std::string& text) {
-    if (text.rfind("!PADS-POWERPCB", 0) == 0) return Kind::Pads;
-    if (text.substr(0, 200).find("ACCEL_ASCII") != std::string::npos) return Kind::Pcad;
-    const std::string head = text.substr(0, 4000);
-    for (const char* mark : {"\nPCB[", "\nPCB(", "\nFileVersion["}) if (("\n" + head).find(mark) != std::string::npos) return Kind::Geda;
-    return Kind::None;
-}
-}  // namespace
-
-bool isTextBoard(const std::string& text) { return kindOf(text) != Kind::None; }
-
-Board importTextBoard(const std::string& path, KicadProjectReport* report) {
-    const std::string text = readTextFile(path);
-    Board board;
-    const std::size_t slash = path.find_last_of("/\\"), dot = path.rfind('.');
-    board.name = path.substr(slash == std::string::npos ? 0 : slash + 1, dot == std::string::npos || (slash != std::string::npos && dot < slash) ? std::string::npos : dot - (slash == std::string::npos ? 0 : slash + 1));
-    switch (kindOf(text)) {
-        case Kind::Pads: importPadsBoard(text, board, report); break;
-        case Kind::Geda: importGedaBoard(text, board, report); break;
-        case Kind::Pcad: importPcadBoard(text, board, report); break;
-        case Kind::None: throw std::runtime_error("This is not a board of PADS, P-CAD or gEDA saved as text. PADS and P-CAD write one with File > Export or Save As, kind ASCII");
-    }
-    return board;
 }
 
 }  // namespace ctrleda::io

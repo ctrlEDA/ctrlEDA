@@ -35,6 +35,7 @@ Versions are numbered MAJOR.MINOR.PATCH. Before version 1.0, MINOR means new fea
 - **Wires that hop over others** where they cross without being joined: Line Widths, "Arc over a wire that is only crossed".
 - **Several parts open at once** in the library editor, each in its tab.
 - **Boards of PADS, P-CAD and gEDA**: File → Import, or simply open the file. PADS Layout exported as ASCII (`.asc`), P-CAD saved as ASCII and gEDA pcb (`.pcb`); the nets of the copper of gEDA are worked out from what touches what.
+- **Schematics of PADS Logic, P-CAD and gEDA**: exported or saved as text (`.txt`, `.asc`, `.sch`), with symbols, values, footprints, fields, pages and sheets in sheets. The board and the schematic of one name in one folder come as one project. PADS Logic from version 5 to VX, also as Pulsonix writes it; gEDA gschem and Lepton EDA with the symbols of the project, of an installed gEDA, or 39 standard ones the program brings. Where the file lists the pins of its nets (PADS, P-CAD), the nets of the drawing are compared with that list and every difference is told.
 - For agents: `text_board_import`, `vias_stitch`, `parts_table`, `pins_swap`, `block_save`, `block_list`, `block_insert`, `board_merge`, `barcode_add`, `barcode_list`, and more in `rules_set`, `via_add`, `zone_add`, `zone_set` and the tools for lengths.
 
 ### Checked against KiCad's own test designs

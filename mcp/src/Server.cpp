@@ -1601,10 +1601,11 @@ struct Server::Impl {
                 return result;
             }});
 
-        add("text_board_import", {"Bring a board over that PADS Layout (.asc, \"PADS ASCII\"), P-CAD (.pcb saved as ASCII) or gEDA pcb "
-                                  "(.pcb) saved as text; which of them it is, the file says. Replaces the current board; there is no "
-                                  "schematic in such a file. Returns what came over and notes on what was left behind.",
-            {{"path", str("Path of the .asc or the .pcb file")}}, {"path"}, true, [this](const json& args) {
+        add("text_board_import", {"Bring a project over that PADS (.asc, .txt: PADS ASCII of Layout and Logic), P-CAD (.pcb, .sch saved as "
+                                  "ASCII) or gEDA (.pcb, .sch) keeps as text: a board, a schematic, or both when they have the same name "
+                                  "in one folder; which program it is, the file says. Replaces the current board. Returns what came "
+                                  "over and notes on what was left behind.",
+            {{"path", str("Path of the board or the schematic")}}, {"path"}, true, [this](const json& args) {
                 io::KicadProjectReport report;
                 try {
                     board = io::importTextBoard(text(args, "path"), &report);
@@ -1613,7 +1614,8 @@ struct Server::Impl {
                     throw ToolError(error.what());
                 }
                 json result = summary();
-                result["imported"] = {{"footprints", report.footprints}, {"tracks", report.tracks}, {"vias", report.vias}, {"zones", report.zones}};
+                result["imported"] = {{"sheets", report.sheets}, {"parts", report.symbols}, {"wires", report.wires}, {"net_names", report.labels},
+                                      {"footprints", report.footprints}, {"tracks", report.tracks}, {"vias", report.vias}, {"zones", report.zones}};
                 result["notes"] = report.notes;
                 return result;
             }});
