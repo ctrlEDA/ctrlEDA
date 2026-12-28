@@ -16,6 +16,9 @@ add_library(ctrleda_ui STATIC
   src/BoardSetup.cpp
   src/RulesPage.cpp
   src/Stitchings.cpp
+  src/PartsTableDialog.cpp
+  src/PartPins.cpp
+  src/BlocksDialog.cpp
   src/RulesPage.h
   src/LengthBox.cpp
   src/GerberViewer.h

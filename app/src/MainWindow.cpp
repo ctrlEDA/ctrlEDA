@@ -130,6 +130,9 @@
 #include "FrameEditor.h"
 #include "PartPreview.h"
 #include "Stitchings.h"
+#include "BlocksDialog.h"
+#include "PartPins.h"
+#include "PartsTableDialog.h"
 #include "Properties.h"
 #include "Shapes.h"
 #include "SettingsDialog.h"
@@ -2916,6 +2919,26 @@ void MainWindow::buildActions() {
     add(schematicMenu, nullptr, "sch-sheet", QT_TR_NOOP("Move What Does Not Fit to New Sheets"), {}, [this] { moveToNewSheets(); });
     add(schematicMenu, nullptr, "", QT_TR_NOOP("Line Widths..."), {}, [this] { editLineWidths(); });
     for (const char* name : {"Place Part...", "Number New Parts", "Number All Parts Again", "Number Parts...", "Bus Aliases..."}) schematicMenu->addAction(command(name));
+    add(schematicMenu, nullptr, "", QT_TR_NOOP("Table of All Parts..."), {}, [this] {
+        // One window beside the drawing: the part of the row chosen is shown there.
+        PartsTableDialog dialog(m_session, this);
+        connect(&dialog, &PartsTableDialog::partPicked, this, [this](const QString& reference) {
+            if (onSchematic()) showReference(reference);
+        });
+        dialog.exec();
+    });
+    add(schematicMenu, nullptr, "", QT_TR_NOOP("Pins, Pads and Swapping..."), {}, [this] { editPartPins(this, m_session, pickedReference()); });
+    schematicMenu->addSeparator();
+    add(schematicMenu, nullptr, "", QT_TR_NOOP("Save as Reusable Block..."), {}, [this] {
+        const core::Schematic piece = m_schematic->selectedPiece();
+        if (piece.symbols.empty() && piece.boxes.empty()) {
+            statusBar()->showMessage(tr("Select the parts and wires of the block first."), 8000);
+            return;
+        }
+        if (saveBlockAsked(this, m_session, piece)) statusBar()->showMessage(tr("The block is kept. Insert Reusable Block puts it into any design."), 8000);
+    });
+    add(schematicMenu, nullptr, "", QT_TR_NOOP("Insert Reusable Block..."), {}, [this] { insertReusableBlock(); });
+    schematicMenu->addSeparator();
     // As KiCad's Align Items to Grid: what came in off the grid (from another program) gets onto it.
     add(schematicMenu, nullptr, "", QT_TR_NOOP("Align Items to Grid"), {}, [this] {
         m_session.checkpoint();
@@ -3016,7 +3039,7 @@ void MainWindow::buildActions() {
         fill(board, {"Place Part..."});
         group("brd-part", tr("Parts"), "partsMenu",
               {"Number New Parts", "Number All Parts Again", "Number Parts...", "", "Place Parts Automatically", "Automatic Placement May Turn Parts",
-               "Automatic Placement May Use the Other Side", "", "Move to the Board Edge...", "Move Texts off the Pads", "", "Bill of Materials and Prices...", "Assembly Variants...", "Placement Rotations..."});
+               "Automatic Placement May Use the Other Side", "", "Move to the Board Edge...", "Move Texts off the Pads", "Pins, Pads and Swapping...", "", "Table of All Parts...", "Bill of Materials and Prices...", "Assembly Variants...", "Placement Rotations..."});
         board->addSeparator();
         fill(board, {"Autoroute"});
         group("brd-track", tr("Routing"), "routingMenu",
@@ -3040,6 +3063,10 @@ void MainWindow::buildActions() {
         for (QAction* action : std::vector<QAction*>(rest)) board->addAction(action);
     }
     only(command("Align Items to Grid"), S);
+    only(command("Save as Reusable Block..."), S);
+    only(command("Insert Reusable Block..."), S);
+    only(command("Table of All Parts..."), both);
+    only(command("Pins, Pads and Swapping..."), both);
     only(command("Break Wire"), S);
     only(command("Get and Move Footprint..."), B);
     only(command("Move Corner To..."), B);
@@ -6684,6 +6711,70 @@ bool MainWindow::askAboutFootprints(core::Board& board) {
         return true;
     }
     return box.clickedButton() == leave;
+}
+
+// The part picked on the page that is shown.
+QString MainWindow::pickedReference() const {
+    if (onSchematic()) {
+        const core::Schematic* sheet = m_session.board.schematic.sheetAt(m_schematic->sheetPath());
+        using Kind = SchematicView::Selection::Kind;
+        for (const SchematicView::Selection& item : m_schematic->selected()) {
+            if (sheet && (item.kind == Kind::Symbol || item.kind == Kind::Reference || item.kind == Kind::Value) && item.index >= 0 && item.index < static_cast<int>(sheet->symbols.size())) {
+                return QString::fromStdString(sheet->symbols[static_cast<std::size_t>(item.index)].reference);
+            }
+        }
+        return {};
+    }
+    const std::vector<int> picked = m_view->selectedFootprints();
+    return picked.empty() ? QString() : QString::fromStdString(m_session.board.footprints[static_cast<std::size_t>(picked.front())].reference);
+}
+
+void MainWindow::showReference(const QString& reference) {
+    for (const std::vector<int>& path : core::sheetPaths(m_session.board.schematic)) {
+        const core::Schematic* sheet = m_session.board.schematic.sheetAt(path);
+        const int index = sheet ? sheet->findSymbol(reference.toStdString()) : -1;
+        if (index < 0) continue;
+        if (path != m_schematic->sheetPath()) m_schematic->openSheet(path);
+        m_schematic->selectSymbols({index});
+        return;
+    }
+}
+
+// A block goes onto the sheet, where it hangs on the cursor, and its parts beside the board, placed and routed.
+void MainWindow::insertReusableBlock() {
+    if (!onSchematic()) showPage(m_schematicPage);
+    BlocksDialog dialog(this);
+    if (dialog.exec() != QDialog::Accepted) return;
+    core::Board& board = m_session.board;
+    io::BlockPlace place;
+    place.sheet = m_schematic->sheetPath();
+    place.at = m_schematic->cursorPoint();
+    place.asSheet = dialog.asSheet();
+    place.layout = dialog.layoutWanted();
+    if (!board.outline.empty()) {
+        place.boardAt = board.outline.front();
+        for (core::Point p : board.outline) place.boardAt = {std::max(place.boardAt.x, p.x), std::min(place.boardAt.y, p.y)};
+        place.boardAt.x += core::fromMm(5);
+    }
+    const core::Schematic was = m_schematic->sheet();
+    m_session.checkpoint();
+    io::BlockReport report;
+    try {
+        report = io::insertBlock(board, dialog.block(), place, m_session.library);
+    } catch (const std::exception& error) {
+        m_session.takeBack();
+        QMessageBox::warning(this, tr("Insert Reusable Block"), findings::inLanguage(error.what()));
+        return;
+    }
+    m_session.notify();
+    QStringList lines;
+    for (const std::string& line : report.netlist.missing) lines << findings::inLanguage(line);
+    if (report.left > 0) lines << tr("Left out, for inner layers this board does not have: %1").arg(report.left);
+    if (!lines.isEmpty()) showProblems(lines, {});
+    m_schematic->floatNew(was);
+    m_schematic->setFocus();
+    statusBar()->showMessage(report.group > 0 ? tr("Click to put the block down. Its parts lie to the right of the board, placed and routed, as one group.")
+                                              : tr("Click to put the block down. Its parts lie below the board."), 12000);
 }
 
 void MainWindow::updateBoardFromSchematic() {
