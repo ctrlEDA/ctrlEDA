@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "ctrleda/core/Barcode.h"
 #include "ctrleda/core/Checked.h"
 #include "ctrleda/core/CustomRules.h"
 #include "ctrleda/core/Zones.h"
@@ -1253,6 +1254,14 @@ std::string writeBoard(const Board& board) {
         j["layer_dimensions"].push_back({{"group", dimension.group}, {"offset", dimension.offset}, {"size", dimension.textSize},
                                          {"a", end(dimension.a)}, {"b", end(dimension.b)}});
     }
+    for (const Barcode& code : board.barcodes) {
+        json entry = {{"group", code.group}, {"kind", barcodeKindName(code.kind)}, {"text", code.text}, {"drawn", code.drawn}, {"width", code.width}, {"layer", drawLayerName(code.layer, code.back)}};
+        if (code.kind == Barcode::Kind::Qr) entry["error_level"] = code.errorLevel;
+        if (code.kind == Barcode::Kind::Code128 || code.kind == Barcode::Kind::Code39) entry["height"] = code.height;
+        if (code.inverted) entry["inverted"] = true;
+        if (code.showText) entry["text_size"] = code.textSize;
+        j["barcodes"].push_back(entry);
+    }
     for (const Board::LengthGroup& group : board.lengthGroups) {
         json entry = {{"name", group.name}, {"nets", group.nets}, {"tolerance", group.tolerance}};
         if (group.target > 0) entry["target"] = group.target;
@@ -1636,6 +1645,23 @@ Board readBoard(const std::string& text) {
                 }
             }
             if (dimension.group > 0 && dimension.textSize > 0) board.layerDimensions.push_back(dimension);
+        }
+        for (const json& entry : j.value("barcodes", json::array())) {
+            Barcode code;
+            if (!entry.is_object() || !entry.value("group", json()).is_number_integer() || !entry.value("text", json()).is_string() || !entry.value("kind", json()).is_string()) continue;
+            if (!barcodeKindNamed(entry["kind"].get<std::string>(), code.kind)) continue;
+            code.group = entry["group"].get<int>();
+            code.text = entry["text"].get<std::string>();
+            if (entry.value("drawn", json()).is_string()) code.drawn = entry["drawn"].get<std::string>();
+            const auto size = [&](const char* key, Coord& into) {
+                if (entry.value(key, json(0)).is_number_integer() && entry.value(key, Coord{0}) > 0) into = entry.value(key, Coord{0});
+            };
+            size("width", code.width), size("height", code.height), size("text_size", code.textSize);
+            code.showText = entry.contains("text_size");
+            code.inverted = entry.value("inverted", json(false)).is_boolean() && entry.value("inverted", false);
+            if (entry.value("error_level", json(1)).is_number_integer()) code.errorLevel = std::clamp(entry.value("error_level", 1), 0, 3);
+            if (entry.value("layer", json()).is_string()) parseDrawLayer(entry["layer"].get<std::string>(), code.layer, code.back);
+            if (code.group > 0) board.barcodes.push_back(code);
         }
         for (const json& entry : j.value("length_groups", json::array())) {
             if (!entry.is_object() || !entry.value("name", json()).is_string() || !entry.value("nets", json()).is_array()) continue;

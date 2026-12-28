@@ -134,6 +134,25 @@ struct LayerDimension {
     Coord textSize = 1'000'000;
 };
 
+// A code for a machine to read (Barcode.h). Its drawings are those of board.drawings with the same group; this says what
+// they say, so that it can be changed and follows the variables in its text.
+struct Barcode {
+    enum class Kind { Qr, DataMatrix, Code128, Code39 };
+    int group = 0;
+    Kind kind = Kind::Qr;
+    std::string text;                 // may hold ${NAME}, ${REVISION}, ${DATE}, ${TITLE}, ${COMPANY}
+    std::string drawn;                // what it says as it is drawn
+    int errorLevel = 1;               // QR: how much may be lost: 0 = 7 %, 1 = 15 %, 2 = 25 %, 3 = 30 %
+    Coord width = 10'000'000;         // over all
+    Coord height = 5'000'000;         // of bars; a square code is as high as wide
+    bool inverted = false;            // the ground is printed and the code left out of it
+    bool showText = false;
+    Coord textSize = 1'000'000;
+    DrawLayer layer = DrawLayer::Silkscreen;
+    bool back = false;
+    bool operator==(const Barcode&) const = default;
+};
+
 // A part that belongs to a place in an enclosure and comes to the board with it: a connector with its pads, a contact
 // for the rail. `footprint` names it in the library; where it sits is told as for the holes of the place, from the middle
 // of the enclosure's footprint.
@@ -725,6 +744,7 @@ public:
     void addGroupedDrawings(std::vector<FootprintGraphic> made);
     // The dimensions on layers that hold on to a footprint or to the outline: see refreshLayerDimensions().
     std::vector<LayerDimension> layerDimensions;
+    std::vector<Barcode> barcodes;
     // Nets that are to have one length: the lanes of a bus, a clock and its data. Kept with the
     // board, checked by the rule check (length_group) and tuned again by name.
     struct LengthGroup {

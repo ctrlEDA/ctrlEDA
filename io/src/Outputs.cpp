@@ -910,6 +910,25 @@ std::string renderSchematicSvg(const Schematic& schematic, const DrawingStyle& s
     svg << "<g id=\"wires\" stroke=\"" << style.wire << "\" stroke-width=\"" << number(style.wireWidth) << "\" stroke-linecap=\"round\">\n";
     for (const SchWire& wire : schematic.wires) {
         if (wire.bus) continue;
+        // A level wire makes a small arc over the upright ones it only crosses, when the style asks for it.
+        std::vector<Coord> hops;
+        if (style.hopSize > 0 && wire.a.y == wire.b.y) {
+            const Coord low = std::min(wire.a.x, wire.b.x), high = std::max(wire.a.x, wire.b.x), half = fromMm(style.hopSize / 2);
+            for (const SchWire& other : schematic.wires) {
+                if (other.bus || other.a.x != other.b.x) continue;
+                if (other.a.x - half <= low || other.a.x + half >= high || wire.a.y <= std::min(other.a.y, other.b.y) || wire.a.y >= std::max(other.a.y, other.b.y)) continue;
+                hops.push_back(other.a.x);
+            }
+            std::sort(hops.begin(), hops.end());
+            hops.erase(std::unique(hops.begin(), hops.end(), [&](Coord a, Coord b) { return b - a < 2 * half; }), hops.end());
+        }
+        if (!hops.empty()) {
+            const Coord half = fromMm(style.hopSize / 2);
+            svg << "<path fill=\"none\" d=\"M" << X(std::min(wire.a.x, wire.b.x)) << "," << Y(wire.a.y);
+            for (Coord x : hops) svg << " L" << X(x - half) << "," << Y(wire.a.y) << " A" << number(style.hopSize / 2) << "," << number(style.hopSize / 2) << " 0 0 1 " << X(x + half) << "," << Y(wire.a.y);
+            svg << " L" << X(std::max(wire.a.x, wire.b.x)) << "," << Y(wire.a.y) << "\"" << lookOf(wire.line.width, wire.line.colour, wire.line.stroke, style.wireWidth) << "/>\n";
+            continue;
+        }
         svg << "<line x1=\"" << X(wire.a.x) << "\" y1=\"" << Y(wire.a.y) << "\" x2=\"" << X(wire.b.x) << "\" y2=\"" << Y(wire.b.y) << "\"" << lookOf(wire.line.width, wire.line.colour, wire.line.stroke, style.wireWidth) << "/>\n";
     }
     svg << "</g>\n";

@@ -11,6 +11,7 @@ add_library(ctrleda_core STATIC
   src/Stitch.cpp
   src/PinSwap.cpp
   src/PartsTable.cpp
+  src/Barcode.cpp
   src/Schematic.cpp
   src/SchEdit.cpp
   src/SchCheck.cpp

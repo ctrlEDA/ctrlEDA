@@ -131,6 +131,7 @@
 #include "PartPreview.h"
 #include "Stitchings.h"
 #include "BlocksDialog.h"
+#include "BarcodeDialog.h"
 #include "MergeDialog.h"
 #include "PartPins.h"
 #include "PartsTableDialog.h"
@@ -1997,6 +1998,21 @@ void MainWindow::buildActions() {
         m_view->setFocus();
         statusBar()->showMessage(tr("The logo is on the board, one group: drag it where it belongs."), 10000);
     });
+    add(board, nullptr, "", QT_TR_NOOP("QR Code or Bar Code..."), {}, [this] {
+        showPage(m_boardPage);
+        if (m_view->is3d()) m_view->set3d(false);
+        BarcodeDialog dialog(m_session, -1, this);
+        if (dialog.exec() != QDialog::Accepted) return;
+        const int group = m_session.board.barcodes[static_cast<std::size_t>(dialog.placed())].group;
+        m_view->setTool(BoardView::Tool::Select);
+        for (std::size_t i = 0; i < m_session.board.drawings.size(); ++i) {
+            if (m_session.board.drawings[i].group != group) continue;
+            m_view->select({BoardView::Selection::Kind::Drawing, static_cast<int>(i)});
+            break;
+        }
+        m_view->setFocus();
+        statusBar()->showMessage(tr("The code is on the board, one group: drag it where it belongs. A double click changes it."), 10000);
+    });
     add(board, nullptr, "brd-hole", QT_TR_NOOP("Screw Holes..."), {}, [this] {
         showPage(m_boardPage);
         if (m_view->is3d()) m_view->set3d(false);
@@ -3124,7 +3140,7 @@ void MainWindow::buildActions() {
             QMenu* menu = findChild<QMenu*>(QString::fromLatin1(name));
             take(board, menu->menuAction());
             if (menu->objectName() == QStringLiteral("drawMenu")) {
-                fill(menu, {"", "Add Text or Drawing...", "Draw on a Layer...", "Add Dimension on a Layer...", "Logo from a Picture..."});
+                fill(menu, {"", "Add Text or Drawing...", "Draw on a Layer...", "Add Dimension on a Layer...", "Logo from a Picture...", "QR Code or Bar Code..."});
             }
         }
         fill(board, {"Screw Holes...", "Edge Connector (PCI Express)...", ""});
@@ -9453,7 +9469,10 @@ void MainWindow::editProperties() {
             break;
         case BoardView::Selection::Kind::RuleArea: properties::editRuleArea(this, m_session, picked.index); break;
         case BoardView::Selection::Kind::Zone: properties::editZone(this, m_session, picked.index); break;
-        case BoardView::Selection::Kind::Drawing: editBoardDrawing(picked.index); break;
+        case BoardView::Selection::Kind::Drawing:
+            if (const int code = core::barcodeOfDrawing(m_session.board, picked.index); code >= 0) BarcodeDialog(m_session, code, this).exec();
+            else editBoardDrawing(picked.index);
+            break;
         case BoardView::Selection::Kind::Outline: editOutline(-1); break;
         case BoardView::Selection::Kind::Cutout: editOutline(picked.index); break;
         default: statusBar()->showMessage(tr("Select one thing to see its properties."), 4000); break;

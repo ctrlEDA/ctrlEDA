@@ -42,6 +42,7 @@
 #include "ctrleda/core/OutlineFont.h"
 #include "ctrleda/io/Stl.h"
 #include "ctrleda/io/View3d.h"
+#include "ctrleda/core/Barcode.h"
 #include "ctrleda/core/PartsTable.h"
 #include "ctrleda/core/PinSwap.h"
 #include "ctrleda/core/Stitch.h"
@@ -4445,6 +4446,68 @@ struct Server::Impl {
                 return result;
             }});
 
+        add("barcode_add", {"Put a code a machine reads on the board: QR, Data Matrix, Code 128 or Code 39, with a serial number, a web address, the "
+                            "name and revision of the board. It is one group and follows the variables in its text. With 'index' an existing one is changed "
+                            "(only what is given). Cells under 0.2 mm on silkscreen are hard to print and read.",
+            {{"index", integer("Which to change, as barcode_list gives it. Leave out to add one.")}, {"text", str("What it says; ${NAME}, ${REVISION}, ${DATE}, ${TITLE}, ${COMPANY} are filled in")},
+             {"kind", choice("Default qr", {"qr", "datamatrix", "code128", "code39"})}, {"width", num("Width over all in mm. Default 10.")}, {"height", num("Height of the bars in mm. Default 5.")},
+             {"error_level", choice("QR: how much of it may be lost and it still reads. Default M (15 %).", {"L", "M", "Q", "H"})},
+             {"inverted", boolean("Print the ground with a quiet zone and leave the code out. Default false.")}, {"show_text", boolean("Write the text under it. Default false.")},
+             {"text_size", num("Height of that text in mm. Default 1.")}, {"layer", str("F.SilkS (default), B.SilkS, F.Mask, ...")},
+             {"x", num("Its middle in mm. Default the middle of the board.")}, {"y", num("Its middle in mm")}, {"rotation", num("Degrees, counter-clockwise")}},
+            {}, true, [this](const json& args) {
+                Barcode code;
+                int index = -1;
+                if (args.contains("index")) {
+                    index = static_cast<int>(number(args, "index"));
+                    if (index < 0 || index >= static_cast<int>(board.barcodes.size())) throw ToolError("There is no code with that index. barcode_list lists them.");
+                    code = board.barcodes[static_cast<std::size_t>(index)];
+                } else if (!args.contains("text")) throw ParamError("'text' is needed");
+                if (args.contains("text")) code.text = text(args, "text");
+                if (args.contains("kind") && !barcodeKindNamed(text(args, "kind"), code.kind)) throw ParamError("'kind' must be qr, datamatrix, code128 or code39");
+                if (args.contains("width")) code.width = length(args, "width");
+                if (args.contains("height")) code.height = length(args, "height");
+                if (args.contains("error_level")) {
+                    const std::size_t at = std::string("LMQH").find(text(args, "error_level"));
+                    if (at == std::string::npos) throw ParamError("'error_level' must be L, M, Q or H");
+                    code.errorLevel = static_cast<int>(at);
+                }
+                if (args.contains("inverted")) code.inverted = args["inverted"].get<bool>();
+                if (args.contains("show_text")) code.showText = args["show_text"].get<bool>();
+                if (args.contains("text_size")) code.textSize = length(args, "text_size");
+                if (args.contains("layer") && !parseDrawLayer(text(args, "layer"), code.layer, code.back)) throw ToolError("No such drawing layer: " + text(args, "layer"));
+                if (code.layer == DrawLayer::Edge) throw ToolError("A code cannot be the edge of the board");
+                const OutlineSize size = outlineSize(board.outline);
+                Point centre = index >= 0 ? barcodeCentre(board, index) : Point{(size.low.x + size.high.x) / 2, (size.low.y + size.high.y) / 2};
+                double degrees = index >= 0 ? barcodeAngle(board, index) : 0;
+                if (args.contains("x")) centre.x = position(args, "x");
+                if (args.contains("y")) centre.y = position(args, "y");
+                if (args.contains("rotation")) degrees = number(args, "rotation");
+                try {
+                    const int made = addBarcode(board, code, centre, degrees);
+                    if (index >= 0) {
+                        const int old = board.barcodes[static_cast<std::size_t>(index)].group;
+                        std::erase_if(board.drawings, [&](const FootprintGraphic& drawing) { return drawing.group == old; });
+                        board.barcodes[static_cast<std::size_t>(index)] = board.barcodes[static_cast<std::size_t>(made)];
+                        board.barcodes.pop_back();
+                    } else index = made;
+                } catch (const std::invalid_argument& error) {
+                    throw ToolError(error.what());
+                }
+                const Barcode& now = board.barcodes[static_cast<std::size_t>(index)];
+                const std::size_t cells = barcodeCells(now.kind, now.drawn, now.errorLevel)[0].size();
+                return json{{"index", index}, {"group", now.group}, {"says", now.drawn}, {"cells_across", cells}, {"cell", std::round(toMm(now.width) / static_cast<double>(cells) * 1000) / 1000}};
+            }});
+
+        add("barcode_list", {"The codes on the board with what they say.", json::object(), {}, false, [this](const json&) {
+            json list = json::array();
+            for (std::size_t i = 0; i < board.barcodes.size(); ++i) {
+                const Barcode& code = board.barcodes[i];
+                list.push_back({{"index", i}, {"kind", barcodeKindName(code.kind)}, {"text", code.text}, {"says", code.drawn}, {"width", toMm(code.width)}, {"group", code.group}, {"at", mmPoint(barcodeCentre(board, static_cast<int>(i)))}});
+            }
+            return json{{"barcodes", list}};
+        }});
+
         add("export_pins", {"What is on which pin of the microcontroller, from the schematic: a header for its firmware (board.h) or a table (json). Pins "
                             "take the names of their nets; the comments say what is on them. Without 'path' the text comes back.",
             {{"reference", str("The microcontroller. Default the one with the most pins a program can use.")},
@@ -7012,6 +7075,7 @@ struct Server::Impl {
                 }
                 dropBrokenDimensions(board);
                 refreshLayerDimensions(board);
+                refreshBarcodes(board);
                 // Poured copper follows every edit. autoroute and board_open pour it themselves.
                 if (!board.zones.empty() && it->first != "autoroute" && it->first != "board_open") {
                     fillZones(board);
