@@ -1434,14 +1434,14 @@ private:
             if (m_layers > 1 && !afterVia && m_via[cell] <= allowed) {
                 bool free = true;
                 for (int other = 0; other < m_layers && free; ++other) {
-                    free = m_track[other * m_cells + cell] <= allowed;
+                    free = m_track[other * m_cells + cell] <= allowed || onlyTracksKeptOut(other, cell);
                 }
                 if (free && viaNearBy()) free = false;
                 if (free) {
                     const float step = viaCost + (m_via[cell] == kSoft ? kSoftPenalty : 0.0f);
                     for (int other = 0; other < m_layers; ++other) {
                         const int next = other * m_cells + cell;
-                        if (other == layer) continue;
+                        if (other == layer || m_track[next] > allowed) continue;
                         reach(next, kByVia, cost + step, state);
                     }
                 }
@@ -1457,6 +1457,17 @@ private:
     }
 
     // ---- writing copper ----------------------------------------------------
+
+    // Whether no track may be here because of an area that keeps tracks out and lets vias through. A via passes
+    // such a layer and only cannot be left on it; what else stands in its way is in the grid of the vias.
+    bool onlyTracksKeptOut(int layer, int cell) const {
+        const Vec2 at{cellX(cell % m_width), cellY(cell / m_width)};
+        for (const core::Keepout& keepout : m_board.keepouts) {
+            if (!keepout.keepsTracks() || keepout.keepsVias() || keepout.outline.size() < 3) continue;
+            if ((keepout.layer < 0 || keepout.layer == layer) && core::insidePolygon(at, keepout.outline)) return true;
+        }
+        return false;
+    }
 
     void addTrack(int net, int layer, Point a, Point b, core::Coord width = 0) {
         if (a == b) {
