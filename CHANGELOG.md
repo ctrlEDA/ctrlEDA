@@ -20,6 +20,22 @@ Versions are numbered MAJOR.MINOR.PATCH. Before version 1.0, MINOR means new fea
 - **Older boards**, and schematics of EAGLE, Altium and EasyEDA, open on the smallest paper from A4 to A0 that holds the drawing.
 - For agents: `sch_sheet_split`, and an answer that says `outside_frame` when the drawing is larger than its paper.
 
+### What KiCad has and ctrlEDA had not
+- **Rules with conditions**: Board Setup → Rules with Conditions. A window puts a rule together (what it limits, by how much, for which net, class, area or part), and its text is the language of KiCad: `.kicad_dru` files are read, and rules come with an imported KiCad project.
+- **More checks** of the schematic and the board, each with a severity of its own: pins by their kind, parts that differ from the library, a schematic that differs from the board, spokes of pours, holes, texts, courtyards and more. A few that KiCad reports are left out until switched on, and the comparison of board and schematic too.
+- **Stitching and guard vias**: Board → Stitching and Guard Vias: in a grid, shifted or at random, all over the board, in a pour, or beside tracks. They are kept by name, changed and laid anew.
+- **Copper thieving**: a pour filled with dots, for even plating.
+- **Stacked micro vias and back drills**, with drill files of their own for the manufacturer.
+- **Table of All Parts**: values, footprints and fields of the whole design in one table, equal parts in one row, copying, pasting and CSV.
+- **Pins, Pads and Swapping**: two pins or two alike units change places in the schematic and on the board; a pin gets pads of other names.
+- **Reusable blocks**: a piece of a schematic with its placement and tracks is kept and inserted into other designs.
+- **Lengths matched by delay** in picoseconds, and through parts in series.
+- **Two versions of a board put together**: Git → Merge the Board with Another Version, `ctrleda-cli merge`, and as the merge driver of git. What both changed differently is chosen in a table.
+- **QR codes, Data Matrix, Code 128 and Code 39** on the board; the text can follow the name and the revision.
+- **Wires that hop over others** where they cross without being joined: Line Widths, Size of the Hop.
+- **Several parts open at once** in the library editor, each in its tab.
+- For agents: `vias_stitch`, `parts_table`, `pins_swap`, `block_save`, `block_list`, `block_insert`, `board_merge`, `barcode_add`, `barcode_list`, and more in `rules_set`, `via_add`, `zone_add`, `zone_set` and the tools for lengths.
+
 ### Dense boards and clearer schematics
 - **Names that are active low have a line above them.** `~{CS}` is drawn as CS with an overbar, as in KiCad: pin names, net names, texts, on the sheet, on the board and in the outputs. Before, the braces were printed.
 - **The silkscreen of the parts can be left off**: Board → Silkscreen of the Parts, for the selected parts or for all, whole or only its texts; also in the properties of a part. The library stays as it is and the silkscreen can be brought back at any time. For agents: `silkscreen_parts`.

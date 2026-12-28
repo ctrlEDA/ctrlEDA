@@ -144,7 +144,7 @@ Lengths are in millimetres, X goes right, Y up, angles counter-clockwise.
 | `power_rail_set`, `power_rail_list`, `part_heat_set`, `power_analyse` | Supplies and the current of parts; voltage drop, current density and board temperature as numbers, findings and a picture. |
 | `logo_add` | A logo from a picture (PNG, JPEG, BMP, GIF, SVG) on the silkscreen, mask or another layer. |
 | `export_pins` | Microcontroller pins from the schematic as a header `board.h` (Arduino, ESP-IDF, STM32 HAL, Pico SDK, AVR) or JSON. |
-| `rules_set` | Board rules: clearances, widths, vias, limits of the manufacturer and the severity of findings. |
+| `rules_set` | Board rules: clearances, widths, vias, limits of the manufacturer, rules with conditions in the language of KiCad and the severity of findings. |
 | `net_class_set`, `net_class_remove` | Net classes with their own clearance, track width and via. |
 | `library_import_kicad`, `library_open`, `library_save`, `library_list` | Footprint library: import from KiCad, the own format `.ctrllib`. |
 | `library_categories`, `part_info` | Categories of parts, footprints and 3D models; a part as a whole (symbol + footprint + 3D model). |
@@ -166,6 +166,12 @@ Lengths are in millimetres, X goes right, Y up, angles counter-clockwise.
 | `sch_to_board` | From the schematic to the board: new parts below the board, those already there stay in place. |
 | `net_connect`, `netlist_import_kicad` | Pins to a net by hand, or parts and nets at once from a KiCad netlist. |
 | `zone_add`, `zone_remove` | A copper pour of one net on a layer; it is filled again after every change. |
+| `vias_stitch` | Vias that join the pours of a net, or a row of vias that guards tracks. |
+| `barcode_add`, `barcode_list` | QR codes, Data Matrix, Code 128 and Code 39 on the board. |
+| `parts_table` | Values, footprints and fields of all parts: read, filtered, grouped and changed at once. |
+| `pins_swap` | Two pins or two alike units of a part change places in the schematic and on the board. |
+| `block_save`, `block_list`, `block_insert` | Reusable blocks: a piece of a design with its placement and tracks. |
+| `board_merge` | Another version of the board is put into this one, part by part. |
 | `track_add`, `via_add`, `unroute` | Tracks and vias by hand, removing tracks. |
 | `autoroute` | Routes the open connections. |
 | `drc_check`, `airwires` | Rule check and the list of missing connections. |
@@ -193,6 +199,17 @@ ctrlEDA has its own library format (`.ctrllib`: footprints and symbols, one line
 - **Würth Elektronik** (about 18,000 symbols and 7,500 footprints with 3D models) is a **library pack**, installed in the program with File → Library Packs from [ctrlEDA_library](https://github.com/ctrlEDA/ctrlEDA_library).
 - Licences and origin: [libraries/README.md](libraries/README.md).
 - Other KiCad libraries are converted with `ctrleda-cli convert-kicad <folder> -o library.ctrllib`.
+
+## Boards in git
+
+Git can put two versions of a board together part by part, instead of line by line:
+
+```
+git config merge.ctrleda.driver "ctrleda-cli merge %O %A %B -o %A"
+echo "*.ctrlboard merge=ctrleda" >> .gitattributes
+```
+
+What both sides changed differently is reported as a conflict and the own side is taken; Git → Merge the Board with Another Version lets you choose.
 - Search: `symbol_list` and `library_list` take several words and look in the parameters too (for example "0603 green" or "WE-PD 10uH").
 
 ## Appearance
