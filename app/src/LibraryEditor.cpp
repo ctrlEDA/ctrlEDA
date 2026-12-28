@@ -54,6 +54,7 @@
 #include <QSplitter>
 #include <QStandardPaths>
 #include <QStyledItemDelegate>
+#include <QTabBar>
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -232,6 +233,17 @@ LibraryEditor::LibraryEditor(ctrleda::mcp::Session& session, QWidget* parent) : 
     strip->addWidget(m_drawLayerLabel);
     strip->addWidget(m_drawLayerBox);
     middleColumn->addLayout(strip);
+    m_partTabs = new QTabBar(middle);
+    m_partTabs->setObjectName(QStringLiteral("partTabs"));
+    m_partTabs->setTabsClosable(true);
+    m_partTabs->setExpanding(false);
+    m_partTabs->setDocumentMode(true);
+    m_partTabs->setDrawBase(false);
+    m_partTabs->addTab(QString());
+    m_partTabs->hide();
+    connect(m_partTabs, &QTabBar::currentChanged, this, &LibraryEditor::showTab);
+    connect(m_partTabs, &QTabBar::tabCloseRequested, this, &LibraryEditor::closeTab);
+    middleColumn->addWidget(m_partTabs);
     m_canvas = new PartCanvas(m_footprint, m_symbol, middle);
     middleColumn->addWidget(m_canvas, 1);
     middleRow->addLayout(middleColumn, 1);
@@ -572,15 +584,25 @@ LibraryEditor::LibraryEditor(ctrleda::mcp::Session& session, QWidget* parent) : 
             // A click goes with a double one or Enter: what is open already stays as it is, with its changes.
             if (name.isEmpty() || m_changed) return;
         }
-        if (letGo() && open(name)) m_canvas->setFocus();
+        if (openPart(name, (QApplication::keyboardModifiers() & Qt::ControlModifier) != 0)) m_canvas->setFocus();
     };
     connect(m_tree, &QTreeWidget::itemActivated, this, openItem);
     connect(m_tree, &QTreeWidget::itemClicked, this, openItem);
+    m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_tree, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint& at) {
+        const QTreeWidgetItem* item = m_tree->itemAt(at);
+        const QString name = item ? item->data(0, Qt::UserRole).toString() : QString();
+        if (name.isEmpty()) return;
+        QMenu menu(this);
+        menu.addAction(tr("Open"), this, [this, name] { openPart(name, false); });
+        menu.addAction(tr("Open in a New Tab"), this, [this, name] { openPart(name, true); });
+        menu.exec(m_tree->viewport()->mapToGlobal(at));
+    });
     connect(fresh, &QPushButton::clicked, this, [this] {
-        if (!letGo()) return;
         bool ok = false;
         const QString name = QInputDialog::getText(this, tr("New Part"), tr("Name:"), QLineEdit::Normal, QString(), &ok).trimmed();
         if (ok && !name.isEmpty()) {
+            if (m_changed && !emptyPart()) newTab();
             startNew(name);
         }
     });
@@ -1104,6 +1126,7 @@ void LibraryEditor::markChanged() {
     const bool known = m_kind == Kind::Footprint ? m_session.library.count(name) > 0 : m_session.symbols.count(name) > 0;
     m_state->setText(known && !own ? tr("Changed. This part comes with the program: saving puts your version into your own library.")
                                    : tr("Changed, not saved yet."));
+    nameTabs();
     m_canvas->update();
     refreshPreview();
 }
@@ -1169,6 +1192,7 @@ void LibraryEditor::loadPart() {
     fillGraphics();
     fillFields();
     m_state->setText(m_changed ? tr("Changed, not saved yet.") : QString());
+    nameTabs();
     m_canvas->setSelected(-1);
     m_canvas->fit();
     refreshPreview();
@@ -1982,9 +2006,105 @@ void LibraryEditor::deleteSelected() {
     markChanged();
 }
 
+bool LibraryEditor::emptyPart() const {
+    return m_kind == Kind::Footprint ? m_footprint.pads.empty() && m_footprint.graphics.empty() : m_symbol.pins.empty() && m_symbol.graphics.empty();
+}
+
+// What the tab that is shown holds now, put away with it.
+void LibraryEditor::keepTab() {
+    m_open[static_cast<std::size_t>(m_tab)] = {m_kind, m_footprint, m_symbol, m_changed, m_shown, m_undo, m_redo, m_modelSource, m_canvas->shownUnit()};
+}
+
+void LibraryEditor::newTab() {
+    keepTab();
+    OpenPart fresh;
+    fresh.kind = m_kind;
+    m_open.push_back(fresh);
+    m_tab = static_cast<int>(m_open.size()) - 1;
+    m_footprint = {}, m_symbol = {}, m_changed = false, m_modelSource.reset();
+    const QSignalBlocker quiet(m_partTabs);
+    m_partTabs->addTab(QString());
+    m_partTabs->setCurrentIndex(m_tab);
+}
+
+void LibraryEditor::nameTabs() {
+    if (!m_partTabs) return;
+    for (int i = 0; i < m_partTabs->count() && i < static_cast<int>(m_open.size()); ++i) {
+        const OpenPart& part = m_open[static_cast<std::size_t>(i)];
+        const bool symbol = i == m_tab ? m_kind == Kind::Symbol : part.kind == Kind::Symbol, changed = i == m_tab ? m_changed : part.changed;
+        const std::string& name = i == m_tab ? (symbol ? m_symbol.name : m_footprint.name) : (symbol ? part.symbol.name : part.footprint.name);
+        const QString text = (name.empty() ? tr("New Part") : QString::fromStdString(name)) + (changed ? QStringLiteral(" *") : QString());
+        if (m_partTabs->tabText(i) == text) continue;
+        m_partTabs->setTabText(i, text);
+        m_partTabs->setTabToolTip(i, symbol ? tr("Symbol") : tr("Footprint"));
+        m_partTabs->setTabIcon(i, Icons::get(symbol ? QStringLiteral("sch-part") : QStringLiteral("brd-part")));
+    }
+    m_partTabs->setVisible(m_open.size() > 1);
+}
+
+void LibraryEditor::showTab(int index) {
+    if (index < 0 || index >= static_cast<int>(m_open.size()) || index == m_tab) return;
+    keepTab();
+    const OpenPart part = m_open[static_cast<std::size_t>(index)];
+    m_tab = index;
+    if (part.kind != m_kind) setKind(part.kind);
+    m_footprint = part.footprint, m_symbol = part.symbol, m_changed = part.changed;
+    m_modelSource = part.modelSource;
+    m_shown = part.shown, m_undo = part.undo, m_redo = part.redo;
+    m_canvas->setShownUnit(part.unit);
+    m_restoring = true;   // its history stays with it
+    loadPart();
+    m_restoring = false;
+    m_lastStep = 0;
+    const QSignalBlocker quiet(m_partTabs);
+    m_partTabs->setCurrentIndex(index);
+}
+
+void LibraryEditor::closeTab(int index) {
+    if (index < 0 || index >= static_cast<int>(m_open.size()) || m_open.size() < 2) return;
+    showTab(index);
+    if (!letGo()) return;
+    m_open.erase(m_open.begin() + index);
+    {
+        const QSignalBlocker quiet(m_partTabs);
+        m_partTabs->removeTab(index);
+    }
+    // The one beside it comes up; nothing is put away for the one that is gone.
+    const int next = std::min(index, static_cast<int>(m_open.size()) - 1);
+    m_open.push_back({});
+    m_tab = static_cast<int>(m_open.size()) - 1;
+    showTab(next);
+    m_open.pop_back();
+    nameTabs();
+}
+
+bool LibraryEditor::openPart(const QString& name, bool inNewTab) {
+    const std::string wanted = name.toStdString();
+    for (int i = 0; i < static_cast<int>(m_open.size()); ++i) {
+        const OpenPart& part = m_open[static_cast<std::size_t>(i)];
+        if (i != m_tab && part.kind == m_kind && (m_kind == Kind::Footprint ? part.footprint.name : part.symbol.name) == wanted) {
+            showTab(i);
+            return true;
+        }
+    }
+    if (m_kind == Kind::Footprint ? !m_session.library.count(wanted) : !m_session.symbols.count(wanted)) return false;
+    if (!emptyPart() && (inNewTab || m_changed)) newTab();
+    return open(name);
+}
+
+bool LibraryEditor::letGoAll() {
+    if (!letGo()) return false;
+    for (int i = 0; i < static_cast<int>(m_open.size()); ++i) {
+        if (i == m_tab || !m_open[static_cast<std::size_t>(i)].changed) continue;
+        showTab(i);
+        if (!letGo()) return false;
+        keepTab();
+    }
+    return true;
+}
+
 bool LibraryEditor::letGo() {
-    const bool empty = m_kind == Kind::Footprint ? m_footprint.pads.empty() && m_footprint.graphics.empty() : m_symbol.pins.empty() && m_symbol.graphics.empty();
-    if (!m_changed || empty) return true;
+    if (!m_changed || emptyPart()) return true;
     const QString name = QString::fromStdString(m_kind == Kind::Footprint ? m_footprint.name : m_symbol.name);
     const auto answer = QMessageBox::question(this, tr("Unsaved Changes"), tr("%1 has changes that are not in your library yet. Save them?").arg(name),
                                               QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
@@ -2653,6 +2773,7 @@ bool LibraryEditor::save(QString* error) {
         return fail(findings::inLanguage(problem.what()));
     }
     m_changed = false;
+    nameTabs();
     m_state->setText(tr("Saved to %1").arg(QDir::toNativeSeparators(path)));
     m_listedFootprints = m_listedSymbols = 0;
     refreshList();

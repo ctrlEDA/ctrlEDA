@@ -87,6 +87,14 @@ public:
     void startTool(int draw);
     // Before another part takes the place of the one being edited: false when the user wants to stay with it.
     bool letGo();
+    bool letGoAll();   // the same for the parts of all tabs
+    // Several parts are open at once, each in a tab with its changes and its history. A part that is open already is
+    // shown; one opened over a part with unsaved changes gets a tab of its own, and so does one asked for so.
+    bool openPart(const QString& name, bool newTab);
+    int tabCount() const { return static_cast<int>(m_open.size()); }
+    void showTab(int index);
+    void closeTab(int index);
+    class QTabBar* tabs() const { return m_partTabs; }
     void addGraphic(ctrleda::core::SymbolGraphic::Kind kind);
     // Footprint: a drawing on one of its layers. A rectangle is four lines.
     enum class Drawing { Line, Rectangle, Circle, Text };
@@ -152,6 +160,23 @@ private:
     };
     Shown m_shown;  // the part as it was after the last step
     std::vector<Shown> m_undo, m_redo;
+    struct OpenPart {
+        Kind kind = Kind::Footprint;
+        ctrleda::core::Footprint footprint;
+        ctrleda::core::SymbolDef symbol;
+        bool changed = false;
+        Shown shown;
+        std::vector<Shown> undo, redo;
+        std::shared_ptr<const ctrleda::core::Mesh3> modelSource;
+        int unit = 0;
+    };
+    std::vector<OpenPart> m_open{1};   // the one of the tab that is shown is in the members beside, and here as it was left
+    int m_tab = 0;
+    class QTabBar* m_partTabs = nullptr;
+    void keepTab();
+    void newTab();
+    void nameTabs();
+    bool emptyPart() const;
     qint64 m_lastStep = 0;  // when (ms) the last step was kept: typing goes into one step
     bool m_restoring = false;
     void restore(Shown shown);

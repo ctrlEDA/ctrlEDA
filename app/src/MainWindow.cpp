@@ -727,11 +727,10 @@ void MainWindow::showBoard() { showPage(m_boardPage); }
 
 void MainWindow::showLibrary(const QString& name) {
     showPage(m_library);
+    if (m_library->openPart(name, false)) return;
     if (!m_library->letGo()) return;
-    if (!m_library->open(name)) {
-        m_library->setKind(LibraryEditor::Kind::Symbol);
-        m_library->open(name);
-    }
+    m_library->setKind(LibraryEditor::Kind::Symbol);
+    m_library->openPart(name, false);
 }
 
 // ---- actions ------------------------------------------------------------------
@@ -6289,7 +6288,7 @@ void MainWindow::dropEvent(QDropEvent* event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
-    if (confirmDiscard() && m_library->letGo()) {
+    if (confirmDiscard() && m_library->letGoAll()) {
         boardInFile();   // saved, or given up on purpose: nothing to recover
         // The size of the window and where the panels are, for the next start.
         QSettings settings;
