@@ -13236,6 +13236,22 @@ private slots:
         QVERIFY(editor.changed());
     }
 
+    void aBoardOfGedaOpensInTheWindow() {
+        const QTemporaryDir folder;
+        const QString path = folder.filePath("small.pcb"), other = folder.filePath("other.pcb");
+        for (const auto& [where, text] : {std::pair{path, "PCB[\"x\" 1000.00mil 500.00mil]\nGroups(\"1,c:2,s\")\nVia[10000 10000 3600 2000 0 2000 \"\" \"\"]\nLayer(1 \"component\")\n(\n)\n"}, {other, "something else"}}) {
+            QFile file(where);
+            QVERIFY(file.open(QIODevice::WriteOnly) && file.write(text) > 0);
+        }
+        MainWindow window;
+        QString problem;
+        QVERIFY2(window.openQuietly(path, &problem), qPrintable(problem));
+        QCOMPARE(window.session().board.vias.size(), std::size_t{1});
+        QVERIFY(!window.openQuietly(other, &problem));   // the ending is that of other programs too
+        QVERIFY(problem.contains("PADS"));
+        QCOMPARE(window.session().board.vias.size(), std::size_t{1});
+    }
+
 };
 
 int main(int argc, char* argv[]) {

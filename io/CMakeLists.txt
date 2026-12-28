@@ -6,6 +6,9 @@ add_library(ctrleda_io STATIC
   src/KicadImport.cpp
   src/KicadLegacy.cpp
   src/EagleImport.cpp
+  src/GedaImport.cpp
+  src/PadsImport.cpp
+  src/PcadImport.cpp
   src/EasyEdaImport.cpp
   src/AltiumImport.cpp
   src/Outputs.cpp

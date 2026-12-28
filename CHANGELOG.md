@@ -34,7 +34,8 @@ Versions are numbered MAJOR.MINOR.PATCH. Before version 1.0, MINOR means new fea
 - **QR codes, Data Matrix, Code 128 and Code 39** on the board; the text can follow the name and the revision.
 - **Wires that hop over others** where they cross without being joined: Line Widths, "Arc over a wire that is only crossed".
 - **Several parts open at once** in the library editor, each in its tab.
-- For agents: `vias_stitch`, `parts_table`, `pins_swap`, `block_save`, `block_list`, `block_insert`, `board_merge`, `barcode_add`, `barcode_list`, and more in `rules_set`, `via_add`, `zone_add`, `zone_set` and the tools for lengths.
+- **Boards of PADS, P-CAD and gEDA**: File → Import, or simply open the file. PADS Layout exported as ASCII (`.asc`), P-CAD saved as ASCII and gEDA pcb (`.pcb`); the nets of the copper of gEDA are worked out from what touches what.
+- For agents: `text_board_import`, `vias_stitch`, `parts_table`, `pins_swap`, `block_save`, `block_list`, `block_insert`, `board_merge`, `barcode_add`, `barcode_list`, and more in `rules_set`, `via_add`, `zone_add`, `zone_set` and the tools for lengths.
 
 ### Dense boards and clearer schematics
 - **Names that are active low have a line above them.** `~{CS}` is drawn as CS with an overbar, as in KiCad: pin names, net names, texts, on the sheet, on the board and in the outputs. Before, the braces were printed.

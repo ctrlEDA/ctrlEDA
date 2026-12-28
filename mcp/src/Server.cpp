@@ -64,6 +64,7 @@
 #include "ctrleda/core/SchCheck.h"
 #include "ctrleda/io/Simulation.h"
 #include "ctrleda/io/EagleImport.h"
+#include "ctrleda/io/TextBoards.h"
 #include "ctrleda/io/EasyEdaImport.h"
 #include "ctrleda/io/AltiumImport.h"
 #include "ctrleda/io/CadDrawing.h"
@@ -1594,6 +1595,23 @@ struct Server::Impl {
                 json result = summary();
                 result["imported"] = {{"sheets", report.sheets}, {"parts", report.symbols}, {"wires", report.wires}, {"net_names", report.labels},
                                       {"footprints", report.footprints}, {"tracks", report.tracks}, {"vias", report.vias}, {"zones", report.zones}};
+                result["notes"] = report.notes;
+                return result;
+            }});
+
+        add("text_board_import", {"Bring a board over that PADS Layout (.asc, \"PADS ASCII\"), P-CAD (.pcb saved as ASCII) or gEDA pcb "
+                                  "(.pcb) saved as text; which of them it is, the file says. Replaces the current board; there is no "
+                                  "schematic in such a file. Returns what came over and notes on what was left behind.",
+            {{"path", str("Path of the .asc or the .pcb file")}}, {"path"}, true, [this](const json& args) {
+                io::KicadProjectReport report;
+                try {
+                    board = io::importTextBoard(text(args, "path"), &report);
+                    sheetPath.clear();
+                } catch (const std::exception& error) {
+                    throw ToolError(error.what());
+                }
+                json result = summary();
+                result["imported"] = {{"footprints", report.footprints}, {"tracks", report.tracks}, {"vias", report.vias}, {"zones", report.zones}};
                 result["notes"] = report.notes;
                 return result;
             }});

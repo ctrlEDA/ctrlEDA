@@ -2251,3 +2251,18 @@ TEST_CASE("Length groups by delay, back drills and stacks of micro vias through 
     session.board.rules.microViaDiameter = ctrleda::core::fromMm(0.3), session.board.rules.microViaDrill = ctrleda::core::fromMm(0.1);
     CHECK(call(server, "via_add", {{"net", "D0"}, {"x", 70}, {"y", 30}, {"stacked", true}, {"from_layer", "F.Cu"}, {"to_layer", "In2.Cu"}})["stacked"] == 2);
 }
+
+TEST_CASE("A board gEDA saved as text comes over through the server") {
+    ctrleda::mcp::Session session;
+    Server server(session);
+    const std::string path = (std::filesystem::temp_directory_path() / "ctrleda-geda-test.pcb").string();
+    std::ofstream(path) << "PCB[\"x\" 1000.00mil 500.00mil]\nGroups(\"1,c:2,s\")\nVia[10000 10000 3600 2000 0 2000 \"\" \"\"]\nLayer(1 \"component\")\n(\n\tLine[10000 10000 20000 10000 1000 2000 \"clearline\"]\n)\nLayer(2 \"solder\")\n(\n)\n";
+    const json came = call(server, "text_board_import", {{"path", path}});
+    CHECK(came["imported"]["vias"] == 1);
+    CHECK(came["imported"]["tracks"] == 1);
+    CHECK(session.board.outline.size() == 4);
+    std::ofstream(path) << "nothing";
+    CHECK(callExpectingToolError(server, "text_board_import", {{"path", path}}).find("PADS") != std::string::npos);
+    CHECK(session.board.vias.size() == 1);
+    std::filesystem::remove(path);
+}
