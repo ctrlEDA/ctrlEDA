@@ -199,6 +199,7 @@ ctrlEDA has its own library format (`.ctrllib`: footprints and symbols, one line
 - **Würth Elektronik** (about 18,000 symbols and 7,500 footprints with 3D models) is a **library pack**, installed in the program with File → Library Packs from [ctrlEDA_library](https://github.com/ctrlEDA/ctrlEDA_library).
 - Licences and origin: [libraries/README.md](libraries/README.md).
 - Other KiCad libraries are converted with `ctrleda-cli convert-kicad <folder> -o library.ctrllib`.
+- Search: `symbol_list` and `library_list` take several words and look in the parameters too (for example "0603 green" or "WE-PD 10uH").
 
 ## Boards in git
 
@@ -210,7 +211,6 @@ echo "*.ctrlboard merge=ctrleda" >> .gitattributes
 ```
 
 What both sides changed differently is reported as a conflict and the own side is taken; Git → Merge the Board with Another Version lets you choose.
-- Search: `symbol_list` and `library_list` take several words and look in the parameters too (for example "0603 green" or "WE-PD 10uH").
 
 ## Appearance
 

@@ -32,7 +32,7 @@ Versions are numbered MAJOR.MINOR.PATCH. Before version 1.0, MINOR means new fea
 - **Lengths matched by delay** in picoseconds, and through parts in series.
 - **Two versions of a board put together**: Git → Merge the Board with Another Version, `ctrleda-cli merge`, and as the merge driver of git. What both changed differently is chosen in a table.
 - **QR codes, Data Matrix, Code 128 and Code 39** on the board; the text can follow the name and the revision.
-- **Wires that hop over others** where they cross without being joined: Line Widths, Size of the Hop.
+- **Wires that hop over others** where they cross without being joined: Line Widths, "Arc over a wire that is only crossed".
 - **Several parts open at once** in the library editor, each in its tab.
 - For agents: `vias_stitch`, `parts_table`, `pins_swap`, `block_save`, `block_list`, `block_insert`, `board_merge`, `barcode_add`, `barcode_list`, and more in `rules_set`, `via_add`, `zone_add`, `zone_set` and the tools for lengths.
 
