@@ -129,4 +129,36 @@ inline std::vector<std::pair<core::Point, core::Point>> bridgesOf(std::vector<st
     return bridges;
 }
 
+// A polygon with holes as one outline: each hole joined to the outline by a cut of no width from its
+// nearest corner, run the other way round, so poured copper and filled drawings leave it open.
+inline std::vector<core::Point> withHoles(std::vector<core::Point> outline, const std::vector<std::vector<core::Point>>& holes) {
+    using core::Point;
+    const auto area = [](const std::vector<Point>& ring) {
+        double twice = 0;
+        for (std::size_t i = 0; i < ring.size(); ++i) {
+            const Point a = ring[i], b = ring[(i + 1) % ring.size()];
+            twice += static_cast<double>(a.x) * static_cast<double>(b.y) - static_cast<double>(b.x) * static_cast<double>(a.y);
+        }
+        return twice;
+    };
+    const bool counter = area(outline) > 0;
+    for (std::vector<Point> hole : holes) {
+        if (hole.size() < 3 || outline.size() < 3) continue;
+        if ((area(hole) > 0) == counter) std::reverse(hole.begin(), hole.end());
+        std::size_t bestI = 0, bestJ = 0;
+        double best = -1;
+        for (std::size_t i = 0; i < outline.size(); ++i) {
+            for (std::size_t j = 0; j < hole.size(); ++j) {
+                const double d = std::hypot(static_cast<double>(outline[i].x - hole[j].x), static_cast<double>(outline[i].y - hole[j].y));
+                if (best < 0 || d < best) best = d, bestI = i, bestJ = j;
+            }
+        }
+        std::vector<Point> joined(outline.begin(), outline.begin() + static_cast<std::ptrdiff_t>(bestI) + 1);
+        for (std::size_t k = 0; k <= hole.size(); ++k) joined.push_back(hole[(bestJ + k) % hole.size()]);
+        joined.insert(joined.end(), outline.begin() + static_cast<std::ptrdiff_t>(bestI), outline.end());
+        outline = std::move(joined);
+    }
+    return outline;
+}
+
 }  // namespace ctrleda::io

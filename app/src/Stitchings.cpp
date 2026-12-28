@@ -5,6 +5,7 @@
 #include "ctrleda/core/Stitch.h"
 #include "ctrleda/core/Zones.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -119,6 +120,50 @@ bool ask(QWidget* parent, const Board& board, Board::Stitching& how, const std::
 }
 
 }  // namespace
+
+void editInnerPads(QWidget* parent, ctrleda::mcp::Session& session) {
+    Board& board = session.board;
+    QDialog dialog(parent);
+    dialog.setObjectName(QStringLiteral("innerPads"));
+    dialog.setWindowTitle(tr("Unused Pads on Inner Layers"));
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* why = new QLabel(tr("On inner layers a via or a pad with a plated hole needs copper only where a track or a pour of its net comes to it. Without the rest there is more room for tracks and pours. The outer layers keep their pads."), &dialog);
+    why->setWordWrap(true);
+    layout->addWidget(why);
+    auto* vias = new QCheckBox(tr("Vias"), &dialog);
+    vias->setObjectName(QStringLiteral("innerVias"));
+    auto* pads = new QCheckBox(tr("Pads with a plated hole"), &dialog);
+    pads->setObjectName(QStringLiteral("innerPadsOfParts"));
+    vias->setChecked(true), pads->setChecked(true);
+    layout->addWidget(vias);
+    layout->addWidget(pads);
+    auto* state = new QLabel(&dialog);
+    state->setObjectName(QStringLiteral("innerState"));
+    state->setWordWrap(true);
+    if (board.copperLayers <= 2) state->setText(tr("This board has no inner layers."));
+    layout->addWidget(state);
+    auto* box = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    const auto act = [&](bool on) {
+        Board changed = board;
+        const int count = setInnerWhereUsed(changed, pads->isChecked(), vias->isChecked(), on);
+        if (count > 0) {
+            session.checkpoint();
+            board = std::move(changed);
+            fillZones(board);
+            session.notify();
+        }
+        state->setText(tr("Changed: %1").arg(count));
+    };
+    for (const bool on : {true, false}) {
+        auto* button = box->addButton(on ? tr("Take Off") : tr("Put Back"), QDialogButtonBox::ActionRole);
+        button->setObjectName(on ? QStringLiteral("innerOff") : QStringLiteral("innerBack"));
+        button->setEnabled(board.copperLayers > 2);
+        QObject::connect(button, &QPushButton::clicked, &dialog, [act, on] { act(on); });
+    }
+    QObject::connect(box, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(box);
+    dialog.exec();
+}
 
 void editStitchings(QWidget* parent, ctrleda::mcp::Session& session) {
     Board& board = session.board;

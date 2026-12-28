@@ -251,6 +251,7 @@ json footprintJson(const Footprint& footprint, const Board* board, ModelTable* t
         if (pad.maskExpansion) entry["mask_expansion"] = *pad.maskExpansion;
         if (pad.pasteShrink) entry["paste_shrink"] = *pad.pasteShrink;
         if (pad.noPaste) entry["no_paste"] = true;
+        if (pad.innerWhereUsed) entry["inner_where_used"] = true;
         if (pad.clearance) entry["clearance"] = *pad.clearance;
         if (pad.pour) entry["pour"] = *pad.pour == core::PadConnection::Solid ? "solid" : *pad.pour == core::PadConnection::Thermal ? "thermal" : "none";
         if (pad.shape == PadShape::Polygon) {
@@ -412,6 +413,7 @@ Footprint footprintFrom(const json& j, Board* board, const ModelTable* table = n
         if (entry.contains("mask_expansion")) pad.maskExpansion = entry["mask_expansion"].get<Coord>();
         if (entry.contains("paste_shrink")) pad.pasteShrink = entry["paste_shrink"].get<Coord>();
         pad.noPaste = entry.value("no_paste", false);
+        pad.innerWhereUsed = entry.value("inner_where_used", false);
         if (entry.contains("clearance")) pad.clearance = std::max<Coord>(0, entry["clearance"].get<Coord>());
         if (const std::string pour = entry.value("pour", std::string()); !pour.empty()) {
             pad.pour = pour == "solid" ? core::PadConnection::Solid : pour == "none" ? core::PadConnection::None : core::PadConnection::Thermal;
@@ -1212,6 +1214,7 @@ std::string writeBoard(const Board& board) {
         if (via.group != 0) j["vias"].back()["group"] = via.group;
         if (via.id > 0) j["vias"].back()["id"] = via.id;
         if (!via.stitching.empty()) j["vias"].back()["stitching"] = via.stitching;
+        if (via.innerWhereUsed) j["vias"].back()["inner_where_used"] = true;
         if (via.backDrill > 0) j["vias"].back()["back_drill"] = {{"diameter", via.backDrill}, {"from_back", via.backDrillFromBack}, {"to", board.layerName(via.backDrillTo)}};
         if (!viaIsThrough(board, via)) {
             j["vias"].back()["layers"] = {board.layerName(viaFirstLayer(board, via)), board.layerName(viaLastLayer(board, via))};
@@ -1593,6 +1596,7 @@ Board readBoard(const std::string& text) {
                 if (from >= 0 && to >= 0 && from != to && from < board.copperLayers && to < board.copperLayers) setViaLayers(board, via, from, to);
             }
             if (v.value("stitching", json("")).is_string()) via.stitching = v.value("stitching", std::string{});
+            via.innerWhereUsed = v.value("inner_where_used", false);
             if (v.contains("back_drill") && v["back_drill"].is_object()) {
                 const json& back = v["back_drill"];
                 const int to = back.value("to", json("")).is_string() ? board.findLayer(back.value("to", std::string{})) : -1;

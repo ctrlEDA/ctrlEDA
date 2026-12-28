@@ -63,6 +63,7 @@
 #include "ctrleda/core/CustomRules.h"
 #include "ctrleda/core/SchCheck.h"
 #include "ctrleda/io/Simulation.h"
+#include "ctrleda/io/AllegroImport.h"
 #include "ctrleda/io/EagleImport.h"
 #include "ctrleda/io/TextBoards.h"
 #include "ctrleda/io/EasyEdaImport.h"
@@ -1590,6 +1591,23 @@ struct Server::Impl {
                 io::KicadProjectReport report;
                 try {
                     board = io::importEagleProject(text(args, "path"), &report);
+                    sheetPath.clear();
+                } catch (const std::exception& error) {
+                    throw ToolError(error.what());
+                }
+                json result = summary();
+                result["imported"] = {{"sheets", report.sheets}, {"parts", report.symbols}, {"wires", report.wires}, {"net_names", report.labels},
+                                      {"footprints", report.footprints}, {"tracks", report.tracks}, {"vias", report.vias}, {"zones", report.zones}};
+                result["notes"] = report.notes;
+                return result;
+            }});
+
+        add("allegro_board_import", {"Bring a board of Cadence Allegro or OrCAD PCB Editor over (.brd, binary, version 16.0 to 19.0). "
+                                     "Replaces the current board. Returns what came over and notes on what was left behind.",
+            {{"path", str("Path of the .brd file")}}, {"path"}, true, [this](const json& args) {
+                io::KicadProjectReport report;
+                try {
+                    board = io::importAllegroProject(text(args, "path"), &report);
                     sheetPath.clear();
                 } catch (const std::exception& error) {
                     throw ToolError(error.what());
@@ -3458,6 +3476,16 @@ struct Server::Impl {
                             {"negative_length", round3(done.negativeMm)}, {"skew", round3(done.skewMm)}, {"bumps", done.bumps}};
                 if (!done.note.empty()) out["note"] = done.note;
                 return out;
+            }});
+
+        add("inner_pads_unused", {"Pads nothing comes to on the inner layers: takes them off vias and pads with a plated hole (on = true), so that "
+                                  "tracks and pours have more room there, or puts them back (on = false). Each keeps its pad on the outer layers and "
+                                  "where a track or a pour of its net comes to it.",
+            {{"on", boolean("true takes the unused pads off, false puts them back")}, {"vias", boolean("Of vias. Default true.")}, {"pads", boolean("Of pads with a plated hole. Default true.")}},
+            {"on"}, true, [this](const json& args) {
+                const int changed = setInnerWhereUsed(board, args.value("pads", true), args.value("vias", true), args.value("on", true));
+                if (changed > 0) fillZones(board);
+                return json{{"changed", changed}};
             }});
 
         add("via_add", {"Place a via by hand. It joins all copper layers, or with from_layer and to_layer only those "

@@ -2,7 +2,7 @@
 
 Free, open-source software for designing printed circuit boards on Windows, Linux and macOS. Two things have been in its core from the first day: an **autorouter** and an **MCP server**, through which an AI agent can do everything on a board (placement, nets, routing, rule checks, outputs).
 
-Status: **usable, before version 1.0**. Schematics with hierarchical sheets and simulation, a board with manual routing, buses, differential pairs and length tuning, an autorouter, copper pours, design rule checks, a 3D view, libraries, current and temperature analysis of the board, import from KiCad, Altium, EAGLE and EasyEDA, boards and schematics of PADS, P-CAD and gEDA, manufacturing outputs and an MCP server. The file format may still change between 0.x versions; older files keep opening.
+Status: **usable, before version 1.0**. Schematics with hierarchical sheets and simulation, a board with manual routing, buses, differential pairs and length tuning, an autorouter, copper pours, design rule checks, a 3D view, libraries, current and temperature analysis of the board, import from KiCad, Altium, EAGLE and EasyEDA, boards of Allegro, boards and schematics of PADS, P-CAD and gEDA, manufacturing outputs and an MCP server. The file format may still change between 0.x versions; older files keep opening.
 
 Up to version 0.8.0 the program was called ctrlBOARD. Its files keep their extensions, `.ctrlboard` and `.ctrllib`.
 
@@ -140,7 +140,7 @@ Lengths are in millimetres, X goes right, Y up, angles counter-clockwise.
 | --- | --- |
 | `board_new`, `board_open`, `board_save`, `board_info` | New board, open, save, overview of the board and its nets. |
 | `board_outline_set`, `screw_holes_add`, `edge_connector_add`, `footprint_to_edge` | Board outline or cut-out (rectangle, circle, polygon, corner radius), screw holes, an edge connector (PCI Express x1 to x16 or your own) with its tongue in the outline, a part to the board edge. |
-| `kicad_project_import`, `altium_project_import`, `eagle_project_import`, `easyeda_project_import` | A whole project from another program, schematic and board; from EasyEDA both Standard (.json, .zip) and Pro (.epro, .epro2). |
+| `kicad_project_import`, `altium_project_import`, `eagle_project_import`, `easyeda_project_import`, `allegro_board_import` | A whole project from another program, schematic and board; from EasyEDA both Standard (.json, .zip) and Pro (.epro, .epro2). |
 | `power_rail_set`, `power_rail_list`, `part_heat_set`, `power_analyse` | Supplies and the current of parts; voltage drop, current density and board temperature as numbers, findings and a picture. |
 | `logo_add` | A logo from a picture (PNG, JPEG, BMP, GIF, SVG) on the silkscreen, mask or another layer. |
 | `export_pins` | Microcontroller pins from the schematic as a header `board.h` (Arduino, ESP-IDF, STM32 HAL, Pico SDK, AVR) or JSON. |
@@ -173,6 +173,7 @@ Lengths are in millimetres, X goes right, Y up, angles counter-clockwise.
 | `block_save`, `block_list`, `block_insert` | Reusable blocks: a piece of a design with its placement and tracks. |
 | `board_merge` | Another version of the board is put into this one, part by part. |
 | `track_add`, `via_add`, `unroute` | Tracks and vias by hand, removing tracks. |
+| `inner_pads_unused` | Pads on inner layers only where a track or a pour comes to them. |
 | `autoroute` | Routes the open connections. |
 | `drc_check`, `airwires` | Rule check and the list of missing connections. |
 | `render_svg` | A picture of the board. |

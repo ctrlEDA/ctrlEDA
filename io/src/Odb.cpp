@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "ctrleda/core/Board.h"
+#include "ctrleda/core/Copper.h"
 #include "ctrleda/core/Zones.h"
 #include "ctrleda/io/Outputs.h"
 
@@ -205,6 +206,7 @@ std::map<std::string, std::string> odbFiles(const Board& board, const std::strin
     const std::string job = entityName(name);
     const std::string step = job + "/steps/pcb/";
     const int last = board.copperLayers - 1;
+    const BareLayers bare(board);
     std::map<std::string, std::string> files;
 
     // ---- the layers --------------------------------------------------------------------------------
@@ -339,7 +341,7 @@ std::map<std::string, std::string> odbFiles(const Board& board, const std::strin
             if (pad.type != PadType::Mechanical) {
                 const int on = padLayer(board, footprint, pad);
                 for (int layer = 0; layer <= last; ++layer) {
-                    if (on >= 0 && on != layer) continue;
+                    if ((on >= 0 && on != layer) || !bare.pad(layer, footprint, pad)) continue;
                     Features& features = layers[copper[static_cast<std::size_t>(layer)]];
                     const int feature = addPad(features, footprint, pad, 0, features.option(".pad_usage", 0));
                     if (feature >= 0) pin.copper.push_back({copper[static_cast<std::size_t>(layer)], feature});
@@ -372,7 +374,7 @@ std::map<std::string, std::string> odbFiles(const Board& board, const std::strin
         Subnet subnet;
         subnet.head = "VIA";
         for (int layer = 0; layer <= last; ++layer) {
-            if (!viaOnLayer(board, via, layer)) continue;
+            if (!viaOnLayer(board, via, layer) || !bare.pad(layer, via)) continue;
             Features& features = layers[copper[static_cast<std::size_t>(layer)]];
             subnet.copper.push_back({copper[static_cast<std::size_t>(layer)], features.pad(via.position, features.round(via.diameter), 0, features.option(".pad_usage", 1))});
         }

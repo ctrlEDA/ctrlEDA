@@ -178,7 +178,7 @@ std::string specctraDsn(const Board& board) {
         std::string reference = footprint.reference.empty() ? "PART" : footprint.reference;
         for (int n = 2; !references.insert(reference).second; ++n) reference = footprint.reference + "_" + std::to_string(n);
         for (const CopperItem& item : copper) {
-            if (item.kind != CopperItem::Kind::Pad || item.index != static_cast<int>(f)) continue;
+            if (item.kind != CopperItem::Kind::Pad || item.wall || item.index != static_cast<int>(f)) continue;
             const Pad& pad = footprint.pads[static_cast<std::size_t>(item.padIndex)];
             const Point at = padPosition(footprint, pad);
             // The shape around the place of the pad.

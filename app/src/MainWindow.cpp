@@ -27,6 +27,7 @@
 #include "LogoDialog.h"
 #include "PinDialog.h"
 #include "TransistorLoss.h"
+#include "ctrleda/io/AllegroImport.h"
 #include "ctrleda/io/EagleImport.h"
 #include "ctrleda/io/TextBoards.h"
 #include "ctrleda/io/EasyEdaImport.h"
@@ -900,6 +901,12 @@ void MainWindow::buildActions() {
     add(fromOthers, nullptr, "import", QT_TR_NOOP("Import a Project of PADS, P-CAD or gEDA..."), {}, [this] {
         if (!confirmDiscard()) return;
         const QString path = QFileDialog::getOpenFileName(this, tr("Import a Project of PADS, P-CAD or gEDA"), startFolder(), tr("Boards and schematics saved as text by PADS, P-CAD and gEDA (*.asc *.txt *.pcb *.sch)"));
+        if (!path.isEmpty()) importKicadProject(path);
+    });
+    QMenu* fromAllegro = import->addMenu(QStringLiteral("Allegro, OrCAD"));
+    add(fromAllegro, nullptr, "import", QT_TR_NOOP("Import a Board of Allegro..."), {}, [this] {
+        if (!confirmDiscard()) return;
+        const QString path = QFileDialog::getOpenFileName(this, tr("Import a Board of Allegro"), startFolder(), tr("Boards of Allegro and OrCAD PCB Editor (*.brd)"));
         if (!path.isEmpty()) importKicadProject(path);
     });
     file->addSeparator();
@@ -2055,6 +2062,10 @@ void MainWindow::buildActions() {
         if (onSchematic() || onLibrary()) showPage(m_boardPage);
         editStitchings(this, m_session);
     });
+    add(board, nullptr, "", QT_TR_NOOP("Unused Pads on Inner Layers..."), {}, [this] {
+        if (onSchematic() || onLibrary()) showPage(m_boardPage);
+        editInnerPads(this, m_session);
+    });
     add(board, nullptr, "brd-rule-area", QT_TR_NOOP("Draw an Area with Its Own Rules"), {}, [this] {
         showPage(m_boardPage);
         if (m_view->is3d()) m_view->set3d(false);
@@ -3138,7 +3149,7 @@ void MainWindow::buildActions() {
               {"Route a Differential Pair", "Route Several Tracks at Once", "Fan Out Selected Part", "", "Route Differential Pair Automatically...", "Route with an External Router...", "",
                "Tune Length with the Mouse", "Tune Length of the Selected Track...", "Match Lengths of Nets...", "", "Straighten Tracks", "Round Track Corners...",
                "Add Teardrops", "Remove Teardrops", "", "Remove All Tracks"});
-        group("brd-pour", tr("Copper Pours"), "poursMenu", {"Draw a Copper Pour", "Add Copper Pour...", "", "Copper Pours...", "", "Stitching and Guard Vias..."});
+        group("brd-pour", tr("Copper Pours"), "poursMenu", {"Draw a Copper Pour", "Add Copper Pour...", "", "Copper Pours...", "", "Stitching and Guard Vias...", "Unused Pads on Inner Layers..."});
         group("brd-keepout", tr("Keepouts and Areas with Rules"), "areasMenu",
               {"Draw Keepout Area", "Add Keepout Area...", "Draw an Area with Its Own Rules", "", "Remove Keepout Areas"});
         board->addSeparator();
@@ -4951,6 +4962,12 @@ QStringList MainWindow::boardsNearby() {
 
 // ---- projects of other programs ---------------------------------------------------
 
+// A board of Allegro: EAGLE gives its boards the same ending.
+static bool isAllegroFile(const QString& path) {
+    QFile look(path);
+    return QFileInfo(path).suffix().compare(QStringLiteral("brd"), Qt::CaseInsensitive) == 0 && look.open(QIODevice::ReadOnly) && io::isAllegroBoard(look.read(512).toStdString());
+}
+
 // A board PADS, P-CAD or gEDA saved as text; other programs use the same endings for other things.
 static bool isTextBoardFile(const QString& path) {
     QFile look(path);
@@ -4989,6 +5006,7 @@ QString MainWindow::foreignProject(const QString& path) {
     if ((ending == QStringLiteral("sch") || ending == QStringLiteral("brd")) && startsWithText("<eagle")) {
         return QFileInfo::exists(base + QStringLiteral(".brd")) ? base + QStringLiteral(".brd") : path;
     }
+    if (isAllegroFile(path)) return path;
     if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb") || ending == QStringLiteral("txt") || (ending == QStringLiteral("sch") && isTextBoardFile(path))) {
         if (!isTextBoardFile(path)) return {};
         // The board and the schematic of one name are one project: it goes by its board.
@@ -5042,6 +5060,7 @@ static core::Board readForeign(const QString& path, io::KicadProjectReport* repo
     }
     if (ending == QStringLiteral("prjpcb") || ending == QStringLiteral("schdoc") || ending == QStringLiteral("pcbdoc")) return io::importAltiumProject(path.toStdString(), report);
     if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb") || ending == QStringLiteral("txt") || (ending == QStringLiteral("sch") && isTextBoardFile(path))) return io::importTextBoard(path.toStdString(), report);
+    if (isAllegroFile(path)) return io::importAllegroProject(path.toStdString(), report);
     if (ending == QStringLiteral("sch") || ending == QStringLiteral("brd")) {
         // KiCad 5 and EAGLE both call a schematic .sch.
         QFile look(path);
@@ -6203,7 +6222,7 @@ void MainWindow::showWelcome() {
 
 void MainWindow::importBoard() {
     const QString path = QFileDialog::getOpenFileName(this, tr("Import a Board"), startFolder(),
-                                                      tr("Projects of KiCad, EAGLE, Altium, EasyEDA, PADS, P-CAD and gEDA (*.kicad_pro *.kicad_pcb *.kicad_sch *.pro *.sch *.brd *.PrjPcb *.PcbDoc *.SchDoc *.prjpcb *.pcbdoc *.schdoc *.epro *.epro2 *.json *.zip *.asc *.pcb *.txt)"));
+                                                      tr("Boards and projects of other programs") + QStringLiteral(" (*.kicad_pro *.kicad_pcb *.kicad_sch *.pro *.sch *.brd *.PrjPcb *.PcbDoc *.SchDoc *.prjpcb *.pcbdoc *.schdoc *.epro *.epro2 *.json *.zip *.asc *.pcb *.txt)"));
     if (path.isEmpty()) return;
     keepFolder(path);
     if (foreignProject(path).isEmpty()) {
@@ -6804,6 +6823,7 @@ bool MainWindow::importKicadProject(const QString& path) {
     try {
         board = readForeign(path, &report, &kicad, which);
         if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb") || ending == QStringLiteral("txt") || (ending == QStringLiteral("sch") && isTextBoardFile(path))) title = tr("Import a Project of PADS, P-CAD or gEDA");
+        else if (isAllegroFile(path)) title = tr("Import a Board of Allegro");
         else if (!kicad && !altium && !easyEda) title = tr("Import EAGLE Project");
     } catch (const std::exception& error) {
         QApplication::restoreOverrideCursor();

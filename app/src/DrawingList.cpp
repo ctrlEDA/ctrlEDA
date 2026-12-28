@@ -187,6 +187,13 @@ struct Threads {
     }
 };
 
+// A path of its own for the thread that draws: Qt keeps in a path, at its first drawing, the form it draws from, and
+// two threads would write that into the same one at once.
+QPainterPath ownPath(QPainterPath path) {
+    if (path.elementCount() > 0) path.setElementPositionAt(0, path.elementAt(0).x, path.elementAt(0).y);
+    return path;
+}
+
 // A path of straight lines without the points that lie within `reach` of the one before; the ends stay.
 QPainterPath thinned(const QPainterPath& path, double reach) {
     QPainterPath result;
@@ -278,7 +285,7 @@ void DrawingList::play(QPainter& painter, const QRectF& seen, double pixel, bool
             case Item::Kind::Dot: painter.drawPoint(item.points[0]); break;
             case Item::Kind::Path:
                 // The letters are lines through many points; from far away most of them fall into one pixel.
-                painter.drawPath(item.straight ? thinned(item.path, (item.pen.style() == Qt::NoPen ? 0.3 : 0.5) * pixel) : item.path);
+                painter.drawPath(item.straight ? thinned(item.path, (item.pen.style() == Qt::NoPen ? 0.3 : 0.5) * pixel) : ownPath(item.path));
                 break;
             case Item::Kind::Picture: {
                 QTransform place;

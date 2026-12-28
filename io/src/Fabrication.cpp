@@ -240,6 +240,7 @@ std::string fileLayer(std::string layer) {
 std::map<std::string, std::string> fabricationFiles(const Board& board, const std::string& name) {
     std::map<std::string, std::string> files;
     const int last = board.copperLayers - 1;
+    const BareLayers bare(board);
 
     for (int layer = 0; layer <= last; ++layer) {
         const std::string position = layer == 0 ? "Top" : layer == last ? "Bot" : "Inr";
@@ -247,7 +248,7 @@ std::map<std::string, std::string> fabricationFiles(const Board& board, const st
         for (const Footprint& footprint : board.footprints) {
             for (const Pad& pad : footprint.pads) {
                 const int padOn = padLayer(board, footprint, pad);
-                if (pad.type != PadType::Mechanical && (padOn < 0 || padOn == layer)) {
+                if (pad.type != PadType::Mechanical && (padOn < 0 || padOn == layer) && bare.pad(layer, footprint, pad)) {
                     gerber.pad(footprint, pad, 0);
                 }
             }
@@ -263,7 +264,7 @@ std::map<std::string, std::string> fabricationFiles(const Board& board, const st
             }
         }
         for (const Via& via : board.vias) {
-            if (viaOnLayer(board, via, layer)) gerber.circle(via.position, via.diameter);
+            if (viaOnLayer(board, via, layer) && bare.pad(layer, via)) gerber.circle(via.position, via.diameter);
         }
         for (const Zone& zone : board.zones) {
             if (zone.layer != layer) continue;

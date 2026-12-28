@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "ctrleda/core/Board.h"
+#include "ctrleda/core/Copper.h"
 #include "ctrleda/core/Zones.h"
 
 namespace ctrleda::io {
@@ -179,6 +180,7 @@ std::vector<std::string> referencesOf(const Board& board) {
 std::string ipc2581(const Board& board, const std::string& name) {
     const std::string step = qualified(name.empty() ? std::string("board") : name);
     const int last = board.copperLayers - 1;
+    const BareLayers bare(board);
     LayerNames layers;
     for (int layer = 0; layer <= last; ++layer) layers.copper.push_back(board.layerName(layer));
     Shapes shapes;
@@ -215,7 +217,7 @@ std::string ipc2581(const Board& board, const std::string& name) {
             if (pad.type == PadType::Mechanical) continue;
             const int on = padLayer(board, footprint, pad);
             for (int layer = 0; layer <= last; ++layer) {
-                if (on >= 0 && on != layer) continue;
+                if ((on >= 0 && on != layer) || !bare.pad(layer, footprint, pad)) continue;
                 padFeature(padSets[layers.copper[static_cast<std::size_t>(layer)]][pad.net], footprint, f, pad, 0, true);
             }
         }
@@ -223,7 +225,7 @@ std::string ipc2581(const Board& board, const std::string& name) {
     for (const Via& via : board.vias) {
         const std::string id = shapes.standard("<Circle diameter=\"" + mm(via.diameter) + "\"/>");
         for (int layer = 0; layer <= last; ++layer) {
-            if (!viaOnLayer(board, via, layer)) continue;
+            if (!viaOnLayer(board, via, layer) || !bare.pad(layer, via)) continue;
             viaSets[layers.copper[static_cast<std::size_t>(layer)]][via.net] << "<Pad>" << location(via.position) << "<StandardPrimitiveRef id=\"" << id << "\"/></Pad>\n";
         }
     }
