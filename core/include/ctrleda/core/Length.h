@@ -20,13 +20,24 @@ double delayPerMm(const Board& board, int layer, Coord width);
 // The nets a length group names, by their indices, in the order of the board's nets.
 std::vector<int> lengthGroupNets(const Board& board, const Board::LengthGroup& group);
 
+// The signals of a group: each the nets it runs through, one after the other. Usually one net; more with "A>B" or when
+// the group goes through the parts in series.
+std::vector<std::vector<int>> lengthGroupSignals(const Board& board, const Board::LengthGroup& group);
+// The nets a signal of this net runs through: over parts of two pads (R, L, FB, C) whose other net is no supply (it is
+// poured nowhere and has four pads at most). Begins with the net itself.
+std::vector<int> signalThrough(const Board& board, int net);
+// How long this net of the group should be, in nm, so that its signal fits; 0 when the group says nothing of it.
+double lengthGroupTarget(const Board& board, const Board::LengthGroup& group, int net);
+
 // How a length group stands: the length its nets are held to (its target, or its longest routed
 // net) and each routed net with its length. Nets with no track yet are left out.
 struct LengthGroupState {
-    double reference = 0;  // nm; 0 when nothing of it is routed
+    double reference = 0;  // nm, or ps of a group measured by delay; 0 when nothing of it is routed
     struct Net {
         int net = 0;
-        double length = 0;
+        double length = 0;           // of all nets of the signal, nm
+        double delay = 0;            // ps
+        std::vector<int> nets;       // of the signal; `net` is the first
         bool fits = true;  // within the tolerance of the reference
     };
     std::vector<Net> nets;

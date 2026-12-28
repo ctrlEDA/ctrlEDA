@@ -3055,13 +3055,13 @@ struct Server::Impl {
                 return json{{"tracks_added", board.tracks.size() - before}, {"tracks_pushed", pushed}};
             }});
 
-        add("net_lengths", {"How long the tracks of each net are, and the differential pairs found by the names of the nets "
+        add("net_lengths", {"How long the tracks of each net are and how long a signal takes along them (ps, by the build of the board), and the differential pairs found by the names of the nets "
                             "(X_P / X_N, X+ / X-, XDP / XDM) with the difference in length of their two halves.",
             json::object(), {}, false, [this](const json&) {
                 json nets = json::array();
                 for (std::size_t net = 1; net < board.nets.size(); ++net) {
                     const double length = netLength(board, static_cast<int>(net));
-                    if (length > 0) nets.push_back({{"net", board.nets[net].name}, {"length", toMm(length)}});
+                    if (length > 0) nets.push_back({{"net", board.nets[net].name}, {"length", toMm(length)}, {"delay_ps", std::round(netDelay(board, static_cast<int>(net)) * 100) / 100}});
                 }
                 json pairs = json::array();
                 for (const DiffPair& pair : findDiffPairs(board)) {
@@ -3140,7 +3140,19 @@ struct Server::Impl {
                 if (args.contains("group")) {
                     const int index = board.findLengthGroup(text(args, "group"));
                     if (index < 0) throw ToolError("There is no length group '" + text(args, "group") + "'. length_group_list lists them.");
-                    const Board::LengthGroup& group = board.lengthGroups[static_cast<std::size_t>(index)];
+                    const Board::LengthGroup group = board.lengthGroups[static_cast<std::size_t>(index)];
+                    if (group.byDelay || group.throughParts || std::any_of(group.nets.begin(), group.nets.end(), [](const std::string& name) { return name.find('>') != std::string::npos; })) {
+                        const route::GroupMatch matched = route::matchGroup(board, group, args.contains("amplitude") ? length(args, "amplitude") : fromMm(1.5), cornersOf(text(args, "corners", "round")));
+                        json list = json::array();
+                        for (const route::GroupMatch::Signal& signal : matched.signals) {
+                            json names = json::array();
+                            for (int net : signal.nets) names.push_back(board.nets[static_cast<std::size_t>(net)].name);
+                            json entry = {{"nets", names}, {"before", signal.before}, {"after", signal.after}, {"bumps", signal.bumps}};
+                            if (!signal.done) entry["failed"] = signal.reason;
+                            list.push_back(entry);
+                        }
+                        return json{{"target", matched.target}, {"unit", group.byDelay ? "ps" : "mm"}, {"tuned", matched.tuned}, {"failed", matched.failed}, {"signals", list}};
+                    }
                     nets = lengthGroupNets(board, group);
                     groupTolerance = group.tolerance;
                     groupTarget = group.target;
@@ -3167,7 +3179,10 @@ struct Server::Impl {
                                  "it that is off (length_group) and nets_match_length tunes it by its name. A group of the same name is "
                                  "replaced; empty 'nets' removes it.",
             {{"name", str("Name of the group, for example DDR_DATA")},
-             {"nets", strings("Names of its nets; a pattern such as DATA* takes every net that fits")},
+             {"nets", strings("Names of its nets; a pattern such as DATA* takes every net that fits; \"D0>D0_R\" is one signal through a part between two nets")},
+             {"by_delay", boolean("Measure the time the signal takes (ps, by the layers it runs on and its vias) instead of the length. Default false.")},
+             {"delay_tolerance", num("With by_delay: how far off a signal may be, in ps. Default 1.")}, {"delay_target", num("With by_delay: the time all should take, in ps. Default 0: that of the slowest.")},
+             {"through_parts", boolean("A signal goes on through resistors, coils and capacitors in series: the nets on both sides count as one. Default false.")},
              {"tolerance", num("How far from the length a net may be, in mm. Default 0.1.")},
              {"target", num("The length all should have, in mm. Default 0: that of the longest routed net of the group.")}},
             {"name"}, true, [this](const json& args) {
@@ -3190,6 +3205,10 @@ struct Server::Impl {
                 group.nets = nets;
                 group.tolerance = args.contains("tolerance") ? length(args, "tolerance") : fromMm(0.1);
                 group.target = args.contains("target") ? length(args, "target") : 0;
+                group.byDelay = args.value("by_delay", false);
+                if (args.contains("delay_tolerance")) group.delayTolerance = std::max(0.0, number(args, "delay_tolerance"));
+                if (args.contains("delay_target")) group.delayTarget = std::max(0.0, number(args, "delay_target"));
+                group.throughParts = args.value("through_parts", false);
                 if (lengthGroupNets(board, group).empty()) throw ToolError("No net of the board fits " + json(nets).dump());
                 if (index >= 0) board.lengthGroups[static_cast<std::size_t>(index)] = group;
                 else board.lengthGroups.push_back(group);
@@ -3201,15 +3220,24 @@ struct Server::Impl {
             for (const Board::LengthGroup& group : board.lengthGroups) {
                 const LengthGroupState state = lengthGroupState(board, group);
                 json nets = json::array();
-                for (int net : lengthGroupNets(board, group)) {
-                    json entry = {{"net", board.nets[static_cast<std::size_t>(net)].name}, {"length", 0.0}, {"routed", false}};
+                for (const std::vector<int>& way : lengthGroupSignals(board, group)) {
+                    json entry = {{"net", board.nets[static_cast<std::size_t>(way.front())].name}, {"length", 0.0}, {"routed", false}};
                     for (const LengthGroupState::Net& routed : state.nets) {
-                        if (routed.net == net) entry = {{"net", board.nets[static_cast<std::size_t>(net)].name}, {"length", toMm(routed.length)}, {"routed", true}, {"fits", routed.fits}};
+                        if (routed.net != way.front()) continue;
+                        entry["length"] = toMm(routed.length), entry["routed"] = true, entry["fits"] = routed.fits;
+                        if (group.byDelay) entry["delay_ps"] = routed.delay;
+                    }
+                    if (way.size() > 1) {
+                        entry["through"] = json::array();
+                        for (int net : way) entry["through"].push_back(board.nets[static_cast<std::size_t>(net)].name);
                     }
                     nets.push_back(entry);
                 }
-                groups.push_back({{"name", group.name}, {"patterns", group.nets}, {"tolerance", toMm(group.tolerance)}, {"target", toMm(group.target)},
-                                  {"held_to", toMm(state.reference)}, {"off", state.off}, {"nets", nets}});
+                json entry = {{"name", group.name}, {"patterns", group.nets}, {"off", state.off}, {"nets", nets}};
+                if (group.byDelay) entry["by_delay"] = true, entry["delay_tolerance"] = group.delayTolerance, entry["delay_target"] = group.delayTarget, entry["held_to_ps"] = state.reference;
+                else entry["tolerance"] = toMm(group.tolerance), entry["target"] = toMm(group.target), entry["held_to"] = toMm(state.reference);
+                if (group.throughParts) entry["through_parts"] = true;
+                groups.push_back(entry);
             }
             return json{{"groups", groups}};
         }});

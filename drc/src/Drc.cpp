@@ -954,6 +954,18 @@ Report check(const core::Board& board) {
                     break;
                 }
             }
+            if (group.byDelay) {
+                const auto ps = [](double value) {
+                    char buffer[32];
+                    std::snprintf(buffer, sizeof buffer, "%.1f ps", value);
+                    return std::string(buffer);
+                };
+                const double late = std::abs(net.delay - state.reference);
+                add("length_group", "the group " + group.name + ": " + board.nets[static_cast<std::size_t>(net.net)].name + " takes " + ps(net.delay) + ", the group asks for " +
+                    ps(state.reference) + (group.delayTarget > 0 ? "" : " (its slowest net)") + "; it is " + ps(late) + " off, the group allows " + ps(group.delayTolerance),
+                    at, -1, late, group.delayTolerance);
+                continue;
+            }
             const double off = std::abs(net.length - state.reference);
             add("length_group", "the group " + group.name + ": " + board.nets[static_cast<std::size_t>(net.net)].name + " is " + mm(net.length) + ", the group asks for " +
                 mm(state.reference) + (group.target > 0 ? "" : " (its longest net)") + "; it is " + mm(off) + " off, the group allows " + mm(static_cast<double>(group.tolerance)),

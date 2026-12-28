@@ -729,9 +729,14 @@ public:
     // board, checked by the rule check (length_group) and tuned again by name.
     struct LengthGroup {
         std::string name;
-        std::vector<std::string> nets;  // names of nets, or patterns such as "DATA*"
+        std::vector<std::string> nets;  // names of nets, or patterns such as "DATA*"; "D0>D0_R": one signal through a part between
         Coord tolerance = 100'000;      // nets this near to the length are fine
         Coord target = 0;               // the length all should have; 0 = that of the longest
+        // Measured by the time the signal takes instead, in picoseconds: by the layers it runs on and its vias.
+        bool byDelay = false;
+        double delayTolerance = 1, delayTarget = 0;
+        // A signal goes on through a resistor, a coil or a capacitor in series: both nets count as one.
+        bool throughParts = false;
     };
     std::vector<LengthGroup> lengthGroups;
     // Index of the group of this name, or -1.

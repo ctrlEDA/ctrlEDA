@@ -2152,6 +2152,31 @@ void MainWindow::buildActions() {
         auto* target = lengthBox(0, 0, 5000);
         target->setObjectName(QStringLiteral("target"));
         target->setSpecialValueText(tr("the longest of them"));
+        // Or by the time the signals take, which differs from layer to layer.
+        auto* byDelay = new QCheckBox(tr("Measure the time the signal takes (ps) instead of the length"), &dialog);
+        byDelay->setObjectName(QStringLiteral("byDelay"));
+        const auto picoseconds = [&](const char* name, double value) {
+            auto* box = new QDoubleSpinBox(&dialog);
+            box->setObjectName(QLatin1String(name));
+            box->setRange(0, 100000);
+            box->setDecimals(2);
+            box->setSuffix(QStringLiteral(" ps"));
+            box->setValue(value);
+            return box;
+        };
+        auto* delayTarget = picoseconds("delayTarget", 0);
+        delayTarget->setSpecialValueText(tr("the slowest of them"));
+        auto* delayTolerance = picoseconds("delayTolerance", 1);
+        auto* throughParts = new QCheckBox(tr("Signals go on through resistors, coils and capacitors in series"), &dialog);
+        throughParts->setObjectName(QStringLiteral("throughParts"));
+        const auto measure = [=] {
+            target->setEnabled(!byDelay->isChecked());
+            tolerance->setEnabled(!byDelay->isChecked());
+            delayTarget->setEnabled(byDelay->isChecked());
+            delayTolerance->setEnabled(byDelay->isChecked());
+        };
+        measure();
+        connect(byDelay, &QCheckBox::toggled, &dialog, measure);
         // Groups kept with the board: one is picked to tune it again, or the nets typed are kept under a name.
         auto* groups = new QComboBox(&dialog);
         groups->setObjectName(QStringLiteral("group"));
@@ -2173,6 +2198,10 @@ void MainWindow::buildActions() {
             names->setText(patterns.join(QStringLiteral(", ")));
             tolerance->setValue(toMm(group.tolerance));
             target->setValue(toMm(group.target));
+            byDelay->setChecked(group.byDelay);
+            delayTarget->setValue(group.delayTarget);
+            delayTolerance->setValue(group.delayTolerance);
+            throughParts->setChecked(group.throughParts);
             keepAs->setText(QString::fromStdString(group.name));
         });
         connect(removeGroup, &QPushButton::clicked, &dialog, [&] {
@@ -2185,6 +2214,10 @@ void MainWindow::buildActions() {
         form->addRow(removeGroup);
         form->addRow(tr("Length to bring them to"), target);
         form->addRow(tr("Left alone when this near"), tolerance);
+        form->addRow(byDelay);
+        form->addRow(tr("Time to bring them to"), delayTarget);
+        form->addRow(tr("Left alone when this near"), delayTolerance);
+        form->addRow(throughParts);
         form->addRow(tr("Greatest height of a bump"), amplitude);
         form->addRow(tr("Corners of the meander"), cut);
         form->addRow(new QLabel(tr("Every net shorter than the longest of them gets a meander\non its longest straight track that has room."), &dialog));
@@ -2203,8 +2236,43 @@ void MainWindow::buildActions() {
             }
             return;
         }
-        std::vector<int> nets;
         const QStringList patterns = names->text().split(QRegularExpression(QStringLiteral("[,;\\s]+")), Qt::SkipEmptyParts);
+        if (byDelay->isChecked() || throughParts->isChecked() || names->text().contains(QLatin1Char('>'))) {
+            core::Board::LengthGroup group;
+            group.name = keepAs->text().trimmed().toStdString();
+            for (const QString& pattern : patterns) group.nets.push_back(pattern.toStdString());
+            group.tolerance = fromMm(tolerance->value());
+            group.target = fromMm(target->value());
+            group.byDelay = byDelay->isChecked();
+            group.delayTarget = delayTarget->value();
+            group.delayTolerance = delayTolerance->value();
+            group.throughParts = throughParts->isChecked();
+            core::Board changed = m_session.board;
+            if (!group.name.empty()) {
+                const int index = changed.findLengthGroup(group.name);
+                if (index >= 0) changed.lengthGroups[static_cast<std::size_t>(index)] = group;
+                else changed.lengthGroups.push_back(group);
+            }
+            BoardView::setMeanderCorners(static_cast<route::Corners>(cut->currentIndex()));
+            const route::GroupMatch matched = route::matchGroup(changed, group, fromMm(amplitude->value()), static_cast<route::Corners>(cut->currentIndex()));
+            if (matched.signals.empty() && group.name.empty()) {
+                statusBar()->showMessage(tr("None of these nets has a track yet."), 6000);
+                return;
+            }
+            if (matched.tuned > 0 || !group.name.empty()) {
+                m_session.checkpoint();
+                m_session.board = changed;
+                m_session.notify();
+            }
+            QString message = (group.byDelay ? tr("Time %1 ps: %2 signals folded, %3 could not be.") : tr("Length %1 mm: %2 nets folded, %3 could not be."))
+                                  .arg(matched.target, 0, 'f', 2).arg(matched.tuned).arg(matched.failed);
+            for (const route::GroupMatch::Signal& signal : matched.signals) {
+                if (!signal.done) message += QStringLiteral(" %1: %2.").arg(QString::fromStdString(m_session.board.nets[static_cast<std::size_t>(signal.nets.front())].name), findings::inLanguage(signal.reason));
+            }
+            statusBar()->showMessage(message, 15000);
+            return;
+        }
+        std::vector<int> nets;
         for (std::size_t net = 1; net < m_session.board.nets.size(); ++net) {
             for (const QString& pattern : patterns) {
                 if (core::matchesPattern(m_session.board.nets[net].name, pattern.toStdString())) {
@@ -4090,10 +4158,11 @@ void MainWindow::refreshNets() {
         item->setText(2, open[static_cast<int>(net)] ? QString::number(open[static_cast<int>(net)]) : QString());
         const double length = core::netLength(board, static_cast<int>(net));
         item->setText(3, length > 0 ? QString::number(length / 1e6, 'f', 2) : QString());
+        if (length > 0) item->setToolTip(3, tr("A signal takes %1 ps along it").arg(core::netDelay(board, static_cast<int>(net)), 0, 'f', 1));
         const auto pair = pairOf.find(static_cast<int>(net));
         if (pair != pairOf.end()) {
             item->setToolTip(0, item->text(0) + QStringLiteral("\n") + tr("Differential pair with %1").arg(QString::fromStdString(board.nets[static_cast<std::size_t>(pair->second)].name)));
-            item->setToolTip(3, item->toolTip(0));
+            item->setToolTip(3, (item->toolTip(3).isEmpty() ? QString() : item->toolTip(3) + QStringLiteral("\n")) + item->toolTip(0));
         }
         item->setData(0, Qt::UserRole, static_cast<int>(net));
         if (static_cast<int>(net) == selected) {

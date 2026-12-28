@@ -679,4 +679,68 @@ MatchResult matchLengths(core::Board& board, const std::vector<int>& nets, Coord
     return result;
 }
 
+GroupMatch matchGroup(core::Board& board, const core::Board::LengthGroup& group, Coord amplitude, Corners corners) {
+    GroupMatch result;
+    // What it is held to is fixed at the start: the longest signal itself is not folded.
+    core::Board::LengthGroup held = group;
+    const core::LengthGroupState start = core::lengthGroupState(board, group);
+    if (group.byDelay) held.delayTarget = start.reference;
+    else held.target = static_cast<Coord>(std::llround(start.reference));
+    result.target = group.byDelay ? start.reference : start.reference / 1e6;
+    const auto stateOf = [&](const core::Board& on, int net) {
+        for (const core::LengthGroupState::Net& signal : core::lengthGroupState(on, held).nets) if (signal.net == net) return signal;
+        return core::LengthGroupState::Net{};
+    };
+    const auto measured = [&](const core::LengthGroupState::Net& signal) { return group.byDelay ? signal.delay : signal.length / 1e6; };
+    for (const core::LengthGroupState::Net& signal : start.nets) {
+        GroupMatch::Signal entry;
+        entry.nets = signal.nets;
+        entry.before = entry.after = measured(signal);
+        if (signal.fits) {
+            entry.done = true;
+            result.signals.push_back(entry);
+            continue;
+        }
+        if (entry.before > result.target) {
+            entry.reason = "it is longer than the group asks for";
+            ++result.failed;
+            result.signals.push_back(entry);
+            continue;
+        }
+        std::vector<int> nets = signal.nets;
+        std::sort(nets.begin(), nets.end(), [&](int a, int b) { return core::netLength(board, a) > core::netLength(board, b); });
+        entry.reason = "the net has no track that may be folded";
+        for (int net : nets) {
+            core::Board tried = board;
+            int bumps = 0;
+            std::string reason;
+            // The time a meander takes depends on the layer it lies on, so it is laid, measured and laid on.
+            for (int round = 0; round < 4 && !stateOf(tried, signal.net).fits; ++round) {
+                const double wanted = core::lengthGroupTarget(tried, held, net), now = core::netLength(tried, net);
+                if (wanted <= now) break;
+                const MatchResult one = matchLengths(tried, {net}, group.byDelay ? 1'000 : std::max<Coord>(1'000, group.tolerance), static_cast<Coord>(std::llround(wanted)), amplitude, corners);
+                if (one.nets.empty() || !one.nets[0].done) {
+                    reason = one.nets.empty() ? std::string{} : one.nets[0].reason;
+                    break;
+                }
+                bumps += one.nets[0].bumps;
+                if (one.nets[0].bumps == 0) break;
+            }
+            const core::LengthGroupState::Net now = stateOf(tried, signal.net);
+            if (now.fits) {
+                board = std::move(tried);
+                entry.done = true;
+                entry.after = measured(now);
+                entry.bumps = bumps;
+                entry.reason.clear();
+                break;
+            }
+            if (!reason.empty()) entry.reason = reason;
+        }
+        entry.done ? ++result.tuned : ++result.failed;
+        result.signals.push_back(entry);
+    }
+    return result;
+}
+
 }  // namespace ctrleda::route

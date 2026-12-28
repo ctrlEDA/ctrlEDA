@@ -1256,6 +1256,12 @@ std::string writeBoard(const Board& board) {
     for (const Board::LengthGroup& group : board.lengthGroups) {
         json entry = {{"name", group.name}, {"nets", group.nets}, {"tolerance", group.tolerance}};
         if (group.target > 0) entry["target"] = group.target;
+        if (group.byDelay) {
+            entry["by_delay"] = true;
+            entry["delay_tolerance"] = group.delayTolerance;
+            if (group.delayTarget > 0) entry["delay_target"] = group.delayTarget;
+        }
+        if (group.throughParts) entry["through_parts"] = true;
         j["length_groups"].push_back(entry);
     }
     for (const Board::Stitching& how : board.stitchings) {
@@ -1640,6 +1646,10 @@ Board readBoard(const std::string& text) {
             }
             if (entry.value("tolerance", json(0)).is_number_integer()) group.tolerance = std::max<Coord>(0, entry.value("tolerance", group.tolerance));
             if (entry.value("target", json(0)).is_number_integer()) group.target = std::max<Coord>(0, entry.value("target", Coord{0}));
+            group.byDelay = entry.value("by_delay", json(false)).is_boolean() && entry.value("by_delay", false);
+            if (entry.value("delay_tolerance", json(0)).is_number()) group.delayTolerance = std::max(0.0, entry.value("delay_tolerance", 1.0));
+            if (entry.value("delay_target", json(0)).is_number()) group.delayTarget = std::max(0.0, entry.value("delay_target", 0.0));
+            group.throughParts = entry.value("through_parts", json(false)).is_boolean() && entry.value("through_parts", false);
             if (!group.name.empty() && !group.nets.empty() && board.findLengthGroup(group.name) < 0) board.lengthGroups.push_back(group);
         }
         for (const json& entry : j.value("stitchings", json::array())) {
