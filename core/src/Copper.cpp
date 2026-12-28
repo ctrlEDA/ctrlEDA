@@ -160,6 +160,15 @@ std::vector<Shape> mechanicalHoles(const Board& board) {
     return holes;
 }
 
+std::optional<Coord> ownClearance(const Board& board, const CopperItem& a) {
+    return a.kind == CopperItem::Kind::Pad ? board.footprints[static_cast<std::size_t>(a.index)].pads[static_cast<std::size_t>(a.padIndex)].clearance : std::nullopt;
+}
+
+std::optional<Coord> ownClearance(const Board& board, const CopperItem& a, const CopperItem& b) {
+    const std::optional<Coord> one = ownClearance(board, a), two = ownClearance(board, b);
+    return one && two ? std::optional<Coord>(std::max(*one, *two)) : one ? one : two;
+}
+
 std::string describe(const Board& board, const CopperItem& item) {
     switch (item.kind) {
         case CopperItem::Kind::Pad: {
@@ -223,6 +232,25 @@ Connectivity findConnectivity(const Board& board, int onlyNet) {
                 const int from = findRoot(parent, i), to = findRoot(parent, j);
                 if (from != to && distance(first.shape, second.shape) <= 1.0) parent[from] = to;
             }
+        }
+    }
+    // Pads a part joins inside itself.
+    std::map<std::pair<int, std::string>, int> firstOf;   // footprint and group -> an item of it
+    for (int i = 0; i < count; ++i) {
+        const CopperItem& item = result.items[i];
+        if (item.kind != CopperItem::Kind::Pad || item.net <= 0 || (onlyNet >= 0 && item.net != onlyNet)) continue;
+        const Footprint& part = board.footprints[item.index];
+        if (part.jumpers.empty() && !part.sameNamesJoined) continue;
+        const std::string& name = part.pads[item.padIndex].name;
+        if (name.empty()) continue;
+        std::vector<std::string> groups;
+        if (part.sameNamesJoined) groups.push_back("=" + name);
+        for (std::size_t g = 0; g < part.jumpers.size(); ++g) {
+            if (std::find(part.jumpers[g].begin(), part.jumpers[g].end(), name) != part.jumpers[g].end()) groups.push_back("#" + std::to_string(g));
+        }
+        for (const std::string& group : groups) {
+            const auto [place, added] = firstOf.try_emplace({item.index, group + ":" + std::to_string(item.net)}, i);
+            if (!added) parent[findRoot(parent, i)] = findRoot(parent, place->second);
         }
     }
     result.group.resize(count);

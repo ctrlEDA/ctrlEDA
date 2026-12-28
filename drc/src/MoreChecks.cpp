@@ -7,6 +7,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <map>
+#include <set>
+#include <tuple>
 #include <map>
 #include <queue>
 #include <set>
@@ -173,18 +177,7 @@ private:
 
 RuleItem ruleItem(const Board& board, const CopperItem& item) {
     (void)board;
-    RuleItem asked;
-    switch (item.kind) {
-        case CopperItem::Kind::Pad: asked.kind = RuleItem::Kind::Pad; asked.padIndex = item.padIndex; break;
-        case CopperItem::Kind::Track: asked.kind = RuleItem::Kind::Track; break;
-        case CopperItem::Kind::Via: asked.kind = RuleItem::Kind::Via; break;
-        case CopperItem::Kind::Zone: asked.kind = RuleItem::Kind::Zone; break;
-    }
-    asked.index = item.index;
-    asked.net = item.net;
-    asked.layer = item.layer;
-    asked.shape = item.shape;
-    return asked;
+    return core::ruleItem(item);
 }
 
 void moreChecks(const Board& board, const std::vector<CopperItem>& items, const CustomRules& custom, const Add& add) {
@@ -242,15 +235,72 @@ void moreChecks(const Board& board, const std::vector<CopperItem>& items, const 
         });
     }
     if (custom.has("physical_clearance")) {
+        std::set<std::tuple<int, int, int, int, int, int>> toldPairs;
+        // The ends of one arc that nearly closes into a ring.
+        for (std::size_t t = 0; t < board.tracks.size(); ++t) {
+            const Track& track = board.tracks[t];
+            if (track.bow == 0) continue;
+            const double ends = std::hypot(static_cast<double>(track.b.x - track.a.x), static_cast<double>(track.b.y - track.a.y)), gap = ends - static_cast<double>(track.width);
+            if (std::abs(static_cast<double>(track.bow)) <= ends / 2 || gap <= 0) continue;   // less than half a ring
+            const RuleItem item{RuleItem::Kind::Track, static_cast<int>(t), -1, track.net, track.layer, Shape::circle(toVec(track.a), static_cast<double>(track.width) / 2)};
+            const RuleConstraint* rule = custom.find(board, "physical_clearance", item, nullptr, track.layer);
+            if (rule && rule->min && gap + kSlack < *rule->min) {
+                add("physical_clearance", "the two ends of the arc of track " + std::to_string(t) + " are " + mm(gap) + " apart, rule is " + mm(*rule->min) + byRule(*rule), track.a, track.layer, gap / 1e6, *rule->min / 1e6);
+            }
+        }
+        // A shape drawn in copper with a slit or a notch narrower than that.
+        for (std::size_t z = 0; z < board.zones.size(); ++z) {
+            const Zone& zone = board.zones[z];
+            const std::size_t n = zone.outline.size();
+            if (!zone.solid || n < 4) continue;
+            const RuleItem item{RuleItem::Kind::Zone, static_cast<int>(z), -1, zone.net, zone.layer, Shape::circle(toVec(zone.outline[0]), 0)};
+            const RuleConstraint* rule = custom.find(board, "physical_clearance", item, nullptr, zone.layer);
+            if (!rule || !rule->min) continue;
+            const auto corner = [&](std::size_t i) { return toVec(zone.outline[i % n]); };
+            const auto side = [&](std::size_t i) { return Shape::capsule(corner(i), corner(i + 1), 0); };
+            const auto turn = [&](std::size_t i, std::size_t j) {   // how far the two sides point apart, 0 to 180
+                const Vec2 a{corner(i + 1).x - corner(i).x, corner(i + 1).y - corner(i).y}, b{corner(j + 1).x - corner(j).x, corner(j + 1).y - corner(j).y};
+                return std::abs(std::atan2(a.x * b.y - a.y * b.x, a.x * b.x + a.y * b.y)) * 180 / 3.14159265358979323846;
+            };
+            std::vector<std::pair<Point, double>> found;
+            for (std::size_t i = 0; i < n; ++i) {
+                for (std::size_t j = i + 1; j < n; ++j) {
+                    // Sides next to each other - round a gentle curve all of them - meet by nature; only one that turns back is a notch.
+                    bool curve = true;
+                    for (std::size_t k = i + 1; k <= j && curve; ++k) curve = turn(i, k) < 160;
+                    bool other = true;
+                    for (std::size_t k = j + 1; k <= i + n && other; ++k) other = turn(j, k % n) < 160;
+                    if (curve || other) continue;
+                    const double gap = distance(side(i), side(j));
+                    if (gap + kSlack >= *rule->min) continue;
+                    const Point at{toCoord((side(i).min().x + side(i).max().x + side(j).min().x + side(j).max().x) / 4), toCoord((side(i).min().y + side(i).max().y + side(j).min().y + side(j).max().y) / 4)};
+                    // The narrow place, not the copper between the two sides.
+                    const bool touching = j == i + 1 || (i == 0 && j == n - 1);
+                    if (!touching && insidePolygon(toVec(at), zone.outline)) continue;
+                    if (touching) {   // a sharp corner of the copper itself is no slit: the inside of the angle must be free
+                        const Vec2 p = corner(j == i + 1 ? j : 0), a = corner(j == i + 1 ? i : n - 1), b = corner(j == i + 1 ? j + 1 : 1);
+                        const Vec2 into{(a.x + b.x) / 2 - p.x, (a.y + b.y) / 2 - p.y};
+                        const double long_ = std::hypot(into.x, into.y);
+                        if (long_ <= 0 || insidePolygon({p.x + into.x / long_ * 1000, p.y + into.y / long_ * 1000}, zone.outline)) continue;
+                    }
+                    found.emplace_back(at, gap);
+                }
+            }
+            if (found.empty()) continue;
+            const auto worst = std::min_element(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+            add("physical_clearance", "a slit in the shape drawn in copper, zone " + std::to_string(z) + ", is narrower than " + mm(*rule->min) + byRule(*rule), worst->first, zone.layer, worst->second / 1e6, *rule->min / 1e6);
+        }
         pairs(custom.widest("physical_clearance"), [&](const CopperItem& a, const CopperItem& b) {
             // Strokes of one pour, and pads of one footprint, are one thing.
-            return !(a.kind == b.kind && a.index == b.index && (a.kind == CopperItem::Kind::Zone || a.kind == CopperItem::Kind::Pad));
+            return !(a.kind == b.kind && a.index == b.index);
         }, [&](const CopperItem& a, const CopperItem& b) {
             const RuleItem ra = ruleItem(board, a), rb = ruleItem(board, b);
             const RuleConstraint* rule = custom.find(board, "physical_clearance", ra, &rb, a.layer >= 0 ? a.layer : b.layer);
             if (!rule || !rule->min) return;
             const double gap = distance(a.shape, b.shape);
             if (gap + kSlack >= *rule->min) return;
+            const auto piece = [](const CopperItem& item) { return item.kind == CopperItem::Kind::Pad ? item.padIndex : 0; };
+            if (!toldPairs.insert({static_cast<int>(a.kind), a.index, piece(a), static_cast<int>(b.kind), b.index, piece(b)}).second) return;
             add("physical_clearance", describe(board, a) + " and " + describe(board, b) + " are " + mm(gap) + " apart, rule is " + mm(*rule->min) + byRule(*rule),
                 place(a, b), a.layer >= 0 ? a.layer : b.layer, gap / 1e6, *rule->min / 1e6);
         });
@@ -499,7 +549,6 @@ void moreChecks(const Board& board, const std::vector<CopperItem>& items, const 
     if (asked("dangling_via")) {
         for (std::size_t v = 0; v < board.vias.size(); ++v) {
             const Via& via = board.vias[v];
-            if (via.net == 0) continue;
             const Shape shape = Shape::circle(toVec(via.position), static_cast<double>(via.diameter) / 2);
             std::set<int> layers;
             bool through = false;   // a hole of a pad or another via on several layers
@@ -513,8 +562,9 @@ void moreChecks(const Board& board, const std::vector<CopperItem>& items, const 
             }
             if (layers.size() > 1 || through) continue;
             const RuleItem item{RuleItem::Kind::Via, static_cast<int>(v), -1, via.net, -1, shape};
-            if (custom.find(board, "via_dangling", item)) continue;
-            add("dangling_via", "via " + std::to_string(v) + " of " + board.nets[static_cast<std::size_t>(via.net)].name + (layers.empty() ? " joins nothing" : " joins copper on one layer only"), via.position, -1, 0, 0);
+            const RuleConstraint* rule = custom.find(board, "via_dangling", item);
+            if (rule && (!rule->severity || *rule->severity == Severity::Ignore)) continue;   // it may; with another weight the rule only weighs it
+            add("dangling_via", "via " + std::to_string(v) + (via.net > 0 ? " of " + board.nets[static_cast<std::size_t>(via.net)].name : " without a net") + (layers.empty() ? " joins nothing" : " joins copper on one layer only") + (rule ? byRule(*rule) : ""), via.position, -1, 0, 0);
         }
     }
 
@@ -581,6 +631,156 @@ void moreChecks(const Board& board, const std::vector<CopperItem>& items, const 
         }
     }
 
+    // ---- pads, pieces of pours, micro vias, the ends of tracks in vias ---------------------------------------------
+    if (asked("padstack")) {
+        for (const Footprint& footprint : board.footprints) {
+            for (const Pad& pad : footprint.pads) {
+                if (pad.type != PadType::ThroughHole) continue;
+                const Coord across = padSlot(pad) ? pad.drillHeight : pad.drill;
+                if (pad.drill <= 0) add("padstack", "the pad " + footprint.reference + "." + pad.name + " is for a hole and has none", padPosition(footprint, pad), -1, 0, 0);
+                else if (pad.drill >= pad.width && across >= pad.height) add("padstack", "the hole of " + footprint.reference + "." + pad.name + " leaves no copper of the pad", padPosition(footprint, pad), -1, toMm(pad.drill), toMm(pad.width));
+            }
+        }
+    }
+    if (asked("isolated_copper") && std::any_of(board.zones.begin(), board.zones.end(), [](const Zone& zone) { return zone.net > 0 && zone.keepIslands && !zone.solid; })) {
+        const Connectivity joined = findConnectivity(board);
+        std::map<int, int> loose;   // group -> an item of it; -1: something else than a pour is in it
+        for (std::size_t i = 0; i < joined.items.size(); ++i) {
+            const CopperItem& item = joined.items[i];
+            const bool pour = item.kind == CopperItem::Kind::Zone && !board.zones[static_cast<std::size_t>(item.index)].solid;
+            const auto [at, fresh] = loose.emplace(joined.group[i], static_cast<int>(i));
+            if (!pour) at->second = -1;
+        }
+        for (const auto& [group, i] : loose) {
+            if (i < 0 || joined.items[static_cast<std::size_t>(i)].net <= 0) continue;
+            const CopperItem& item = joined.items[static_cast<std::size_t>(i)];
+            add("isolated_copper", "a piece of the pour " + board.nets[static_cast<std::size_t>(item.net)].name + " is joined to nothing of its net", middleOf(item.shape), item.layer, 0, 0);
+        }
+    }
+    if (asked("micro_via_core") || asked("micro_via_span")) {
+        const std::vector<Board::StackLayer> stack = stackupOf(board);
+        for (std::size_t v = 0; v < board.vias.size(); ++v) {
+            const Via& via = board.vias[v];
+            if (!viaIsMicro(board, via)) continue;
+            const int first = viaFirstLayer(board, via), last = viaLastLayer(board, via);
+            const std::string name = "the micro via " + std::to_string(v);
+            if (last - first > 1) add("micro_via_span", name + " goes through " + std::to_string(last - first) + " dielectrics", via.position, first, last - first, 1);
+            int layer = -1;
+            bool core = false;
+            for (const Board::StackLayer& one : stack) {
+                if (one.copper) ++layer;
+                else core = core || (layer >= first && layer < last && one.name.find("ore") != std::string::npos);
+            }
+            if (core && !board.stackup.empty()) add("micro_via_core", name + " goes through a core", via.position, first, 0, 0);
+        }
+    }
+    if (asked("track_off_centre")) {
+        for (std::size_t t = 0; t < board.tracks.size(); ++t) {
+            const Track& track = board.tracks[t];
+            if (track.net <= 0 || track.teardrop) continue;
+            for (const Point end : {track.a, track.b}) {
+                for (std::size_t v = 0; v < board.vias.size(); ++v) {
+                    const Via& via = board.vias[v];
+                    if (via.net != track.net || via.position == end || !viaOnLayer(board, via, track.layer)) continue;
+                    const double off = std::hypot(static_cast<double>(end.x - via.position.x), static_cast<double>(end.y - via.position.y));
+                    if (off > static_cast<double>(via.diameter) / 2) continue;
+                    const Point other = end == track.a ? track.b : track.a;
+                    // A track that runs over the middle is joined there all the same.
+                    if (pointSegmentDistance(toVec(via.position), toVec(end), toVec(other)) < 1000) continue;
+                    add("track_off_centre", "track " + std::to_string(t) + " ends in via " + std::to_string(v) + " " + mm(off) + " from its middle", end, track.layer, off / 1e6, 0);
+                }
+            }
+        }
+    }
+
+    // ---- holes too deep to be plated, micro vias on each other -----------------------------------------------------
+    if (custom.has("hole_aspect_ratio")) {
+        const std::vector<Board::StackLayer> stack = stackupOf(board);
+        const auto depth = [&](int first, int last) {   // from the outer face of one copper layer to that of the other
+            double sum = 0;
+            int layer = -1;
+            for (const Board::StackLayer& one : stack) {
+                if (one.copper) ++layer;
+                if (one.copper ? layer >= first && layer <= last : layer >= first && layer < last) sum += static_cast<double>(one.thickness);
+            }
+            return sum;
+        };
+        const auto judge = [&](const RuleItem& item, const std::string& name, Point at, double deep, Coord drill) {
+            const RuleConstraint* rule = custom.find(board, "hole_aspect_ratio", item);
+            if (!rule || !rule->max || *rule->max <= 0 || drill <= 0) return;
+            const double ratio = deep / static_cast<double>(drill);
+            if (ratio <= *rule->max) return;
+            char is[64];
+            std::snprintf(is, sizeof is, "%.2f times as deep as wide, the most is %.2f", ratio, *rule->max);
+            add("hole_aspect", name + " is " + is + byRule(*rule), at, -1, ratio, *rule->max);
+        };
+        for (std::size_t v = 0; v < board.vias.size(); ++v) {
+            const Via& via = board.vias[v];
+            const int first = viaFirstLayer(board, via), last = viaLastLayer(board, via);
+            double deep = depth(first, last);
+            // A laser stops at the copper it lands on.
+            if (viaIsMicro(board, via)) deep -= depth(first == 0 ? last : first, first == 0 ? last : first);
+            judge({RuleItem::Kind::Via, static_cast<int>(v), -1, via.net, -1, Shape::circle(toVec(via.position), static_cast<double>(via.drill) / 2)}, "the hole of via " + std::to_string(v), via.position, deep, via.drill);
+        }
+        for (const Footprint& footprint : board.footprints) {
+            for (const Pad& pad : footprint.pads) {
+                if (pad.type == PadType::ThroughHole && pad.drill > 0) judge(padItem(board, footprint, pad), "the hole of " + footprint.reference + "." + pad.name, padPosition(footprint, pad), depth(0, board.copperLayers - 1), padDrillWidth(pad));
+            }
+        }
+    }
+    if (custom.has("microvia_stack_depth")) {
+        std::map<std::pair<Coord, Coord>, std::vector<std::pair<int, std::size_t>>> columns;
+        for (std::size_t v = 0; v < board.vias.size(); ++v) {
+            if (viaIsMicro(board, board.vias[v])) columns[{board.vias[v].position.x, board.vias[v].position.y}].emplace_back(viaFirstLayer(board, board.vias[v]), v);
+        }
+        for (auto& [at, column] : columns) {
+            std::sort(column.begin(), column.end());
+            for (std::size_t from = 0, to = 0; from < column.size(); from = to) {
+                for (to = from + 1; to < column.size() && column[to].first == viaLastLayer(board, board.vias[column[to - 1].second]);) ++to;
+                const std::size_t v = column[from].second;
+                const Via& via = board.vias[v];
+                const RuleConstraint* rule = custom.find(board, "microvia_stack_depth", {RuleItem::Kind::Via, static_cast<int>(v), -1, via.net, -1, Shape::circle(toVec(via.position), static_cast<double>(via.diameter) / 2)});
+                const int count = static_cast<int>(to - from);
+                if (rule && rule->max && count > *rule->max) {
+                    add("via_stack", std::to_string(count) + " micro vias stand on each other at via " + std::to_string(v) + ", the most is " + std::to_string(static_cast<int>(*rule->max)) + byRule(*rule), via.position, column[from].first, count, *rule->max);
+                }
+            }
+        }
+    }
+    // Of the silkscreen the thinnest stroke is a rule of the board; of the other layers only a rule with a condition says one.
+    if (asked("line_width") && custom.has("line_width")) {   // drawn in copper: kept as tracks
+        for (std::size_t t = 0; t < board.tracks.size(); ++t) {
+            const Track& track = board.tracks[t];
+            if (!track.drawing) continue;
+            const RuleItem item{RuleItem::Kind::Track, static_cast<int>(t), -1, 0, track.layer, Shape::capsule(toVec(track.a), toVec(track.b), static_cast<double>(track.width) / 2)};
+            const RuleConstraint* rule = custom.find(board, "line_width", item, nullptr, track.layer);
+            const double is = static_cast<double>(track.width);
+            if (!rule || !((rule->min && is + 1 < *rule->min) || (rule->max && is - 1 > *rule->max))) continue;
+            const double wanted = rule->min && is < *rule->min ? *rule->min : *rule->max;
+            add("line_width", "track " + std::to_string(t) + ", drawn in copper, is " + mm(is) + " wide, rule is " + mm(wanted) + byRule(*rule), track.a, track.layer, is / 1e6, wanted / 1e6);
+        }
+    }
+    if (asked("line_width") && (custom.has("line_width") || board.rules.minTextPen > 0)) {
+        for (const PlacedGraphic& placed : placedGraphics(board)) {
+            const FootprintGraphic& graphic = *placed.graphic;
+            if (placed.points.empty() || graphic.kind == FootprintGraphic::Kind::Text || graphic.width <= 0) continue;
+            const RuleItem item{RuleItem::Kind::Graphic, placed.footprint, -1, 0, -1, Shape::circle(toVec(placed.points[0]), 0), &graphic};
+            const RuleConstraint* rule = custom.find(board, "line_width", item);
+            const double is = static_cast<double>(graphic.width);
+            const double least = rule ? rule->min.value_or(0) : graphic.layer == DrawLayer::Silkscreen && !graphic.filled ? static_cast<double>(board.rules.minTextPen) : 0, most = rule ? rule->max.value_or(1e300) : 1e300;
+            if (is + 1 >= least && is - 1 <= most) continue;
+            const double wanted = is < least ? least : most;
+            add("line_width", "a line drawn on the layer " + std::string(drawLayerName(graphic.layer, placed.back)) + (placed.footprint >= 0 ? " in " + board.footprints[static_cast<std::size_t>(placed.footprint)].reference : std::string()) +
+                " is " + mm(is) + " wide, rule is " + mm(wanted) + (rule ? byRule(*rule) : ""), placed.points[0], placed.back ? board.copperLayers - 1 : 0, is / 1e6, wanted / 1e6);
+        }
+    }
+
+    if (asked("text_on_edge")) {
+        for (const Barcode& code : board.barcodes) {
+            if (code.layer == DrawLayer::Edge) add("text_on_edge", "a barcode stands on the layer Edge.Cuts", {}, -1, 0, 0);
+        }
+    }
+
     // ---- texts and the silkscreen ----------------------------------------------------------------------------------------
     const bool heights = asked("text_height"), pens = asked("text_thickness"), edges = asked("silk_edge");
     for (const PlacedGraphic& placed : placedGraphics(board)) {
@@ -605,7 +805,19 @@ void moreChecks(const Board& board, const std::vector<CopperItem>& items, const 
             }
             if (silk && graphic.mirrored) add("text_mirrored", "the text " + placed.text + owner + " is written mirrored on its side of the board", at, layer, 0, 0);
             if (graphic.layer == DrawLayer::Edge) add("text_on_edge", "the text " + placed.text + owner + " is on the layer Edge.Cuts", at, layer, 0, 0);
-            if (const std::size_t open = placed.text.find("${"); open != std::string::npos && placed.text.find('}', open) != std::string::npos) {
+            // "${DRC_ERROR fill this in}" in a text is a note to whoever checks the board; with a backslash before it it is only words.
+            bool noted = false;
+            for (const auto& [word, type] : {std::pair{"${DRC_ERROR", "note_error"}, std::pair{"${DRC_WARNING", "note_warning"}}) {
+                for (std::size_t from = 0; (from = placed.text.find(word, from)) != std::string::npos; ++from) {
+                    const std::size_t close = placed.text.find('}', from);
+                    if (close == std::string::npos) break;
+                    noted = true;
+                    if (from > 0 && placed.text[from - 1] == '\\') continue;
+                    const std::size_t begin = std::min(from + std::strlen(word) + 1, close);
+                    add(type, "a text" + owner + " says: " + placed.text.substr(begin, close - begin), at, layer, 0, 0);
+                }
+            }
+            if (const std::size_t open = noted ? std::string::npos : placed.text.find("${"); open != std::string::npos && placed.text.find('}', open) != std::string::npos) {
                 add("unresolved_variable", "the text " + placed.text + owner + " has a variable nothing gives a value", at, layer, 0, 0);
             }
         }
@@ -654,6 +866,30 @@ void moreChecks(const Board& board, const std::vector<CopperItem>& items, const 
         const SchConnectivity nets = findSchematicNets(board.schematic);
         std::map<std::pair<std::string, std::string>, std::string> netOf;
         for (const SchNet& net : nets.nets) for (const auto& pin : net.pins) netOf[pin] = net.name;
+        // A board from another program may call its nets otherwise than the schematic (GND and /GND, Net-(R1-Pad1) and
+        // Net-(R1-1)). Two nets that go to the same pads are one whatever their names, unless the board has a net of
+        // the name the schematic gives; and a net of one pad alone is as good as none.
+        std::map<std::string, std::map<std::string, int>> onBoard, inDrawing;   // by the name on the one side, those on the other
+        std::map<int, int> padsOn;
+        const auto boardNet = [&](const Pad& pad) { return pad.net > 0 ? board.nets[static_cast<std::size_t>(pad.net)].name : std::string(); };
+        for (const auto& [reference, index] : byReference) {
+            std::set<std::string> told;
+            for (const Pad& pad : board.footprints[static_cast<std::size_t>(index)].pads) {
+                if (pad.name.empty() || pad.net <= 0 || !told.insert(pad.name).second) continue;
+                ++padsOn[pad.net];
+                const auto wanted = netOf.find({reference, pad.name});
+                if (wanted != netOf.end()) ++onBoard[wanted->second][boardNet(pad)], ++inDrawing[boardNet(pad)][wanted->second];
+            }
+        }
+        const auto mostOf = [](const std::map<std::string, int>& counts) {
+            return std::max_element(counts.begin(), counts.end(), [](const auto& a, const auto& b) { return a.second < b.second; })->first;
+        };
+        const auto sameNet = [&](const Pad& pad, const std::string& is, const std::string& should) {
+            if (is == should) return true;
+            if (should.empty()) return padsOn[pad.net] < 2;
+            if (is.empty() || board.findNet(should) >= 0) return false;
+            return mostOf(onBoard.at(should)) == is && mostOf(inDrawing.at(is)) == should;
+        };
         std::set<std::string> drawn;
         for (const SchSymbol& symbol : flattenSchematic(board.schematic).symbols) {
             if (symbol.symbol.power || symbol.reference.empty() || symbol.reference[0] == '#') continue;
@@ -671,9 +907,9 @@ void moreChecks(const Board& board, const std::vector<CopperItem>& items, const 
             for (const Pad& pad : footprint.pads) {
                 if (pad.name.empty() || !told.insert(pad.name).second) continue;
                 const auto wanted = netOf.find({reference, pad.name});
-                const std::string is = pad.net > 0 ? board.nets[static_cast<std::size_t>(pad.net)].name : std::string();
+                const std::string is = boardNet(pad);
                 const std::string should = wanted == netOf.end() ? std::string() : wanted->second;
-                if (is != should) {
+                if (!sameNet(pad, is, should)) {
                     add("net_conflict", "pad " + reference + "." + pad.name + " is on " + (is.empty() ? "no net" : is) + ", in the schematic on " + (should.empty() ? "no net" : should), padPosition(footprint, pad), -1, 0, 0);
                 }
             }

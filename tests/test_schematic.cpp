@@ -2326,7 +2326,7 @@ TEST_CASE("Pins off the grid are found and Align Items to Grid puts them on it w
     const Point pin = pinPosition(sheet.symbols[0], sheet.symbols[0].symbol.pins[0]);
     sheet.wires.push_back({pin, {pin.x, pin.y + fromMm(10)}});
     const std::vector<SchProblem> off = offGridPins(sheet);
-    REQUIRE(off.size() == 2);
+    REQUIRE(off.size() == 3);  // two pins, and the free end of the wire
     REQUIRE(off[0].type == "off_grid");
     REQUIRE(alignToGrid(sheet) > 0);
     REQUIRE(offGridPins(sheet).empty());

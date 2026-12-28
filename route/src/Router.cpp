@@ -705,12 +705,13 @@ private:
     // The gap copper of `net` keeps from a piece of other copper. The clearance of every net is looked up
     // once: finding the class of a net by its name for every pair of pieces was a good part of the run.
     core::Coord gapTo(int net, const CopperItem& item, int layer) const {
+        if (const std::optional<core::Coord> own = core::ownClearance(m_board, item)) return *own;
         if (m_areaClearances) return m_board.clearanceAround(net, item.net, item.shape, layer);
         if (!m_board.rules.pairClearances.empty() || !m_board.rules.ruledClearances.empty()) {
-            const auto key = std::minmax(net, item.net);
+            const std::array<int, 3> key{std::min(net, item.net), std::max(net, item.net), layer};
             const auto found = m_pairGap.find(key);
             if (found != m_pairGap.end()) return found->second;
-            return m_pairGap[key] = m_board.clearanceBetween(net, item.net);
+            return m_pairGap[key] = m_board.clearanceBetween(net, item.net, layer);
         }
         if (m_netClearance.size() != m_board.nets.size()) {
             m_netClearance.resize(m_board.nets.size());
@@ -2686,7 +2687,7 @@ private:
     std::vector<std::uint8_t> m_pour;                 // per node: another net's pour covers this cell (empty when none does in part)
     std::vector<std::vector<int>> m_zoneCells;        // the cells each pour with an outline of its own covers
     mutable std::map<std::pair<int, int>, core::Coord> m_widthOn;  // by net and layer
-    mutable std::map<std::pair<int, int>, core::Coord> m_pairGap;  // the clearance of two nets, with rules between pairs of nets
+    mutable std::map<std::array<int, 3>, core::Coord> m_pairGap;  // the clearance of two nets on a layer, with rules between pairs of nets
     std::vector<core::Coord> m_areaWidths;                          // the track widths areas ask for (findAreaCells)
     std::vector<std::pair<core::Coord, core::Coord>> m_areaVias;    // and their vias: diameter, drill
     std::vector<std::uint8_t> m_widthClass, m_viaClass;             // which of them a cell has

@@ -42,6 +42,10 @@ std::vector<CopperItem> collectCopper(const Board& board, bool pours = true);
 // clearance from them.
 std::vector<Shape> mechanicalHoles(const Board& board);
 
+// The clearance a pad asks for itself (Pad::clearance); of two pads the wider of the two counts. Empty: neither does.
+std::optional<Coord> ownClearance(const Board& board, const CopperItem& a);
+std::optional<Coord> ownClearance(const Board& board, const CopperItem& a, const CopperItem& b);
+
 // "pad R1.2", "track 14", "via 3".
 std::string describe(const Board& board, const CopperItem& item);
 

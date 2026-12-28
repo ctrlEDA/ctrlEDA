@@ -1022,6 +1022,13 @@ bool editFootprint(QWidget* parent, ctrleda::mcp::Session& session, int index) {
     };
     auto* maskOpening = opening("maskExpansion", part.maskExpansion);
     auto* pasteOpening = opening("pasteShrink", part.pasteShrink);
+    auto* ties = new QLineEdit(text(ctrleda::core::netTiesText(part.netTies)), &window.dialog);
+    ties->setObjectName(QStringLiteral("netTies"));
+    ties->setPlaceholderText(QStringLiteral("1, 2; 3, 4"));
+    ties->setToolTip(tr("Pads the copper of the footprint joins on purpose though their nets differ: the pads of a group with commas, the groups with semicolons"));
+    auto* bridges = new QCheckBox(tr("Mask openings of its pads may join"), &window.dialog);
+    bridges->setObjectName(QStringLiteral("maskBridges"));
+    bridges->setChecked(part.maskBridges);
     general->addRow(tr("Footprint"), new QLabel(text(part.name), &window.dialog));
     general->addRow(tr("Reference"), reference);
     general->addRow(tr("Value"), value);
@@ -1034,6 +1041,8 @@ bool editFootprint(QWidget* parent, ctrleda::mcp::Session& session, int index) {
     general->addRow(tr("Silkscreen"), silk);
     general->addRow(tr("Mask opening larger than the pads by (mm)"), maskOpening);
     general->addRow(tr("Paste opening smaller than the pads by (mm)"), pasteOpening);
+    general->addRow(tr("Net ties"), ties);
+    general->addRow(bridges);
 
     QFormLayout* fieldPage = window.page(tr("Fields"));
     auto* fields = fieldTable(&window.dialog, part.fields);
@@ -1083,6 +1092,8 @@ bool editFootprint(QWidget* parent, ctrleda::mcp::Session& session, int index) {
     changed.locked = locked->isChecked();
     changed.doNotPlace = skip->isChecked();
     changed.silk = static_cast<SilkShown>(silk->currentIndex());
+    changed.netTies = ctrleda::core::netTiesFrom(ties->text().toStdString());
+    changed.maskBridges = bridges->isChecked();
     for (const auto& [field, slot] : {std::pair<QLineEdit*, std::optional<Coord>*>{maskOpening, &changed.maskExpansion}, {pasteOpening, &changed.pasteShrink}}) {
         bool isNumber = false;
         const double millimetres = LengthBox::tableValue(field->text(), &isNumber);  // in the chosen units, or in those written after the number

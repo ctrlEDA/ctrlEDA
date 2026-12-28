@@ -164,9 +164,9 @@ private:
         }
         if (c == '\'' || c == '"') {
             const std::size_t end = m_text.find(c, m_at + 1);
-            if (end == std::string::npos) fail("a quote is not closed");
-            test.value = Value::of(m_text.substr(m_at + 1, end - m_at - 1));
-            m_at = end + 1;
+            // A quote that is not closed goes to the end, as KiCad reads it.
+            test.value = Value::of(m_text.substr(m_at + 1, end == std::string::npos ? end : end - m_at - 1));
+            m_at = end == std::string::npos ? m_text.size() : end + 1;
             return test;
         }
         if (std::isdigit(static_cast<unsigned char>(c)) || c == '.') {
@@ -208,7 +208,7 @@ private:
             }
             static const std::set<std::string> known = {"intersectscourtyard", "insidecourtyard", "intersectsfrontcourtyard", "insidefrontcourtyard", "intersectsbackcourtyard",
                 "insidebackcourtyard", "intersectsarea", "insidearea", "enclosedbyarea", "memberof", "memberofgroup", "memberoffootprint", "memberofsheet", "existsonlayer", "isplated",
-                "indiffpair", "iscoupleddiffpair", "isblindburiedvia", "isblindvia", "isburiedvia", "ismicrovia", "hasnetclass", "hasexactnetclass", "getfield", "fromto"};
+                "intersectskeepout", "isstackedvia", "memberofsheetorchildren", "indiffpair", "iscoupleddiffpair", "isblindburiedvia", "isblindvia", "isburiedvia", "ismicrovia", "hasnetclass", "hasexactnetclass", "getfield", "fromto"};
             if (!known.count(lower(test.name))) fail("there is no function " + test.name);
             return test;
         }
@@ -245,7 +245,7 @@ Value property(const Board& board, const RuleItem& item, const std::string& give
     const auto length = [](Coord c) { return Value::of(static_cast<double>(c)); };
     if (name == "type") {
         switch (item.kind) {
-            case Kind::Track: return Value::of(std::string(track && track->bow != 0 ? "Arc" : "Track"));
+            case Kind::Track: return Value::of(std::string(track && track->drawing ? "Graphic" : track && track->bow != 0 ? "Arc" : "Track"));
             case Kind::Via: return Value::of(std::string("Via"));
             case Kind::Pad: return Value::of(std::string("Pad"));
             case Kind::Zone: return Value::of(std::string("Zone"));
@@ -436,13 +436,30 @@ Value call(const Asked& asked, const RuleTest& test, const RuleItem& item, const
         const Footprint* footprint = footprintOf(board, item);
         return Value::of(footprint && footprintNamed(*footprint, first));
     }
-    if (name == "memberofsheet") {
+    if (name == "isstackedvia") {
+        // A micro via with another one on it at the same place.
+        if (item.kind != RuleItem::Kind::Via) return Value::of(false);
+        const Via& via = board.vias[static_cast<std::size_t>(item.index)];
+        return Value::of(viaIsMicro(board, via) && std::any_of(board.vias.begin(), board.vias.end(), [&](const Via& one) {
+            return &one != &via && one.position == via.position && viaIsMicro(board, one) &&
+                   (viaFirstLayer(board, one) == viaLastLayer(board, via) || viaLastLayer(board, one) == viaFirstLayer(board, via));
+        }));
+    }
+    if (name == "intersectskeepout") {
+        for (const Keepout& keepout : board.keepouts) {   // they have no names here: any of them
+            if (keepout.layer >= 0 && item.layer >= 0 && keepout.layer != item.layer) continue;
+            if (keepout.outline.size() >= 3 && against(item, keepout.outline, false)) return Value::of(true);
+        }
+        return Value::of(false);
+    }
+    if (name == "memberofsheet" || name == "memberofsheetorchildren") {
         const Footprint* footprint = footprintOf(board, item);
         if (!footprint) return Value::of(false);
         std::string sheet;
         sheetsOf(board.schematic, "", footprint->reference, sheet);
         const std::string wanted = !first.empty() && first[0] == '/' ? first.substr(1) : first;
-        return Value::of(matchesPattern(sheet, !wanted.empty() && wanted.back() == '/' ? wanted.substr(0, wanted.size() - 1) : wanted));
+        const std::string named = !wanted.empty() && wanted.back() == '/' ? wanted.substr(0, wanted.size() - 1) : wanted;
+        return Value::of(matchesPattern(sheet, named) || (name == "memberofsheetorchildren" && (named.empty() || matchesPattern(sheet, named + "/*"))));
     }
     if (name == "memberof" || name == "memberofgroup") {
         int group = 0;
@@ -663,6 +680,10 @@ const std::vector<ConstraintType>& constraintTypes() {
         {"solder_paste_abs_margin", "Paste opening larger than the pad by", V::Length, false, true, false, false},
         {"solder_paste_rel_margin", "Paste opening larger than the pad by, as a part of its size", V::Count, false, true, false, false},
         {"bridged_mask", "Mask openings may run into each other", V::Items, false, false, false, false},
+        {"solder_mask_sliver", "Strip of solder mask left between two openings", V::Length, true, false, false, true},
+        {"line_width", "Width of a drawn line", V::Length, true, false, true, false},
+        {"hole_aspect_ratio", "Depth of a plated hole over its diameter", V::Count, false, false, true, false},
+        {"microvia_stack_depth", "Micro vias stacked on each other", V::Count, false, false, true, false},
     };
     return types;
 }
@@ -703,6 +724,7 @@ CustomRules::CustomRules(const std::string& text) {
                 if (constraint.type == "mechanical_clearance") constraint.type = "physical_clearance";
                 if (constraint.type == "mechanical_hole_clearance") constraint.type = "physical_hole_clearance";
                 if (constraint.type == "min_track_width") constraint.type = "track_width";
+                if (constraint.type == "hole") constraint.type = "hole_size";   // as KiCad 5 called it
                 const auto& types = constraintTypes();
                 const auto known = std::find_if(types.begin(), types.end(), [&](const ConstraintType& type) { return constraint.type == type.type; });
                 if (known == types.end()) fail(part, "there is no constraint " + constraint.type);
@@ -814,10 +836,10 @@ std::vector<PairClearance> CustomRules::netClearances() const {
     std::vector<PairClearance> pairs;
     for (auto rule = m_rules.rbegin(); rule != m_rules.rend(); ++rule) {
         for (const RuleConstraint& c : rule->constraints) {
-            if (c.type != "clearance" || !c.min || *c.min <= 0 || !rule->layer.empty()) continue;
+            if (c.type != "clearance" || !c.min || *c.min <= 0) continue;
             std::string a, b;
             if (rule->test && !netSides(*rule->test, a, b)) continue;
-            pairs.push_back({a.empty() ? "*" : a, b.empty() ? "*" : b, toCoord(*c.min)});
+            pairs.push_back({a.empty() ? "*" : a, b.empty() ? "*" : b, toCoord(*c.min), rule->layer});
         }
     }
     return pairs;
@@ -841,6 +863,21 @@ const CustomRules& customRulesOf(const Board& board) {
         }
     }
     return read;
+}
+
+RuleItem ruleItem(const CopperItem& item) {
+    RuleItem asked;
+    switch (item.kind) {
+        case CopperItem::Kind::Pad: asked.kind = RuleItem::Kind::Pad; asked.padIndex = item.padIndex; break;
+        case CopperItem::Kind::Track: asked.kind = RuleItem::Kind::Track; break;
+        case CopperItem::Kind::Via: asked.kind = RuleItem::Kind::Via; break;
+        case CopperItem::Kind::Zone: asked.kind = RuleItem::Kind::Zone; break;
+    }
+    asked.index = item.index;
+    asked.net = item.net;
+    asked.layer = item.layer;
+    asked.shape = item.shape;
+    return asked;
 }
 
 RuleItem padItem(const Board& board, const Footprint& footprint, const Pad& pad) {
@@ -879,6 +916,50 @@ Coord Board::pasteShrinkOf(const Footprint& footprint, const Pad& pad) const {
         }
     }
     return pad.pasteShrink ? *pad.pasteShrink : footprint.pasteShrink ? *footprint.pasteShrink : rules.pasteShrink;
+}
+
+std::string readableRules(const std::string& text, std::vector<std::string>* left) {
+    std::string out;
+    std::size_t start = std::string::npos, done = 0;
+    int depth = 0, line = 1, firstLine = 1;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c == '\n') ++line;
+        if (c == '#') {
+            while (i + 1 < text.size() && text[i + 1] != '\n') ++i;
+        } else if (c == '"') {
+            for (++i; i < text.size() && text[i] != '"'; ++i) {
+                if (text[i] == '\\') ++i;
+                else if (text[i] == '\n') ++line;
+            }
+        } else if (c == '(') {
+            if (depth++ == 0) start = i, firstLine = line;
+        } else if (c == ')' && depth > 0 && --depth == 0) {
+            const std::string one = text.substr(start, i + 1 - start);
+            out += text.substr(done, start - done);
+            done = i + 1;
+            try {
+                (void)CustomRules(one);
+                out += one;
+            } catch (const std::exception& error) {
+                // Kept as a remark: nothing of the file is lost, and what is wrong can be put right.
+                std::string why = error.what();
+                if (why.rfind("line ", 0) == 0) {
+                    const std::size_t colon = why.find(':');
+                    if (colon != std::string::npos) why = "line " + std::to_string(firstLine + std::atoi(why.c_str() + 5) - 1) + why.substr(colon);
+                }
+                if (left) left->push_back(why);
+                out += "# ";
+                for (char letter : one) {
+                    out += letter;
+                    if (letter == '\n') out += "# ";
+                }
+                if (done < text.size() && text[done] != '\n') out += '\n';
+            }
+        }
+    }
+    if (depth > 0 && start != std::string::npos && left) left->push_back("line " + std::to_string(firstLine) + ": a ) is missing");
+    return out + (depth > 0 ? std::string() : text.substr(done));
 }
 
 std::string customRuleText(const CustomRules::Rule& rule) {

@@ -223,6 +223,12 @@ private:
     QLabel* m_pinNameOffsetLabel = nullptr;
     QLineEdit* m_symbolFootprint = nullptr;
     QLineEdit* m_value = nullptr;
+    QLabel* m_netTiesLabel = nullptr;
+    QLineEdit* m_netTies = nullptr;          // of a footprint: pads its own copper joins on purpose
+    QLineEdit* m_jumpers = nullptr;          // pads or pins the part joins inside itself
+    QCheckBox* m_sameJoined = nullptr;       // ... all that share a name
+    QCheckBox* m_localPower = nullptr;       // of a power symbol: its net is of its sheet only
+    QCheckBox* m_maskBridges = nullptr;      // the mask openings of its pads may join
     QLabel* m_heightLabel = nullptr;
     QLabel* m_prefixLabel = nullptr;
     QLabel* m_footprintLabel = nullptr;

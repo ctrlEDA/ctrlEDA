@@ -25,6 +25,12 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <cstring>
+#include <iomanip>
+#include <locale>
+#include <optional>
+#include <tuple>
+#include "ctrleda/core/Barcode.h"
 #include <fstream>
 #include <filesystem>
 #include <functional>
@@ -111,8 +117,32 @@ private:
                 node.items.push_back(list(what));
             } else {
                 node.items.push_back(atom());
+                unescape(node.items.back().text);
             }
         }
+    }
+
+    // KiCad writes signs that mean something to it in names as words: "SDA{slash}SCL" is SDA/SCL.
+    static void unescape(std::string& text) {
+        if (text.find('{') == std::string::npos) return;
+        static const std::pair<const char*, const char*> words[] = {{"{slash}", "/"}, {"{backslash}", "\\"}, {"{dblquote}", "\""}, {"{quote}", "'"}, {"{lt}", "<"}, {"{gt}", ">"}, {"{bar}", "|"}, {"{comma}", ","},
+                                                                    {"{colon}", ":"}, {"{space}", " "}, {"{tab}", "\t"}, {"{return}", "\n"}, {"{dollar}", "$"}, {"{brace}", "{"}};
+        std::string made;
+        for (std::size_t i = 0; i < text.size();) {
+            bool known = false;
+            // After ~ ^ _ $ @ a brace holds what is written over, up, down or a variable.
+            if (text[i] == '{' && (i == 0 || std::string("~^_$@").find(text[i - 1]) == std::string::npos)) {
+                for (const auto& [word, sign] : words) {
+                    if (text.compare(i, std::strlen(word), word) != 0) continue;
+                    made += sign;
+                    i += std::strlen(word);
+                    known = true;
+                    break;
+                }
+            }
+            if (!known) made += text[i++];
+        }
+        text = made;
     }
 
     Node atom() {
@@ -143,6 +173,17 @@ private:
     const std::string& m_text;
     std::size_t m_at = 0;
 };
+
+// (jumper_pad_groups ("1" "3") ("2" "4")): the pads, or pins, a part joins inside itself.
+std::vector<std::vector<std::string>> jumperGroups(const Node& node) {
+    std::vector<std::vector<std::string>> groups;
+    for (const Node& group : node.items) {
+        std::vector<std::string> names;
+        for (const Node& name : group.items) if (!name.isList) names.push_back(name.text);
+        if (names.size() > 1) groups.push_back(names);
+    }
+    return groups;
+}
 
 }  // namespace
 
@@ -226,15 +267,232 @@ Point flipped(const Node& node) {
     return {fromMm(node.number(0)), -fromMm(node.number(1))};
 }
 
+std::string sexprText(const std::string& text) {
+    std::string made = "\"";
+    for (char c : text) {
+        if (c == '\n') { made += "\\n"; continue; }
+        if (c == '"' || c == '\\') made += '\\';
+        made += c;
+    }
+    return made + "\"";
+}
+
+// Items KiCad draws from others - text boxes, tables, dimensions - as the plain lines and texts they are made of.
+// `head` is "gr_" on a board and "fp_" in a footprint; an item that is none of these comes back as it is.
+std::vector<Node> plainItems(const Node& item, const std::string& head) {
+    const std::string& kind = item.head();
+    std::vector<Node> made;
+    const auto layerWords = [&] {
+        std::string words;
+        for (const char* which : {"layer", "layers"}) {
+            const Node* named = item.child(which);
+            for (std::size_t i = 1; named && i < named->items.size(); ++i) if (!named->items[i].isList) words += " " + sexprText(named->items[i].text);
+        }
+        return words.empty() ? std::string() : " (layers" + words + ")";
+    };
+    const auto say = [&](const std::string& text) { made.push_back(Parser(text).parse("drawing")); };
+    const auto number = [](double value) {
+        std::ostringstream out;
+        out.imbue(std::locale::classic());
+        out << std::setprecision(10) << value;
+        return out.str();
+    };
+    const auto line = [&](double x1, double y1, double x2, double y2, double width) {
+        say("(" + head + "line (start " + number(x1) + " " + number(y1) + ") (end " + number(x2) + " " + number(y2) + ") (stroke (width " + number(width) + ") (type solid))" + layerWords() + ")");
+    };
+    const auto widthOf = [](const Node* stroke) { return stroke && stroke->child("width") ? stroke->child("width")->number(0) : 0.0; };
+    const auto boxed = [&](const Node& box) {
+        const Node *start = box.child("start"), *end = box.child("end"), *effects = box.child("effects");
+        if (box.value(0).empty()) return;
+        double left = 0, right = 0, top = 0, bottom = 0, turnedWidth = 0, turnedHeight = 0;
+        if (start && end) {
+            left = std::min(start->number(0), end->number(0)), right = std::max(start->number(0), end->number(0));
+            top = std::min(start->number(1), end->number(1)), bottom = std::max(start->number(1), end->number(1));
+        } else {   // turned by an odd angle: its four corners
+            std::vector<std::pair<double, double>> corners;
+            if (const Node* pts = box.child("pts")) for (const Node& point : pts->items) if (point.head() == "xy") corners.emplace_back(point.number(0), point.number(1));
+            if (corners.size() < 4) return;
+            left = right = (corners[0].first + corners[2].first) / 2, top = bottom = (corners[0].second + corners[2].second) / 2;
+            turnedWidth = std::hypot(corners[1].first - corners[0].first, corners[1].second - corners[0].second);
+            turnedHeight = std::hypot(corners[2].first - corners[1].first, corners[2].second - corners[1].second);
+        }
+        const Node* margins = box.child("margins");
+        double size = 1, wide = 1;
+        bool toLeft = false, toRight = false, toTop = false, toBottom = false, mirror = false;
+        if (effects) {
+            if (const Node* font = effects->child("font"); font && font->child("size")) size = font->child("size")->number(0), wide = font->child("size")->number(1);
+            if (const Node* justify = effects->child("justify")) {
+                for (const Node& word : justify->items) toLeft |= word.text == "left", toRight |= word.text == "right", toTop |= word.text == "top", toBottom |= word.text == "bottom", mirror |= word.text == "mirror";
+            }
+        }
+        const double usual = 0.8 * size;   // KiCad's margin where the file gives none
+        const double ml = margins ? margins->number(0) : usual, mt = margins ? margins->number(1) : usual, mr = margins ? margins->number(2) : usual, mb = margins ? margins->number(3) : usual;
+        const double angle = box.child("angle") ? box.child("angle")->number(0) : 0;
+        const bool across = std::abs(std::abs(std::fmod(angle, 180.0)) - 90) < 45;
+        const double w = turnedWidth > 0 ? turnedWidth : across ? bottom - top : right - left, h = turnedWidth > 0 ? turnedHeight : across ? right - left : bottom - top;
+        if (mirror) std::swap(toLeft, toRight);   // written from the other side, the text begins at the other edge
+        const double dx = toLeft ? -w / 2 + ml : toRight ? w / 2 - mr : (ml - mr) / 2, dy = toTop ? -h / 2 + mt : toBottom ? h / 2 - mb : (mt - mb) / 2;
+        const double c = std::cos(angle * 3.14159265358979323846 / 180), s = std::sin(angle * 3.14159265358979323846 / 180);
+        // Broken into lines as wide as the box.
+        const double room = w - ml - mr, letter = 0.85 * wide;
+        std::string text, now;
+        const auto length = [&](const std::string& words) { return toMm(textWidth(words, fromMm(size))) * (size > 0 ? letter / size : 1); };
+        std::istringstream lines(box.value(0));
+        for (std::string whole; std::getline(lines, whole);) {
+            std::istringstream words(whole);
+            now.clear();
+            for (std::string word; std::getline(words, word, ' ');) {
+                const std::string longer = now.empty() ? word : now + " " + word;
+                if (!now.empty() && length(longer) > room) {
+                    text += now + "\n";
+                    now = word;
+                } else {
+                    now = longer;
+                }
+            }
+            text += now + "\n";
+        }
+        if (!text.empty()) text.pop_back();
+        Node label = Parser("(" + head + "text " + (head == "fp_" ? "user " : "") + sexprText(text) + " (at " + number((left + right) / 2 + dx * c + dy * s) + " " + number((top + bottom) / 2 - dx * s + dy * c) + " " + number(angle) + ")" + layerWords() + ")").parse("drawing");
+        if (effects) label.items.push_back(*effects);
+        made.push_back(label);
+    };
+    if (kind == head + "text_box") {
+        boxed(item);
+        const Node *start = item.child("start"), *end = item.child("end"), *border = item.child("border");
+        const double width = widthOf(item.child("stroke"));
+        if (const Node* pts = item.child("pts"); pts && !start && (border ? border->value(0) == "yes" : width > 0)) {
+            Node frame = Parser("(" + head + "poly (stroke (width " + number(std::max(width, 0.0)) + ") (type solid)) (fill no)" + layerWords() + ")").parse("drawing");
+            frame.items.push_back(*pts);
+            made.push_back(frame);
+        }
+        if (start && end && (border ? border->value(0) == "yes" : width > 0)) {
+            say("(" + head + "rect (start " + number(start->number(0)) + " " + number(start->number(1)) + ") (end " + number(end->number(0)) + " " + number(end->number(1)) + ") (stroke (width " + number(std::max(width, 0.0)) +
+                ") (type solid)) (fill no)" + layerWords() + ")");
+        }
+        return made;
+    }
+    if (kind == "table" && item.child("cells")) {
+        const Node *border = item.child("border"), *separators = item.child("separators");
+        const auto yes = [](const Node* owner, const char* name) { return owner && owner->child(name) && owner->child(name)->value(0) == "yes"; };
+        const double inner = widthOf(separators ? separators->child("stroke") : nullptr), outer = widthOf(border ? border->child("stroke") : nullptr);
+        double left = 1e9, right = -1e9, top = 1e9, bottom = -1e9;
+        for (const Node& cell : item.child("cells")->items) {
+            const Node *start = cell.child("start"), *end = cell.child("end");
+            if (!start || !end) continue;
+            left = std::min(left, start->number(0)), right = std::max(right, end->number(0)), top = std::min(top, start->number(1)), bottom = std::max(bottom, end->number(1));
+        }
+        if (left > right) {   // turned by an odd angle: each cell with its own four sides
+            for (const Node& cell : item.child("cells")->items) {
+                boxed(cell);
+                std::vector<std::pair<double, double>> corners;
+                if (const Node* pts = cell.child("pts")) for (const Node& point : pts->items) if (point.head() == "xy") corners.emplace_back(point.number(0), point.number(1));
+                for (std::size_t i = 0; i < corners.size() && (yes(border, "external") || yes(separators, "rows")); ++i) {
+                    line(corners[i].first, corners[i].second, corners[(i + 1) % corners.size()].first, corners[(i + 1) % corners.size()].second, inner);
+                }
+            }
+            return made;
+        }
+        bool first = true;
+        double headEnd = top;
+        for (const Node& cell : item.child("cells")->items) {
+            const Node *start = cell.child("start"), *end = cell.child("end"), *span = cell.child("span");
+            if (!start || !end || (span && (span->number(0) == 0 || span->number(1) == 0))) continue;   // hidden under its neighbour
+            if (first) headEnd = end->number(1), first = false;
+            boxed(cell);
+            if (yes(separators, "cols") && end->number(0) < right - 1e-6) line(end->number(0), start->number(1), end->number(0), end->number(1), inner);
+            const bool underHead = std::abs(end->number(1) - headEnd) < 1e-6 && yes(border, "header");
+            if ((yes(separators, "rows") || underHead) && end->number(1) < bottom - 1e-6) line(start->number(0), end->number(1), end->number(0), end->number(1), underHead ? outer : inner);
+        }
+        if (yes(border, "external")) line(left, top, right, top, outer), line(right, top, right, bottom, outer), line(right, bottom, left, bottom, outer), line(left, bottom, left, top, outer);
+        return made;
+    }
+    if (kind == "dimension" && item.child("pts")) {
+        std::vector<std::pair<double, double>> at;
+        for (const Node& point : item.child("pts")->items) if (point.head() == "xy") at.emplace_back(point.number(0), point.number(1));
+        const Node* style = item.child("style");
+        const auto styled = [&](const char* name, double otherwise) { const Node* one = style ? style->child(name) : nullptr; return one ? one->number(0) : otherwise; };
+        const double width = styled("thickness", 0.1), arrow = styled("arrow_length", 1.27), beyond = styled("extension_height", 0.58), away = styled("extension_offset", 0);
+        const Node* words = item.child(head == "fp_" ? "fp_text" : "gr_text");
+        if (words) made.push_back(*words);
+        const std::string type = item.child("type") ? item.child("type")->value(0) : "aligned";
+        const auto barbs = [&](double x, double y, double dx, double dy) {   // an arrow with its tip at x, y, its shaft along dx, dy
+            for (double turn : {27.5, -27.5}) {
+                const double a = turn * 3.14159265358979323846 / 180, bx = dx * std::cos(a) - dy * std::sin(a), by = dx * std::sin(a) + dy * std::cos(a);
+                line(x, y, x + bx * arrow, y + by * arrow, width);
+            }
+        };
+        if (at.size() < 2) return made;
+        const auto [x1, y1] = at[0];
+        const auto [x2, y2] = at[1];
+        const double length = std::hypot(x2 - x1, y2 - y1);
+        if (length <= 0) return made;
+        if (type == "center") {
+            const double dx = x2 - x1, dy = y2 - y1;
+            line(x1 - dx, y1 - dy, x1 + dx, y1 + dy, width);
+            line(x1 + dy, y1 - dx, x1 - dy, y1 + dx, width);
+        } else if (type == "leader" || type == "radial") {
+            line(x1, y1, x2, y2, width);
+            if (type == "leader") barbs(x1, y1, (x2 - x1) / length, (y2 - y1) / length);
+            else barbs(x2, y2, (x1 - x2) / length, (y1 - y2) / length);
+        } else {
+            const double height = item.child("height") ? item.child("height")->number(0) : 0;
+            double nx = -(y2 - y1) / length, ny = (x2 - x1) / length, ax, ay, bx, by;
+            if (type == "orthogonal") {
+                const bool upright = item.child("orientation") && item.child("orientation")->number(0) == 1;
+                nx = upright ? 1 : 0, ny = upright ? 0 : 1;
+                ax = upright ? x1 + height : x1, ay = upright ? y1 : y1 + height;
+                bx = upright ? ax : x2, by = upright ? y2 : ay;
+            } else {
+                ax = x1 + nx * height, ay = y1 + ny * height, bx = x2 + nx * height, by = y2 + ny * height;
+            }
+            for (const auto& [fx, fy, tx, ty] : {std::tuple{x1, y1, ax, ay}, std::tuple{x2, y2, bx, by}}) {
+                const double far = (tx - fx) * nx + (ty - fy) * ny, sign = far < 0 ? -1 : 1;
+                if (std::abs(far) > away) line(fx + nx * away * sign, fy + ny * away * sign, tx + nx * beyond * sign, ty + ny * beyond * sign, width);
+            }
+            const double span = std::hypot(bx - ax, by - ay);
+            if (span > 0) {
+                const double dx = (bx - ax) / span, dy = (by - ay) / span;
+                // A text on the bar interrupts it.
+                double gap = 0;
+                if (words && styled("text_position_mode", 0) == 1) {
+                    const Node* effects = words->child("effects");
+                    const Node* font = effects ? effects->child("font") : nullptr;
+                    const double size = font && font->child("size") ? font->child("size")->number(0) : 1;
+                    gap = std::min(toMm(textWidth(words->value(head == "fp_" ? 1 : 0), fromMm(size))) * 0.85 + size, span);
+                }
+                const double half = (span - gap) / 2;
+                if (gap > 0) {
+                    if (half > 0) line(ax, ay, ax + dx * half, ay + dy * half, width), line(bx - dx * half, by - dy * half, bx, by, width);
+                } else {
+                    line(ax, ay, bx, by, width);
+                }
+                barbs(ax, ay, dx, dy);
+                barbs(bx, by, -dx, -dy);
+            }
+        }
+        return made;
+    }
+    return {item};
+}
+
 // The drawings of a footprint: everything that is not a pad.
-void readFootprintGraphics(const Node& root, Footprint& footprint) {
-    for (const Node& item : root.items) {
+void readFootprintGraphics(const Node& whole, Footprint& footprint) {
+    std::vector<Node> items;
+    for (const Node& item : whole.items) {
+        if (item.head() != "fp_text_box" && item.head() != "table" && item.head() != "dimension") {
+            items.push_back(item);
+            continue;
+        }
+        for (Node& one : plainItems(item, "fp_")) items.push_back(std::move(one));
+    }
+    for (const Node& item : items) {
         const std::string& kind = item.head();
         const bool text = kind == "fp_text" || kind == "property";
         if (kind != "fp_line" && kind != "fp_rect" && kind != "fp_circle" && kind != "fp_arc" && kind != "fp_poly" && !text) {
             continue;
         }
-        const Node* layerNode = item.child("layer");
+        const Node* layerNode = item.child("layer") ? item.child("layer") : item.child("layers");
         FootprintGraphic graphic;
         if (!layerNode || !parseDrawLayer(layerNode->value(0), graphic.layer, graphic.back)) {
             continue;  // copper drawings and layers this program does not have
@@ -442,6 +700,124 @@ std::vector<Point> padOutlineInFootprint(const Pad& pad, double angle, Coord gro
     return placed;
 }
 
+// One stroke of copper as a pad without a name: a stadium from `a` to `b`.
+Pad copperStroke(Point a, Point b, Coord width) {
+    Pad pad;
+    pad.type = PadType::Smd;
+    pad.shape = PadShape::Oval;
+    const double dx = static_cast<double>(b.x - a.x), dy = static_cast<double>(b.y - a.y);
+    pad.offset = {(a.x + b.x) / 2, (a.y + b.y) / 2};
+    pad.width = toCoord(std::hypot(dx, dy)) + width;
+    pad.height = width;
+    pad.rotation = std::atan2(dy, dx) * 180 / 3.14159265358979323846;
+    if (a == b) pad.shape = PadShape::Circle, pad.rotation = 0;
+    return pad;
+}
+
+Pad copperArea(const std::vector<Point>& points) {
+    Pad pad;
+    pad.type = PadType::Smd;
+    pad.shape = PadShape::Polygon;
+    Point low = points[0], high = points[0];
+    for (Point p : points) low = {std::min(low.x, p.x), std::min(low.y, p.y)}, high = {std::max(high.x, p.x), std::max(high.y, p.y)};
+    pad.offset = {(low.x + high.x) / 2, (low.y + high.y) / 2};
+    pad.width = high.x - low.x, pad.height = high.y - low.y;
+    for (Point p : points) pad.outline.push_back({p.x - pad.offset.x, p.y - pad.offset.y});
+    return pad;
+}
+
+// The copper a drawing makes, as pads: strokes as stadiums, filled shapes as they are.
+std::vector<Pad> copperOf(const FootprintGraphic& graphic, double turned = 0) {
+    std::vector<Pad> pads;
+    const auto along = [&](const std::vector<Point>& path, bool close, Coord width) {
+        for (std::size_t i = 1; i < path.size(); ++i) pads.push_back(copperStroke(path[i - 1], path[i], width));
+        if (close && path.size() > 2) pads.push_back(copperStroke(path.back(), path.front(), width));
+    };
+    if (graphic.kind == FootprintGraphic::Kind::Line) {
+        along({graphic.a, graphic.b}, false, std::max<Coord>(graphic.width, 1000));
+    } else if (graphic.kind == FootprintGraphic::Kind::Arc) {
+        along(graphicPath(graphic), false, std::max<Coord>(graphic.width, 1000));
+    } else if (graphic.kind == FootprintGraphic::Kind::Circle) {
+        if (graphic.filled) {
+            pads.push_back(copperStroke(graphic.a, graphic.a, 2 * graphic.radius + graphic.width));
+        } else {
+            std::vector<Point> ring;
+            for (int i = 0; i < 48; ++i) {
+                const double angle = i * 3.14159265358979323846 / 24;
+                ring.push_back({graphic.a.x + toCoord(static_cast<double>(graphic.radius) * std::cos(angle)), graphic.a.y + toCoord(static_cast<double>(graphic.radius) * std::sin(angle))});
+            }
+            along(ring, true, std::max<Coord>(graphic.width, 1000));
+        }
+    } else if (graphic.kind == FootprintGraphic::Kind::Polygon) {
+        if (graphic.filled) pads.push_back(copperArea(graphic.points));
+        if (!graphic.filled || graphic.width > 20'000) along(graphic.points, true, std::max<Coord>(graphic.width, 1000));
+    } else if (graphic.kind == FootprintGraphic::Kind::Text) {
+        PlacedGraphic placed;
+        placed.graphic = &graphic;
+        placed.back = graphic.back;
+        placed.points = {graphic.a};
+        placed.text = graphic.text;
+        placed.rotation = graphic.rotation - turned;
+        for (const auto& [from, to] : placedTextStrokes(placed)) pads.push_back(copperStroke(from, to, textPenWidth(graphic)));
+    }
+    return pads;
+}
+
+// What a footprint draws in copper: the bridge of a net tie, an aerial, a coil, letters. Each stroke is a pad without
+// a name behind the real pads, without an opening in the mask or the stencil.
+void readFootprintCopper(const Node& root, Footprint& footprint, bool onBack, double placedAt) {
+    for (const Node& item : root.items) {
+        if (item.head().rfind("fp_", 0) != 0) continue;
+        for (const char* which : {"layer", "layers"}) {
+            const Node* named = item.child(which);
+            for (std::size_t i = 1; named && i < named->items.size(); ++i) {
+                const std::string layer = named->items[i].text;
+                if (layer != "F.Cu" && layer != "B.Cu") continue;
+                const bool back = layer == "B.Cu";
+                Node copy = item, one;
+                std::erase_if(copy.items, [](const Node& n) { return n.head() == "layer" || n.head() == "layers"; });
+                Node place, word, name;
+                place.isList = true;
+                word.text = "layer", name.text = back ? "B.SilkS" : "F.SilkS";   // read as a drawing first
+                place.items = {word, name};
+                copy.items.push_back(place);
+                one.isList = true;
+                one.items.push_back(copy);
+                Footprint read;
+                readFootprintGraphics(one, read);
+                for (const FootprintGraphic& graphic : read.graphics) {
+                    for (Pad pad : copperOf(graphic, placedAt)) {
+                        if (onBack) {   // the file has it as it lies on the board; a part on the back is kept mirrored
+                            pad.offset.x = -pad.offset.x, pad.rotation = -pad.rotation;
+                            for (Point& p : pad.outline) p.x = -p.x;
+                        }
+                        pad.opposite = back != onBack;
+                        pad.noPaste = true;
+                        pad.maskExpansion = -std::max(pad.width, pad.height);
+                        footprint.pads.push_back(pad);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// How far the copper of a pad stands from its place, along its own sides: (drill 1 (offset 0.5 0)).
+Point copperAside(const Node& pad) {
+    const Node* drill = pad.child("drill");
+    const Node* aside = drill ? drill->child("offset") : nullptr;
+    return aside ? Point{fromMm(aside->number(0)), -fromMm(aside->number(1))} : Point{};
+}
+
+// The place `at` of a pad moved by that, the pad being turned as it is in the footprint.
+Point shiftedPlace(const Node& pad, Point at, double placedAt) {
+    const Point shift = copperAside(pad);
+    const Node* place = pad.child("at");
+    const double turn = ((place ? place->number(2) : 0) - placedAt) * 3.14159265358979323846 / 180;
+    return {at.x + toCoord(static_cast<double>(shift.x) * std::cos(turn) - static_cast<double>(shift.y) * std::sin(turn)),
+            at.y + toCoord(static_cast<double>(shift.x) * std::sin(turn) + static_cast<double>(shift.y) * std::cos(turn))};
+}
+
 // `onBack`: a footprint placed on the back of a board; its own side is then the B layers.
 // `placedAt`: in a board file, the angle of the footprint there (its pads' angles are those on the board).
 Footprint footprintFromNode(const Node& root, bool onBack, double placedAt) {
@@ -584,6 +960,25 @@ Footprint footprintFromNode(const Node& root, bool onBack, double placedAt) {
                 pad.shape = anchor && anchor->value(0) == "circle" ? PadShape::Circle : PadShape::Rect;
             }
         }
+        // (drill 1 (offset 0.5 0)): the copper stands beside the hole, measured along the sides of the pad. Without a
+        // hole the pad is simply there; with one it is the polygon of its corners around the hole.
+        if (const Point shift = copperAside(item); shift.x != 0 || shift.y != 0) {
+            if (pad.drill > 0) {
+                Pad bare = pad;
+                bare.offset = {};
+                std::vector<Point> corners = padOutlineInFootprint(bare, 0, 0);
+                for (Point& p : corners) p = {p.x + shift.x, p.y + shift.y};
+                if (corners.size() >= 3) {
+                    pad.shape = PadShape::Polygon;
+                    pad.outline = std::move(corners);
+                    Coord left = 0, right = 0, low = 0, high = 0;
+                    for (Point p : pad.outline) left = std::min(left, p.x), right = std::max(right, p.x), low = std::min(low, p.y), high = std::max(high, p.y);
+                    pad.width = right - left, pad.height = high - low;
+                }
+            } else {
+                pad.offset = shiftedPlace(item, pad.offset, placedAt);
+            }
+        }
         // A pad without copper - KiCad has them on F.Paste or F.Mask alone, for the windows of a stencil
         // split under a large pad or an opening in the mask - is no pad: it becomes that opening, drawn
         // on its layer, as the maker meant it. Kept as a pad it would be copper.
@@ -626,6 +1021,42 @@ Footprint footprintFromNode(const Node& root, bool onBack, double placedAt) {
         footprint.pads.push_back(pad);
     }
     readFootprintGraphics(root, footprint);
+    readFootprintCopper(root, footprint, onBack, placedAt);
+    if (const Node* margin = root.child("solder_mask_margin")) footprint.maskExpansion = fromMm(margin->number(0));
+    if (const Node* margin = root.child("solder_paste_margin")) footprint.pasteShrink = -fromMm(margin->number(0));
+    for (const Node& item : root.items) {
+        if (item.head() == "net_tie_pad_groups") {
+            // (net_tie_pad_groups "1, 2" "3, 4"): each text is a group.
+            for (std::size_t i = 1; i < item.items.size(); ++i) {
+                for (const std::vector<std::string>& group : netTiesFrom(item.items[i].text)) footprint.netTies.push_back(group);
+            }
+        }
+        if (item.head() == "duplicate_pad_numbers_are_jumpers") footprint.sameNamesJoined = item.value(0) == "yes";
+        if (item.head() == "jumper_pad_groups") footprint.jumpers = jumperGroups(item);
+        if (item.head() == "attr") {
+            footprint.maskBridges = std::any_of(item.items.begin(), item.items.end(), [](const Node& n) { return !n.isList && n.text == "allow_soldermask_bridges"; });
+        }
+    }
+    // The paste opening made smaller by a part of the pad's size: worked out for each pad.
+    const Node* everyRatio = root.child("solder_paste_margin_ratio");
+    if (!everyRatio) everyRatio = root.child("solder_paste_ratio");
+    std::size_t at = 0;
+    for (const Node& item : root.items) {
+        if (item.head() != "pad" || at >= footprint.pads.size() || footprint.pads[at].name != item.value(0)) continue;
+        Pad& pad = footprint.pads[at++];
+        // The clearance and the way to the pours, of the pad or of all pads of the footprint: 0 none, 1 thermal, 2 solid, 3 thermal for holes.
+        const Node* gap = item.child("clearance") ? item.child("clearance") : root.child("clearance");
+        if (gap && gap->number(0) > 0) pad.clearance = fromMm(gap->number(0));
+        const Node* pour = item.child("zone_connect") ? item.child("zone_connect") : root.child("zone_connect");
+        if (pour) {
+            const int how = static_cast<int>(pour->number(0));
+            pad.pour = how == 0 ? PadConnection::None : how == 2 || (how == 3 && pad.type != PadType::ThroughHole) ? PadConnection::Solid : PadConnection::Thermal;
+        }
+        const Node* ratio = item.child("solder_paste_margin_ratio") ? item.child("solder_paste_margin_ratio") : everyRatio;
+        if (!ratio || ratio->number(0) == 0 || pad.noPaste) continue;
+        const Coord own = pad.pasteShrink ? *pad.pasteShrink : footprint.pasteShrink.value_or(0);
+        pad.pasteShrink = own - toCoord(ratio->number(0) * static_cast<double>(std::min(pad.width, pad.height)));
+    }
     return footprint;
 }
 
@@ -1273,6 +1704,9 @@ std::vector<SymbolDef> symbolsFromNode(const Node& root) {
         SymbolDef symbol;
         symbol.name = item.value(0);
         symbol.power = item.child("power") != nullptr;
+        symbol.localPower = symbol.power && item.child("power")->value(0) == "local";
+        if (const Node* same = item.child("duplicate_pin_numbers_are_jumpers")) symbol.sameNumbersJoined = same->value(0) == "yes";
+        if (const Node* groups = item.child("jumper_pin_groups")) symbol.jumpers = jumperGroups(*groups);
         // (pin_names hide), (pin_names (offset 0) hide), (pin_names (hide yes)); the same for the numbers.
         const auto hidden = [&](const char* what) {
             const Node* node = item.child(what);
@@ -1356,6 +1790,8 @@ std::vector<SymbolDef> symbolsFromNode(const Node& root) {
             symbols[index].pins = symbols[found->second].pins;
             symbols[index].graphics = symbols[found->second].graphics;
             symbols[index].units = symbols[found->second].units;
+            symbols[index].jumpers = symbols[found->second].jumpers;
+            symbols[index].sameNumbersJoined = symbols[found->second].sameNumbersJoined;
             if (symbols[index].footprint.empty()) {
                 symbols[index].footprint = symbols[found->second].footprint;
             }
@@ -1419,6 +1855,31 @@ Netlist schematicNetlist(const Schematic& schematic) {
 
 namespace {
 
+std::string readFile(const std::filesystem::path& path);
+
+// The variables a project names in its .kicad_pro (${VERSION} and the like), filled into the text of one of its files.
+std::map<std::string, std::string> projectVariables(const std::filesystem::path& project) {
+    std::map<std::string, std::string> variables;
+    if (!std::filesystem::exists(project)) return variables;
+    const nlohmann::json read = nlohmann::json::parse(readFile(project), nullptr, false);
+    if (!read.is_object() || !read.contains("text_variables") || !read["text_variables"].is_object()) return variables;
+    for (const auto& [name, value] : read["text_variables"].items()) if (value.is_string()) variables[name] = value.get<std::string>();
+    return variables;
+}
+
+void fillVariables(std::string& text, const std::map<std::string, std::string>& variables) {
+    for (const auto& [name, value] : variables) {
+        std::string written;   // as it stands between quotes in the file
+        for (char c : value) {
+            if (c == '\n') { written += "\\n"; continue; }
+            if (c == '"' || c == '\\') written += '\\';
+            written += c;
+        }
+        const std::string wanted = "${" + name + "}";
+        for (std::size_t at = 0; (at = text.find(wanted, at)) != std::string::npos; at += written.size()) text.replace(at, wanted.size(), written);
+    }
+}
+
 std::string readFile(const std::filesystem::path& path) {
     return readTextFile(path.string());
 }
@@ -1435,6 +1896,7 @@ struct SchReader {
     KicadProjectReport* report;
     std::set<std::string> skipped;
     std::vector<std::filesystem::path> open;   // the sheets being read, one in the other
+    std::map<std::string, std::string> variables = {};   // of the project
     int sheetsRead = 0;
 
     void note(const std::string& text) {
@@ -1452,6 +1914,7 @@ struct SchReader {
         // A sheet of KiCad 5 or before (.sch) is first written as a KiCad 6 one, with the symbols of the
         // project's cache library (and of a rescue library, where KiCad made one).
         std::string text = readFile(path);
+        fillVariables(text, variables);
         if (path.extension() == ".sch") {
             if (!legacyRead) {
                 legacyRead = true;
@@ -1489,6 +1952,9 @@ struct SchReader {
         if (report) ++report->sheets;
         const std::string uuid = root.child("uuid") ? root.child("uuid")->value(0) : std::string();
         const std::string here = instance.empty() ? "/" + uuid : instance;
+        if (const Node* all = instance.empty() ? root.child("symbol_instances") : nullptr) {
+            for (const Node& path : all->items) if (path.head() == "path") instancesOfAll[path.value(0)] = path;
+        }
 
         // The paper: KiCad's page starts at its upper left corner.
         bool noPaper = !root.child("paper");
@@ -1756,8 +2222,10 @@ struct SchReader {
             if (item.head() != "sheet" || !item.child("at") || !item.child("size")) continue;
             SchSheetBox box;
             std::string file;
+            std::map<std::string, std::string> own;   // the variables of this box: its fields, its page
             for (const Node& property : item.items) {
                 if (property.head() != "property") continue;
+                own[property.value(0)] = property.value(1);
                 if (property.value(0) == "Sheetname" || property.value(0) == "Sheet name") box.name = property.value(1);
                 if (property.value(0) == "Sheetfile" || property.value(0) == "Sheet file") file = property.value(1);
             }
@@ -1781,6 +2249,18 @@ struct SchReader {
                 box.name = wanted + " " + std::to_string(n);
             }
             const std::string below = here + "/" + (item.child("uuid") ? item.child("uuid")->value(0) : std::string());
+            own["SHEETNAME"] = box.name;
+            own["SHEETFILE"] = file;
+            own["SHEETPATH"] = (sheetPath.empty() ? "/" : sheetPath) + box.name + "/";
+            if (const Node* instances = item.child("instances")) {
+                for (const Node& project : instances->items) {
+                    if (project.head() != "project") continue;
+                    for (const Node& use : project.items) {
+                        if (use.head() == "path" && (use.value(0) == here || use.value(0) == below) && use.child("page")) own["#"] = use.child("page")->value(0);
+                    }
+                }
+            }
+            for (SheetPin& pin : box.pins) fillNames(pin.name, own);
             const int index = schematic.addSheet(box);
             if (file.empty()) {
                 note("A sheet box without a file was left empty.");
@@ -1797,15 +2277,21 @@ struct SchReader {
             const std::filesystem::path whole = std::filesystem::weakly_canonical(inside, gone);
             if (std::find(open.begin(), open.end(), whole) != open.end()) throw std::runtime_error("The sheet " + inside.string() + " lies in itself");
             open.push_back(whole);
-            schematic.children[static_cast<std::size_t>(index)] = read(inside, below, depth + 1);
+            const std::string outside = sheetPath;
+            sheetPath = own["SHEETPATH"];
+            Schematic& child = schematic.children[static_cast<std::size_t>(index)];
+            child = read(inside, below, depth + 1);
+            sheetPath = outside;
             open.pop_back();
+            for (SchLabel& label : child.labels) fillNames(label.net, own);
+            for (SchSymbol& symbol : child.symbols) fillNames(symbol.value, own);
             schematic.children[static_cast<std::size_t>(index)].frame = frame;
             // One file used by more boxes of this sheet is one drawing: the later boxes repeat the first.
             // The parts are paired by their order in the file; each use keeps its own references.
             const auto first = usedFiles.find(file);
             if (first == usedFiles.end()) {
                 usedFiles[file] = index;
-            } else {
+            } else if (sameNames(schematic.children[static_cast<std::size_t>(first->second)], child)) {
                 schematic.boxes[static_cast<std::size_t>(index)].copyOf = schematic.boxes[static_cast<std::size_t>(first->second)].name;
             }
         }
@@ -1823,6 +2309,23 @@ struct SchReader {
         }
         SchSymbol part;
         part.unit = item.child("unit") ? std::max(1, static_cast<int>(item.child("unit")->number(0))) : 1;
+        // A sheet used more than once gives each use its own references. KiCad 7 and later write them with the part, by
+        // the path of the sheet; KiCad 6 wrote them all at the end of the top sheet, by the path of the part.
+        const Node* mine = nullptr;
+        if (const Node* instances = item.child("instances")) {
+            for (const Node& project : instances->items) {
+                if (project.head() != "project") continue;
+                for (const Node& path : project.items) {
+                    if (path.head() == "path" && path.value(0) == here && path.child("reference")) mine = &path;
+                }
+            }
+        }
+        if (!mine && item.child("uuid")) {
+            const std::size_t second = here.find('/', 1);
+            const auto listed = instancesOfAll.find((second == std::string::npos ? std::string() : here.substr(second)) + "/" + item.child("uuid")->value(0));
+            if (listed != instancesOfAll.end()) mine = &listed->second;
+        }
+        if (mine && mine->child("unit") && mine->child("unit")->number(0) >= 1) part.unit = static_cast<int>(mine->child("unit")->number(0));
         part.symbol = symbolUnit(found->second, std::min(part.unit, std::max(1, found->second.units)));
         part.symbol.name = afterColon(part.symbol.name);
         const Node& at = *item.child("at");
@@ -1862,17 +2365,9 @@ struct SchReader {
                 part.fields[symbolFieldName(key)] = content;
             }
         }
-        // A sheet used more than once gives each use its own references.
-        if (const Node* instances = item.child("instances")) {
-            for (const Node& project : instances->items) {
-                if (project.head() != "project") continue;
-                for (const Node& path : project.items) {
-                    if (path.head() == "path" && path.value(0) == here && path.child("reference")) {
-                        part.reference = path.child("reference")->value(0);
-                    }
-                }
-            }
-        }
+        if (mine && mine->child("reference")) part.reference = mine->child("reference")->value(0);
+        if (mine && mine->child("value") && !mine->child("value")->value(0).empty()) part.value = mine->child("value")->value(0);
+        if (mine && mine->child("footprint") && !mine->child("footprint")->value(0).empty()) part.footprint = afterColon(mine->child("footprint")->value(0));
         // A power symbol names a net by its supply input pin. One without such a pin (PWR_FLAG,
         // which only tells the check that the net is supplied) is a mark, not a name: were it
         // taken for a name, every net with such a flag would become one net.
@@ -1945,6 +2440,28 @@ struct SchReader {
             }
         }
     }
+    // ${name} in a net name, a value or the pin of a sheet, by the fields of the box the sheet is drawn as.
+    static void fillNames(std::string& text, const std::map<std::string, std::string>& own) {
+        for (std::size_t at = 0; (at = text.find("${", at)) != std::string::npos;) {
+            const std::size_t end = text.find('}', at);
+            if (end == std::string::npos) return;
+            const auto value = own.find(text.substr(at + 2, end - at - 2));
+            if (value == own.end()) { at = end; continue; }
+            text.replace(at, end + 1 - at, value->second);
+            at += value->second.size();
+        }
+    }
+    // Two uses of one file are one drawing only while their net names and supplies are the same (a name made of a
+    // field of the box may differ).
+    static bool sameNames(const Schematic& a, const Schematic& b) {
+        if (a.labels.size() != b.labels.size() || a.symbols.size() != b.symbols.size() || a.children.size() != b.children.size()) return false;
+        for (std::size_t i = 0; i < a.labels.size(); ++i) if (a.labels[i].net != b.labels[i].net) return false;
+        for (std::size_t i = 0; i < a.symbols.size(); ++i) if (a.symbols[i].symbol.power && a.symbols[i].value != b.symbols[i].value) return false;
+        for (std::size_t i = 0; i < a.children.size(); ++i) if (!sameNames(a.children[i], b.children[i])) return false;
+        return true;
+    }
+    std::map<std::string, Node> instancesOfAll;   // of KiCad 6: "/<sheet>/<part>" -> its (path ...)
+    std::string sheetPath;   // of the sheet being read, by the names of the boxes
     bool implicit = false;
     bool legacyRead = false;
     LegacyLibrary legacy;
@@ -1954,9 +2471,23 @@ struct SchReader {
 
 static Schematic readKicadSchematic(const std::string& path, KicadProjectReport* report) {
     SchReader reader{report};
+    const std::filesystem::path file(path);
+    reader.variables = projectVariables((file.parent_path() / file.stem()).string() + ".kicad_pro");
     Schematic schematic = reader.read(std::filesystem::path(path), std::string(), 0);
     if (reader.implicit) {
         reader.note("Hidden supply pins (VCC, GND of logic chips) are joined to the net of their name, as KiCad does, by power symbols that are not shown.");
+    }
+    // A plain net name of the top sheet spelled as a name known on every sheet is another net in KiCad ("/GND" beside
+    // "GND"); here the two would be one, so its name says it is of the top sheet.
+    std::set<std::string> everywhere;
+    const std::function<void(const Schematic&)> collect = [&](const Schematic& sheet) {
+        for (const SchLabel& label : sheet.labels) if (label.global) everywhere.insert(label.net);
+        for (const SchSymbol& symbol : sheet.symbols) if (symbol.symbol.power && !symbol.symbol.localPower) everywhere.insert(symbol.value);
+        for (const Schematic& child : sheet.children) collect(child);
+    };
+    collect(schematic);
+    for (SchLabel& label : schematic.labels) {
+        if (!label.global && !label.hierarchical && everywhere.count(label.net)) label.net = kTopSheetNet + label.net;
     }
     repeatSheets(schematic);  // one file used by more boxes: one drawing, the parts paired
     return schematic;
@@ -1966,6 +2497,7 @@ static Schematic readKicadSchematic(const std::string& path, KicadProjectReport*
 struct KicadPlaces {
     std::map<std::string, std::size_t> footprints;
     double minX = 0, maxY = 0;
+    bool microVias = false;
 };
 
 static void readKicadBoard(const std::string& text, Board& board, KicadProjectReport* report, KicadPlaces* places = nullptr) {
@@ -1977,6 +2509,18 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
     const auto note = [&](const std::string& words) {
         if (report && said.insert(words).second) report->notes.push_back(words);
     };
+    // The title block, whose fields the texts on the board may name; the schematic brings its own.
+    if (const Node* title = root.child("title_block"); title && board.schematic.symbols.empty()) {
+        SheetInfo& sheet = board.schematic.sheet;
+        if (const Node* n = title->child("title")) sheet.title = n->value(0);
+        if (const Node* n = title->child("date")) sheet.date = n->value(0);
+        if (const Node* n = title->child("rev")) sheet.revision = n->value(0);
+        if (const Node* n = title->child("company")) sheet.company = n->value(0);
+        for (const Node& comment : title->items) {
+            const int number = comment.head() == "comment" ? static_cast<int>(comment.number(0)) : 0;
+            if (number >= 1 && number <= 9) sheet.comments[static_cast<std::size_t>(number - 1)] = comment.value(1);
+        }
+    }
     if (const Node* general = root.child("general")) {
         if (const Node* thickness = general->child("thickness")) board.thickness = fromMm(thickness->number(0));
     }
@@ -2034,6 +2578,29 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
         }
         return name.empty() ? 0 : board.addNet(name);
     };
+
+    // The layer of a track: (layer "F.Cu"), or with its opening in the mask (layers "F.Cu" "F.Mask").
+    const auto copperLayerOf = [&](const Node& track) {
+        for (const char* which : {"layer", "layers"}) {
+            const Node* named = track.child(which);
+            for (std::size_t i = 1; named && i < named->items.size(); ++i) if (isCopper(named->items[i].text)) return layerOf(named->items[i].text);
+        }
+        return 0;
+    };
+    // The mask left open over a track, drawn as the opening it is.
+    const auto openOver = [&](const Node& item, const Track& track) {
+        const Node* named = item.child("layers");
+        for (std::size_t i = 1; named && i < named->items.size(); ++i) {
+            FootprintGraphic open;
+            if (named->items[i].text.find(".Mask") == std::string::npos || !parseDrawLayer(named->items[i].text, open.layer, open.back)) continue;
+            const Node* margin = item.child("solder_mask_margin");
+            open.kind = track.bow != 0 ? FootprintGraphic::Kind::Arc : FootprintGraphic::Kind::Line;
+            open.a = track.a, open.b = track.b, open.radius = track.bow;
+            open.width = track.width + 2 * (margin ? fromMm(margin->number(0)) : board.rules.maskExpansion);
+            if (open.width > 0) board.drawings.push_back(open);
+        }
+    };
+    std::vector<std::pair<std::size_t, std::size_t>> freePads;   // footprint and pad
 
     // The outline: what is drawn on Edge.Cuts, as chains of lines.
     struct Piece {
@@ -2201,9 +2768,26 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
         mm("via_min_drill", board.rules.minHole);
         mm("edge_clearance", board.rules.edgeClearance);
         mm("hole_to_hole_min", board.rules.holeToHole);
+        // The openings of the mask and of the stencil against the pads: KiCad's own default is none at all.
+        board.rules.maskExpansion = 0, board.rules.pasteShrink = 0, board.rules.maskBridge = 0;
+        mm("pad_to_mask_clearance", board.rules.maskExpansion);
+        mm("solder_mask_min_width", board.rules.maskBridge);
+        mm("pad_to_paste_clearance", board.rules.pasteShrink);
+        board.rules.pasteShrink = -board.rules.pasteShrink;
+        if (const Node* ratio = setup->child("pad_to_paste_clearance_ratio"); ratio && ratio->number(0) != 0) {
+            note("The stencil openings KiCad makes by a part of the pad's size were left out; set them in the board setup.");
+        }
         if (const Node* micro = setup->child("uvias_allowed"); micro && micro->value(0) == "yes") {
             mm("uvia_size", board.rules.microViaDiameter);
             mm("uvia_drill", board.rules.microViaDrill);
+        }
+        board.rules.maskBridgesInParts = setup->child("allow_soldermask_bridges_in_footprints") && setup->child("allow_soldermask_bridges_in_footprints")->value(0) == "yes";
+        // Vias under the mask: (tenting front back), (tenting (front yes) (back yes)), before KiCad 9 a setting of the plot.
+        if (const Node* tenting = setup->child("tenting")) {
+            const Node* front = tenting->child("front");
+            board.rules.viasCovered = front ? front->value(0) != "no" && front->value(0) != "none" : std::any_of(tenting->items.begin() + 1, tenting->items.end(), [](const Node& n) { return !n.isList && n.text == "front"; });
+        } else if (const Node* plot = setup->child("pcbplotparams"); plot && plot->child("viasonmask")) {
+            board.rules.viasCovered = plot->child("viasonmask")->value(0) != "true" && plot->child("viasonmask")->value(0) != "yes";
         }
         if (board.rules.minViaDiameter > 0 && board.rules.minViaDrill > 0) {
             board.rules.minAnnularRing = std::min(board.rules.minAnnularRing, (board.rules.minViaDiameter - board.rules.minViaDrill) / 2);
@@ -2251,9 +2835,10 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
     {
         Node shapes;
         shapes.isList = true;
-        for (const Node& item : root.items) {
+        std::vector<Node> drawn;
+        for (const Node& item : root.items) for (Node& one : plainItems(item, "gr_")) if (one.head().rfind("gr_", 0) == 0) drawn.push_back(std::move(one));
+        for (const Node& item : drawn) {
             const std::string& kind = item.head();
-            if (kind.rfind("gr_", 0) != 0) continue;
             // KiCad 9 draws a shape on copper and its mask in one: (layers "F.Cu" "F.Mask"), as gold fingers are.
             std::vector<std::string> on;
             for (const char* which : {"layer", "layers"}) {
@@ -2262,7 +2847,7 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
                 }
             }
             for (const std::string& name : on) {
-                if (name == "Edge.Cuts" || name == "knockout") continue;
+                if ((name == "Edge.Cuts" && kind != "gr_text") || name == "knockout") continue;
                 Node copy = item;
                 copy.items[0].text = "fp_" + kind.substr(3);
                 for (Node& child : copy.items) {
@@ -2318,25 +2903,32 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
             for (FootprintGraphic& graphic : read.graphics) {
                 settle(graphic);
                 Track track;
+                track.net = netOf(item);
+                track.drawing = track.net == 0;
                 track.layer = copperLayer;
                 track.width = graphic.width > 0 ? graphic.width : fromMm(0.15);
-                const auto lay = [&](Point a, Point b) {
+                const auto lay = [&](Point a, Point b, Coord bow = 0) {
                     if (a == b) return;
                     track.a = a;
                     track.b = b;
+                    track.bow = bow;
                     board.tracks.push_back(track);
                 };
                 if (graphic.kind == FootprintGraphic::Kind::Line) {
                     lay(graphic.a, graphic.b);
                 } else if (graphic.kind == FootprintGraphic::Kind::Arc) {
-                    const std::vector<Point> path = graphicPath(graphic);
-                    for (std::size_t i = 1; i < path.size(); ++i) lay(path[i - 1], path[i]);
+                    lay(graphic.a, graphic.b, graphic.radius);
+                } else if (graphic.kind == FootprintGraphic::Kind::Circle && !graphic.filled) {
+                    // A ring is two arcs, half of it each.
+                    const Point left{graphic.a.x - graphic.radius, graphic.a.y}, right{graphic.a.x + graphic.radius, graphic.a.y};
+                    lay(left, right, graphic.radius);
+                    lay(right, left, graphic.radius);
                 } else if (graphic.kind == FootprintGraphic::Kind::Text) {
                     PlacedGraphic placed;
                     placed.graphic = &graphic;
                     placed.back = graphic.back;
                     placed.points = {graphic.a};
-                    placed.text = graphic.text;
+                    placed.text = boardText(board, graphic.text);
                     placed.rotation = graphic.rotation;
                     track.width = textPenWidth(graphic);
                     for (const auto& [from, to] : placedTextStrokes(placed)) lay(from, to);
@@ -2378,11 +2970,40 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
         }
     }
 
+    // Barcodes keep what they say and are drawn anew from it.
+    for (const Node& item : root.items) {
+        if (item.head() != "barcode" || !item.child("at") || !item.child("size") || !item.child("text") || !item.child("layer")) continue;
+        Barcode code;
+        if (!parseDrawLayer(item.child("layer")->value(0), code.layer, code.back)) {
+            note("A barcode in copper was left out: here they are drawn on the other layers.");
+            continue;
+        }
+        const std::string type = item.child("type") ? item.child("type")->value(0) : "qr", level = item.child("ecc_level") ? item.child("ecc_level")->value(0) : "L";
+        if (!barcodeKindNamed(type == "microqr" ? "qr" : type, code.kind)) continue;
+        if (type == "microqr") note("A Micro QR code became a QR code.");
+        code.errorLevel = level == "H" ? 3 : level == "Q" ? 2 : level == "M" ? 1 : 0;
+        code.text = item.child("text")->value(0);
+        code.width = fromMm(item.child("size")->number(0));
+        code.height = fromMm(item.child("size")->number(1));
+        if (item.child("text_height")) code.textSize = fromMm(item.child("text_height")->number(0));
+        code.showText = !item.child("hide") || item.child("hide")->value(0) != "yes";
+        code.inverted = item.child("knockout") && item.child("knockout")->value(0) == "yes";
+        try {
+            addBarcode(board, code, place(plain(*item.child("at"))), item.child("at")->number(2));
+        } catch (const std::exception& error) {
+            note(std::string("A barcode was left out: ") + error.what());
+        }
+    }
+
     for (const Node& item : root.items) {
         const std::string& kind = item.head();
         if ((kind == "footprint" || kind == "module") && item.child("at")) {
             const bool back = item.child("layer") && item.child("layer")->value(0) == "B.Cu";
             Footprint part = footprintFromNode(item, back, item.child("at")->number(2));
+            for (const Node& pad : item.items) {
+                const Node* stack = pad.head() == "pad" ? pad.child("padstack") : nullptr;
+                if (stack && pad.value(1) != "smd") note("Pads with another shape on the inner layers or on the back came over with the shape of the front on every layer.");
+            }
             part.name = afterColon(item.value(0));
             const Node& at = *item.child("at");
             part.position = place(raw(at));
@@ -2406,13 +3027,17 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
                 // footprintFromNode leaves out the pads it cannot keep, in the same order.
                 Pad& pad = part.pads[next];
                 const Node* padAt = padNode.child("at");
-                if (pad.name != padNode.value(0) || !padAt || pad.offset.x != fromMm(padAt->number(0)) || pad.offset.y != -fromMm(padAt->number(1))) {
+                Point written = padAt ? Point{fromMm(padAt->number(0)), -fromMm(padAt->number(1))} : Point{};
+                if (padAt && pad.drill <= 0) written = shiftedPlace(padNode, written, item.child("at")->number(2));   // its copper is beside its place
+                if (pad.name != padNode.value(0) || !padAt || !(pad.offset == written)) {
                     continue;
                 }
                 ++next;
                 pad.net = netOf(padNode);
+                if (const Node* type = padNode.child("pintype"); type && type->value(0).rfind("free", 0) == 0) freePads.emplace_back(board.footprints.size(), next - 1);
                 const double onBoard = padAt->number(2);
                 pad.rotation = back ? part.rotation - onBoard : onBoard - part.rotation;
+                if (back) for (Point& p : pad.outline) p.x = -p.x;
                 if (back) pad.offset.x = -pad.offset.x;  // the file has it as it lies on the board; here a part on the back is mirrored left to right when placed
             }
             if (back) {
@@ -2457,16 +3082,17 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
         } else if (kind == "segment" && item.child("start") && item.child("end")) {
             Track track;
             track.net = netOf(item);
-            track.layer = layerOf(item.child("layer") ? item.child("layer")->value(0) : "F.Cu");
+            track.layer = copperLayerOf(item);
             track.a = place(raw(*item.child("start")));
             track.b = place(raw(*item.child("end")));
             track.width = item.child("width") ? fromMm(item.child("width")->number(0)) : fromMm(0.25);
             board.tracks.push_back(track);
+            openOver(item, track);
             if (report) ++report->tracks;
         } else if (kind == "arc" && item.child("start") && item.child("mid") && item.child("end")) {
             Track track;
             track.net = netOf(item);
-            track.layer = layerOf(item.child("layer") ? item.child("layer")->value(0) : "F.Cu");
+            track.layer = copperLayerOf(item);
             track.width = item.child("width") ? fromMm(item.child("width")->number(0)) : fromMm(0.25);
             // One track that is an arc, as KiCad has it: from its start to its end through its middle.
             track.a = place(raw(*item.child("start")));
@@ -2483,6 +3109,7 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
                 }
             } else {
                 board.tracks.push_back(track);
+                openOver(item, track);
             }
             if (report) ++report->tracks;
         } else if (kind == "via" && item.child("at")) {
@@ -2528,6 +3155,14 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
                 const bool pour = forbids("copperpour", true);
                 keepout.copper = keepout.tracks || keepout.vias || pour;
                 keepout.parts = forbids("footprints", false);
+                // An area with a name is what rules with conditions speak of: insideArea('Conformal').
+                if (const Node* name = item.child("name"); name && !name->value(0).empty()) {
+                    RuleArea area;
+                    area.name = name->value(0);
+                    area.layer = keepout.layer;
+                    area.outline = outline;
+                    board.ruleAreas.push_back(area);
+                }
                 if (!keepout.copper && !keepout.parts) continue;   // forbids nothing we keep
                 if (!keepout.copper) keepout.tracks = keepout.vias = true;
                 board.keepouts.push_back(keepout);
@@ -2588,6 +3223,22 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
             if (const auto found = netOf.find(pad.name); found != netOf.end()) pad.net = found->second;
         }
     }
+    // A pin that is free inside its part (pintype "free") takes the net of the copper that reaches it.
+    if (!freePads.empty()) {
+        const std::vector<CopperItem> copperThere = collectCopper(board);
+        for (const auto& [f, p] : freePads) {
+            Pad& pad = board.footprints[f].pads[p];
+            if (pad.net != 0 && board.nets[static_cast<std::size_t>(pad.net)].name.find("unconnected-(") == std::string::npos) continue;
+            std::set<int> nets;
+            for (const CopperItem& mine : copperThere) {
+                if (mine.kind != CopperItem::Kind::Pad || mine.index != static_cast<int>(f) || mine.padIndex != static_cast<int>(p)) continue;
+                for (const CopperItem& other : copperThere) {
+                    if (&other != &mine && other.net > 0 && other.net != pad.net && other.kind != CopperItem::Kind::Zone && mine.sharesLayer(other) && distance(mine.shape, other.shape) <= 0) nets.insert(other.net);
+                }
+            }
+            if (nets.size() == 1) pad.net = *nets.begin();
+        }
+    }
     if (board.teardrops) {
         addTeardrops(board);
         note("Teardrops were laid anew.");
@@ -2624,11 +3275,22 @@ void readKicadProjectRules(const std::string& text, Board& board, KicadProjectRe
     mm(limits, "min_hole_clearance", rules.holeClearance);
     mm(limits, "min_copper_edge_clearance", rules.edgeClearance);
     mm(limits, "min_silk_clearance", rules.silkClearance);
+    mm(limits, "solder_mask_to_copper_clearance", rules.maskToCopper);
+    if (places.microVias) {
+        mm(limits, "min_microvia_diameter", rules.microViaDiameter);
+        mm(limits, "min_microvia_drill", rules.microViaDrill);
+    }
+    // KiCad looks at the lengths of a pair only where a rule asks for it.
+    rules.diffPairSkew = 0;
 
     // How heavy each finding is to the maker of the board, and what he looked at and found in order.
     static const std::pair<const char*, const char*> kinds[] = {
-        {"clearance", "clearance"}, {"shorting_items", "short"}, {"unconnected_items", "unconnected"}, {"copper_edge_clearance", "edge_clearance"},
-        {"invalid_outline", "open_outline"}, {"hole_clearance", "hole_clearance"}, {"track_width", "track_width"}, {"via_diameter", "via_diameter"},
+        {"clearance", "clearance"}, {"shorting_items", "short"}, {"pth_inside_courtyard", "hole_in_courtyard"}, {"npth_inside_courtyard", "bare_hole_in_courtyard"},
+        {"malformed_courtyard", "courtyard_open"}, {"copper_outside_board", "outside_board"}, {"isolated_copper", "isolated_copper"}, {"padstack", "padstack"}, {"padstack_invalid", "padstack"},
+        {"through_hole_pad_without_hole", "padstack"}, {"microvia_crosses_core", "micro_via_core"}, {"microvia_spans_dielectrics", "micro_via_span"}, {"track_not_centered_on_via", "track_off_centre"},
+        {"hole_aspect_ratio", "hole_aspect"}, {"microvia_stack_depth", "via_stack"}, {"line_width", "line_width"}, {"microvia_drill_out_of_range", "via_drill"}, {"holes_co_located", "hole_to_hole"},
+        {"assertion_failure", "assertion"}, {"unconnected_items", "unconnected"}, {"copper_edge_clearance", "edge_clearance"},
+        {"invalid_outline", "open_outline"}, {"invalid_outline", "outline_crossing"}, {"hole_clearance", "hole_clearance"}, {"hole_clearance", "hole_clearance_own"}, {"track_width", "track_width"}, {"via_diameter", "via_diameter"},
         {"drill_out_of_range", "via_drill"}, {"drill_out_of_range", "hole_size"}, {"annular_width", "annular_ring"}, {"hole_to_hole", "hole_to_hole"},
         {"hole_near_hole", "hole_to_hole"}, {"courtyards_overlap", "courtyard_overlap"}, {"silk_over_copper", "silk_over_pad"},
         {"track_dangling", "dangling_track"}, {"items_not_allowed", "keepout"}, {"items_not_allowed", "keepout_part"},
@@ -2643,10 +3305,11 @@ void readKicadProjectRules(const std::string& text, Board& board, KicadProjectRe
     mm(limits, "min_connection", rules.minConnection);
     mm(limits, "min_text_height", rules.minTextHeight);
     mm(limits, "min_text_thickness", rules.minTextPen);
+    mm(limits, "min_silk_line_width", rules.minTextPen);   // as KiCad 10 calls it
     if (limits.contains("min_resolved_spokes") && limits["min_resolved_spokes"].is_number()) rules.minSpokes = std::clamp(limits["min_resolved_spokes"].get<int>(), 0, 4);
     // The same of the electrical check of the schematic.
     static const std::pair<const char*, const char*> drawn[] = {
-        {"pin_not_connected", "unconnected_pin"}, {"pin_not_driven", "input_not_driven"}, {"power_pin_not_driven", "power_not_driven"}, {"pin_to_pin", "pin_conflict"},
+        {"pin_not_connected", "unconnected_pin"}, {"pin_not_driven", "input_not_driven"}, {"power_pin_not_driven", "power_not_driven"}, {"pin_to_pin", "pin_conflict"}, {"pin_to_pin", "pin_unspecified"},
         {"no_connect_connected", "no_connect_connected"}, {"no_connect_dangling", "no_connect_open"}, {"different_unit_net", "pin_two_nets"}, {"ground_pin_not_ground", "ground_pin"},
         {"wire_dangling", "dangling_wire"}, {"unconnected_wire_endpoint", "dangling_wire"}, {"four_way_junction", "four_way"}, {"endpoint_off_grid", "off_grid"},
         {"label_dangling", "loose_label"}, {"isolated_pin_label", "label_one_pin"}, {"label_multiple_wires", "label_multiple_wires"}, {"single_global_label", "global_label_single"},
@@ -2704,11 +3367,14 @@ void readKicadProjectRules(const std::string& text, Board& board, KicadProjectRe
         mm(kicad, "track_width", netClass.trackWidth);
         mm(kicad, "via_diameter", netClass.viaDiameter);
         mm(kicad, "via_drill", netClass.viaDrill);
+        mm(kicad, "diff_pair_width", netClass.pairWidth);
+        mm(kicad, "diff_pair_gap", netClass.pairGap);
         if (name == "Default") {
             if (netClass.clearance > 0) rules.clearance = netClass.clearance;
             if (netClass.trackWidth > 0) rules.trackWidth = netClass.trackWidth;
             if (netClass.viaDiameter > 0) rules.viaDiameter = netClass.viaDiameter;
             if (netClass.viaDrill > 0) rules.viaDrill = netClass.viaDrill;
+            rules.pairWidth = netClass.pairWidth, rules.pairGap = netClass.pairGap;
             continue;
         }
         // KiCad 6 lists the nets in the class itself.
@@ -2763,25 +3429,27 @@ Board importKicadProject(const std::string& path, KicadProjectReport* report) {
     board.name = given.stem().string();
     if (fs::exists(pcb)) {
         KicadPlaces places;
-        const std::string text = readFile(pcb);
+        std::string text = readFile(pcb);
+        fillVariables(text, projectVariables(base.string() + ".kicad_pro"));
         intoBoard(board, report, [&](Board& made, KicadProjectReport* told) { readKicadBoard(text, made, told, &places); });
+        places.microVias = text.find("(via micro") != std::string::npos;
         if (fs::exists(base.string() + ".kicad_pro")) {
             readKicadProjectRules(readFile(base.string() + ".kicad_pro"), board, report, places);
         }
         if (fs::exists(base.string() + ".kicad_dru")) {
-            try {
-                setCustomRules(board.rules, readFile(base.string() + ".kicad_dru"));
-            } catch (const std::exception& error) {
-                if (report) report->notes.push_back(std::string("The custom rules (.kicad_dru) could not be read: ") + error.what());
-            }
+            std::vector<std::string> left;
+            setCustomRules(board.rules, readableRules(readFile(base.string() + ".kicad_dru"), &left));
+            if (report) for (const std::string& why : left) report->notes.push_back("A custom rule was left out (it is kept as a remark): " + why);
         }
         if (fs::exists(base.string() + ".kicad_pro") || !board.rules.customRules.empty()) {
             // The copper keeps the clearances of the project, not those it was read with.
             if (board.teardrops) addTeardrops(board);
             fillZones(board);
         }
-    } else if (report) {
-        report->notes.push_back("The project has no board file; the board is empty.");
+    } else {
+        if (report) report->notes.push_back("The project has no board file; the board is empty.");
+        // Its rules and what its checks weigh all the same.
+        if (fs::exists(base.string() + ".kicad_pro")) readKicadProjectRules(readFile(base.string() + ".kicad_pro"), board, report, KicadPlaces{});
     }
     if (fs::exists(schematic)) {
         board.schematic = importKicadSchematic(schematic.string(), report);

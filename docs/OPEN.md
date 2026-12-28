@@ -59,8 +59,9 @@ One list of what is missing, limited or unverified in ctrlEDA. Every item has a 
 
 | Mark | Size | What |
 | --- | --- | --- |
-| C-01 | M | Compare the checks and the rules with conditions with KiCad itself on the same boards; so far they follow its documentation. |
-| C-02 | M | Component classes, jobsets, net class directives on the sheet, local power symbols, jumper parts. |
+| C-01 | S | Compared on the test boards and schematics of KiCad (47 boards, 37 schematics, 23 netlists) with what its tests expect, not with KiCad running. The nets agree in all 22 netlists its tests use. What differs on purpose: pours are always poured anew, not taken as they are stored in the file; one finding is told for a place or a pair, KiCad tells some twice; texts in copper are strokes. Not there: a pin map of one's own, a check of copper slivers, a check of the kind of a footprint. |
+| C-02 | M | Component classes, jobsets, net class directives on the sheet, net chains and the conditions of rules that ask for them, tuning profiles. |
+| C-07 | M | Pads and vias with another shape on the inner layers or on the back (padstacks); the import takes the shape of the front. |
 | C-03 | M | Libraries from a database or over HTTP. |
 | C-04 | S | Ellipses, polar grids, export to older versions of KiCad. |
 | C-05 | M | Dielectrics that depend on the frequency, a Smith chart. |

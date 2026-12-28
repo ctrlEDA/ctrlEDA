@@ -251,6 +251,8 @@ json footprintJson(const Footprint& footprint, const Board* board, ModelTable* t
         if (pad.maskExpansion) entry["mask_expansion"] = *pad.maskExpansion;
         if (pad.pasteShrink) entry["paste_shrink"] = *pad.pasteShrink;
         if (pad.noPaste) entry["no_paste"] = true;
+        if (pad.clearance) entry["clearance"] = *pad.clearance;
+        if (pad.pour) entry["pour"] = *pad.pour == core::PadConnection::Solid ? "solid" : *pad.pour == core::PadConnection::Thermal ? "thermal" : "none";
         if (pad.shape == PadShape::Polygon) {
             entry["outline"] = json::array();
             for (Point p : pad.outline) entry["outline"].push_back(json::array({p.x, p.y}));
@@ -276,6 +278,10 @@ json footprintJson(const Footprint& footprint, const Board* board, ModelTable* t
     if (footprint.group != 0) result["group"] = footprint.group;
     if (footprint.maskExpansion) result["mask_expansion"] = *footprint.maskExpansion;
     if (footprint.pasteShrink) result["paste_shrink"] = *footprint.pasteShrink;
+    if (!footprint.netTies.empty()) result["net_ties"] = footprint.netTies;
+    if (footprint.maskBridges) result["mask_bridges"] = true;
+    if (!footprint.jumpers.empty()) result["jumpers"] = footprint.jumpers;
+    if (footprint.sameNamesJoined) result["same_names_joined"] = true;
     if (footprint.silk != SilkShown::All) result["silkscreen"] = footprint.silk == SilkShown::None ? "none" : "no_texts";
     if (!footprint.fields.empty()) result["fields"] = footprint.fields;
     if (!footprint.schematicFields.empty()) result["schematic_fields"] = footprint.schematicFields;
@@ -333,6 +339,10 @@ Footprint footprintFrom(const json& j, Board* board, const ModelTable* table = n
     if (const std::string silk = j.value("silkscreen", "all"); silk != "all") footprint.silk = silk == "none" ? SilkShown::None : SilkShown::NoTexts;
     if (j.contains("mask_expansion")) footprint.maskExpansion = j["mask_expansion"].get<Coord>();
     if (j.contains("paste_shrink")) footprint.pasteShrink = j["paste_shrink"].get<Coord>();
+    if (j.contains("net_ties")) footprint.netTies = j["net_ties"].get<std::vector<std::vector<std::string>>>();
+    footprint.maskBridges = j.value("mask_bridges", false);
+    if (j.contains("jumpers")) footprint.jumpers = j["jumpers"].get<std::vector<std::vector<std::string>>>();
+    footprint.sameNamesJoined = j.value("same_names_joined", false);
     if (j.contains("fields")) footprint.fields = j["fields"].get<std::map<std::string, std::string>>();
     if (j.contains("schematic_fields")) footprint.schematicFields = j["schematic_fields"].get<std::set<std::string>>();
     if (j.contains("model")) {
@@ -402,6 +412,10 @@ Footprint footprintFrom(const json& j, Board* board, const ModelTable* table = n
         if (entry.contains("mask_expansion")) pad.maskExpansion = entry["mask_expansion"].get<Coord>();
         if (entry.contains("paste_shrink")) pad.pasteShrink = entry["paste_shrink"].get<Coord>();
         pad.noPaste = entry.value("no_paste", false);
+        if (entry.contains("clearance")) pad.clearance = std::max<Coord>(0, entry["clearance"].get<Coord>());
+        if (const std::string pour = entry.value("pour", std::string()); !pour.empty()) {
+            pad.pour = pour == "solid" ? core::PadConnection::Solid : pour == "none" ? core::PadConnection::None : core::PadConnection::Thermal;
+        }
         for (const json& p : entry.value("outline", json::array())) {
             if (p.is_array() && p.size() == 2) pad.outline.push_back({p[0].get<Coord>(), p[1].get<Coord>()});
         }
@@ -481,6 +495,9 @@ json symbolDefJson(const SymbolDef& symbol) {
     if (!symbol.value.empty()) result["value"] = symbol.value;
     if (!symbol.fields.empty()) result["fields"] = symbol.fields;
     if (symbol.power) result["power"] = true;
+    if (symbol.localPower) result["power_of_sheet"] = true;
+    if (!symbol.jumpers.empty()) result["jumpers"] = symbol.jumpers;
+    if (symbol.sameNumbersJoined) result["same_numbers_joined"] = true;
     if (symbol.units > 1) result["units"] = symbol.units;
     if (symbol.hidePinNames) result["hide_pin_names"] = true;
     if (symbol.hidePinNumbers) result["hide_pin_numbers"] = true;
@@ -494,6 +511,9 @@ SymbolDef symbolDefFrom(const json& j) {
     symbol.prefix = j.value("prefix", "U");
     symbol.footprint = j.value("footprint", "");
     symbol.power = j.value("power", false);
+    symbol.localPower = j.value("power_of_sheet", false);
+    if (j.contains("jumpers")) symbol.jumpers = j["jumpers"].get<std::vector<std::vector<std::string>>>();
+    symbol.sameNumbersJoined = j.value("same_numbers_joined", false);
     symbol.value = j.value("value", "");
     symbol.units = std::max(1, j.value("units", 1));
     symbol.hidePinNames = j.value("hide_pin_names", false);
@@ -1095,6 +1115,8 @@ std::string writeBoard(const Board& board) {
                   {"courtyard_clearance", board.rules.courtyardClearance},
                   {"diff_pair_skew", board.rules.diffPairSkew}};
     if (board.rules.diffPairGap > 0) j["rules"]["diff_pair_gap"] = board.rules.diffPairGap;
+    if (board.rules.pairWidth > 0) j["rules"]["pair_width"] = board.rules.pairWidth;
+    if (board.rules.pairGap > 0) j["rules"]["pair_gap"] = board.rules.pairGap;
     if (board.rules.diffPairUncoupled > 0) j["rules"]["diff_pair_uncoupled"] = board.rules.diffPairUncoupled;
     if (board.rules.neckWidth > 0) j["rules"]["neck_width"] = board.rules.neckWidth;
     if (board.rules.neckLength > 0) j["rules"]["neck_length"] = board.rules.neckLength;
@@ -1123,6 +1145,8 @@ std::string writeBoard(const Board& board) {
             if (netClass.impedance > 0) entry["impedance"] = netClass.impedance;
             if (netClass.diffImpedance > 0) entry["diff_impedance"] = netClass.diffImpedance;
             if (netClass.coplanarGap > 0) entry["coplanar_gap"] = netClass.coplanarGap;
+            if (netClass.pairWidth > 0) entry["pair_width"] = netClass.pairWidth;
+            if (netClass.pairGap > 0) entry["pair_gap"] = netClass.pairGap;
             classes.push_back(entry);
         }
         j["rules"]["classes"] = classes;
@@ -1132,6 +1156,8 @@ std::string writeBoard(const Board& board) {
     if (board.rules.stencilThickness != fromMm(0.12)) j["rules"]["stencil_thickness"] = board.rules.stencilThickness;
     if (board.rules.pasteAreaRatio != 0.66) j["rules"]["paste_area_ratio"] = board.rules.pasteAreaRatio;
     if (board.rules.pasteAspectRatio != 1.5) j["rules"]["paste_aspect_ratio"] = board.rules.pasteAspectRatio;
+    if (board.rules.maskToCopper > 0) j["rules"]["mask_to_copper"] = board.rules.maskToCopper;
+    if (board.rules.maskBridgesInParts) j["rules"]["mask_bridges_in_parts"] = true;
     if (board.rules.maskBridge != fromMm(0.1)) j["rules"]["mask_bridge"] = board.rules.maskBridge;
     if (std::any_of(board.rules.layerUse.begin(), board.rules.layerUse.end(), [](LayerUse use) { return use != LayerUse::Any; })) {
         j["rules"]["layer_use"] = json::array();
@@ -1172,6 +1198,7 @@ std::string writeBoard(const Board& board) {
         j["tracks"].push_back({{"net", board.nets[track.net].name}, {"layer", board.layerName(track.layer)},
                                {"from", point(track.a)}, {"to", point(track.b)}, {"width", track.width}});
         if (track.bow != 0) j["tracks"].back()["bow"] = track.bow;   // an arc
+        if (track.net == 0) j["tracks"].back()["drawing"] = track.drawing;
         if (track.id > 0) j["tracks"].back()["id"] = track.id;
         if (track.teardrop) j["tracks"].back()["teardrop"] = true;
         if (track.locked) j["tracks"].back()["locked"] = true;
@@ -1454,6 +1481,8 @@ Board readBoard(const std::string& text) {
             rules.courtyardClearance = r.value("courtyard_clearance", rules.courtyardClearance);
             rules.diffPairSkew = r.value("diff_pair_skew", rules.diffPairSkew);
             rules.diffPairGap = r.value("diff_pair_gap", json(0)).is_number_integer() ? std::max<Coord>(0, r.value("diff_pair_gap", Coord{0})) : 0;
+            rules.pairWidth = std::max<Coord>(0, r.value("pair_width", Coord{0}));
+            rules.pairGap = std::max<Coord>(0, r.value("pair_gap", Coord{0}));
             rules.neckWidth = r.value("neck_width", json(0)).is_number_integer() ? std::max<Coord>(0, r.value("neck_width", Coord{0})) : 0;
             rules.neckLength = r.value("neck_length", json(0)).is_number_integer() ? std::max<Coord>(0, r.value("neck_length", Coord{0})) : 0;
             rules.diffPairUncoupled = r.value("diff_pair_uncoupled", json(0)).is_number_integer() ? std::max<Coord>(0, r.value("diff_pair_uncoupled", Coord{0})) : 0;
@@ -1489,6 +1518,8 @@ Board readBoard(const std::string& text) {
                 netClass.impedance = entry.value("impedance", json(0)).is_number() ? std::max(0.0, entry.value("impedance", 0.0)) : 0.0;
                 netClass.diffImpedance = entry.value("diff_impedance", json(0)).is_number() ? std::max(0.0, entry.value("diff_impedance", 0.0)) : 0.0;
                 netClass.coplanarGap = entry.value("coplanar_gap", json(0)).is_number_integer() ? std::max<Coord>(0, entry.value("coplanar_gap", Coord{0})) : 0;
+                netClass.pairWidth = std::max<Coord>(0, entry.value("pair_width", Coord{0}));
+                netClass.pairGap = std::max<Coord>(0, entry.value("pair_gap", Coord{0}));
                 rules.classes.push_back(netClass);
             }
             rules.maskExpansion = r.value("mask_expansion", rules.maskExpansion);
@@ -1497,6 +1528,8 @@ Board readBoard(const std::string& text) {
             rules.pasteAreaRatio = r.value("paste_area_ratio", rules.pasteAreaRatio);
             rules.pasteAspectRatio = r.value("paste_aspect_ratio", rules.pasteAspectRatio);
             rules.maskBridge = r.value("mask_bridge", rules.maskBridge);
+            rules.maskToCopper = std::max<Coord>(0, r.value("mask_to_copper", Coord{0}));
+            rules.maskBridgesInParts = r.value("mask_bridges_in_parts", false);
             for (const json& entry : r.value("layer_use", json::array())) {
                 const std::string use = entry.is_string() ? entry.get<std::string>() : std::string();
                 rules.layerUse.push_back(use == "horizontal" ? LayerUse::Horizontal : use == "vertical" ? LayerUse::Vertical : use == "power" ? LayerUse::Power : use == "plane" ? LayerUse::Plane : LayerUse::Any);
@@ -1538,6 +1571,8 @@ Board readBoard(const std::string& text) {
             track.width = t.at("width").get<Coord>();
             track.bow = t.value("bow", json(0)).is_number() ? t.value("bow", Coord(0)) : 0;
             track.id = t.value("id", json(0)).is_number_integer() ? std::max(0, t.value("id", 0)) : 0;
+            // Files from before it was told: copper of no net was a drawing.
+            track.drawing = track.net == 0 && t.value("drawing", true);
             track.teardrop = t.value("teardrop", false);
             track.locked = t.value("locked", false);
             track.group = t.value("group", json(0)).is_number_integer() ? t.value("group", 0) : 0;

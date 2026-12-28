@@ -22,6 +22,9 @@ enum class PadShape { Circle, Rect, Oval, RoundRect, Polygon };
 
 // A pad of a footprint. Position and rotation are relative to the footprint,
 // as seen from the front of the board with the footprint on the front side.
+// How a pour meets a pad of its own net: runs over it, reaches it by four spokes across a gap, or stays away.
+enum class PadConnection { Solid, Thermal, None };
+
 struct Pad {
     std::string name;
     PadType type = PadType::Smd;
@@ -48,6 +51,10 @@ struct Pad {
     std::optional<Coord> maskExpansion;
     std::optional<Coord> pasteShrink;
     bool noPaste = false;
+    // The clearance around this pad alone, wider or tighter, in place of those of the classes, the areas and the
+    // rules; and how a pour of its net meets it, whatever the pour says of the others.
+    std::optional<Coord> clearance;
+    std::optional<PadConnection> pour;
     int net = 0;          // index into Board::nets, 0 = not connected
 };
 
@@ -233,6 +240,15 @@ struct Footprint {
     // The mask and paste openings of all pads of this footprint, when they differ from the board's rules.
     std::optional<Coord> maskExpansion;
     std::optional<Coord> pasteShrink;
+    // Pads joined by the copper of the footprint itself on purpose, though their nets are two: a net tie, a shunt
+    // printed on the board. Each entry is a group of pad names; copper of the part between them is no short.
+    std::vector<std::vector<std::string>> netTies;
+    // Pads the part itself joins inside (the two legs of one side of a button, a wire bridge): one conductor, no track
+    // between them is asked for. By groups of names, or all pads that share a name.
+    std::vector<std::vector<std::string>> jumpers;
+    bool sameNamesJoined = false;
+    // The openings of the mask over its pads may run into each other, as at a connector with a very fine pitch.
+    bool maskBridges = false;
     // The silkscreen it has in the library stays with it; this says what of it is on the board.
     SilkShown silk = SilkShown::All;
     std::vector<Pad> pads;
@@ -246,6 +262,10 @@ struct Footprint {
     // It came with the enclosure as one of its fittings (EnclosureFitting) and goes with it.
     bool fitted = false;
 };
+
+// The net ties of a footprint as text, "1, 2; 3, 4": the pads of a group with commas, the groups with semicolons.
+std::string netTiesText(const std::vector<std::vector<std::string>>& ties);
+std::vector<std::vector<std::string>> netTiesFrom(const std::string& text);
 
 struct Net {
     std::string name;
@@ -269,6 +289,9 @@ struct Track {
     // telling the side as for an arc of a drawing (arcPoints() in Schematic.h); 0 = straight. Being
     // measured from the line between the ends, it moves, turns and stretches with them.
     Coord bow = 0;
+    // Drawn for its own sake - letters, a mark, an aerial - and not to lead somewhere: it has no net, its ends need
+    // not join anything, and the rules take it for a drawing.
+    bool drawing = false;
     // A number that stays with the track while it is edited, given when a dimension holds on to it; 0 = none.
     int id = 0;
 };
@@ -311,7 +334,7 @@ struct Zone {
     // How the fill meets the pads of its own net: run over them, reach them
     // only by four spokes across a gap (easier to solder), or stay away.
     // Vias are always covered solid.
-    enum class PadConnection { Solid, Thermal, None };
+    using PadConnection = core::PadConnection;
     PadConnection padConnection = PadConnection::Solid;
     Coord thermalGap = fromMm(0.3);    // between the pad and the copper around it
     Coord spokeWidth = fromMm(0.3);    // width of each of the four spokes
@@ -402,6 +425,9 @@ struct NetClass {
     // Its tracks on the outer layers run between ground poured this far from their edges (a coplanar waveguide):
     // the pours of other nets keep exactly this gap to them, and their impedance is counted with it. 0 = no.
     Coord coplanarGap = 0;
+    // The two tracks of a differential pair of the class: how wide, and how far from each other. 0 = as the board says.
+    Coord pairWidth = 0;
+    Coord pairGap = 0;
     bool operator==(const NetClass&) const = default;
 };
 
@@ -410,6 +436,7 @@ struct NetClass {
 struct PairClearance {
     std::string a, b;
     Coord clearance = 0;
+    std::string layer;   // of a rule with conditions: "outer", "inner", a layer name with *; empty = every layer
     bool operator==(const PairClearance&) const = default;
 };
 // Such rules as text, one on a line: "HV_* : * = 2.5" (mm; a comma or a unit mm may be written; '#' starts a
@@ -444,6 +471,11 @@ struct Rules {
     Coord diffPairSkew = fromMm(0.5);
     // The gap the two tracks of a differential pair are to keep where they run side by side; 0 = not checked.
     Coord diffPairGap = 0;
+    // What a new differential pair is laid with where its class says nothing: the width of its tracks and the gap
+    // between them. 0 = the width of the net, and the clearance. The two tracks of one pair may stand as near as this
+    // gap even where the clearance asks for more.
+    Coord pairWidth = 0;
+    Coord pairGap = 0;
     // How long the tracks of a differential pair may run apart (not side by side), out of the pads
     // included; 0 = not checked.
     Coord diffPairUncoupled = 0;
@@ -469,6 +501,10 @@ struct Rules {
     Coord pasteShrink = 0;
     // The narrowest strip of solder mask the maker can leave between two openings; 0 = not checked.
     Coord maskBridge = fromMm(0.1);
+    // Copper of another net must stay this far from an opening in the mask, or solder may join the two; with 0 it
+    // still must not lie in the opening. And whether the openings of one footprint may run into each other.
+    Coord maskToCopper = 0;
+    bool maskBridgesInParts = false;
     // How thick the paste stencil is: the check of the openings in it counts with this; 0 = not checked.
     Coord stencilThickness = fromMm(0.12);
     // What a paste opening must reach: its area over the area of its walls (IPC-7525 asks 0.66), and
@@ -652,7 +688,9 @@ public:
     const NetClass* classOf(int net) const;
     // The gap copper of this net keeps from other copper; between two nets the larger one counts.
     Coord clearanceOf(int net) const;
-    Coord clearanceBetween(int a, int b) const;
+    // On a copper layer: rules for some layers only count there. Without one (-1) such a rule counts when it asks for
+    // more than the others, so what is laid by it is right on every layer.
+    Coord clearanceBetween(int a, int b, int layer = -1) const;
     // The widest clearance any rule of the board asks for: nothing further apart needs measuring.
     Coord widestClearance() const;
     // The diameter and drill of a new via of a net at a place: of the area with rules of its own there, else those of the net.
@@ -809,6 +847,8 @@ struct PlacedGraphic {
 };
 struct Board;
 std::vector<PlacedGraphic> placedGraphics(const Board& board);
+// A text on the board with the fields of the title block filled in: ${REVISION}, ${DATE}, ${TITLE}, ${COMMENT1}...
+std::string boardText(const Board& board, const std::string& text);
 // A text of a placed footprint as strokes of a pen (see StrokeFont.h), mirrored on the back of the
 // board, and the width of that pen: the one the text names, or 15 % of its height.
 std::vector<std::pair<Point, Point>> placedTextStrokes(const PlacedGraphic& placed);
@@ -897,6 +937,8 @@ double trackImpedance(const Board& board, int copperLayer, Coord width, Coord co
 Coord widthForImpedance(const Board& board, int copperLayer, double ohms, Coord coplanar = 0);
 // The gap to the ground poured beside the tracks of a net, as its class asks; 0 when it has none.
 Coord coplanarGapOf(const Board& board, int net);
+// The width of the tracks of a differential pair on a layer: as its class says, then the board, then the net itself.
+Coord pairWidthOn(const Board& board, int net, int copperLayer);
 // The impedance asked of a net by its class, 0 when none.
 double impedanceOf(const Board& board, int net);
 // The differential impedance in ohms of two tracks of this width side by side on a layer, the gap

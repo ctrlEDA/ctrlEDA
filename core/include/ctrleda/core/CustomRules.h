@@ -20,6 +20,8 @@
 
 namespace ctrleda::core {
 
+struct CopperItem;
+
 // What a condition is asked about: A, or B.
 struct RuleItem {
     enum class Kind { None, Track, Via, Pad, Zone, Footprint, Text, Graphic, Hole };
@@ -89,9 +91,12 @@ private:
 void setCustomRules(Rules& rules, const std::string& text);
 // The rules of a board, read once and kept while their text is the same. A text that cannot be read gives none.
 const CustomRules& customRulesOf(const Board& board);
-// A pad of the board as an item to ask rules about.
+// A piece of copper, a pad of the board as an item to ask rules about.
+RuleItem ruleItem(const CopperItem& item);
 RuleItem padItem(const Board& board, const Footprint& footprint, const Pad& pad);
 // One rule as text, from what the window for rules asks for.
+// A text of rules with those that cannot be read turned into remarks; `left` gets what is wrong with each of them.
+std::string readableRules(const std::string& text, std::vector<std::string>* left = nullptr);
 std::string customRuleText(const CustomRules::Rule& rule);
 
 }  // namespace ctrleda::core

@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
+#include <tuple>
 #include <map>
 #include <tuple>
 
@@ -36,6 +38,28 @@ std::string mm(double nanometres) {
 Point centreOf(const Shape& shape) {
     return {static_cast<core::Coord>(std::llround((shape.min().x + shape.max().x) / 2)),
             static_cast<core::Coord>(std::llround((shape.min().y + shape.max().y) / 2))};
+}
+
+// A drawing as the shapes it covers: its strokes, and its inside when it is filled.
+std::vector<Shape> shapesOf(const core::PlacedGraphic& placed) {
+    const core::FootprintGraphic& graphic = *placed.graphic;
+    using Kind = core::FootprintGraphic::Kind;
+    const double half = static_cast<double>(graphic.width) / 2;
+    std::vector<Shape> shapes;
+    std::vector<Vec2> path;
+    for (const Point p : placed.points) path.push_back(core::toVec(p));
+    if (graphic.kind == Kind::Circle && !path.empty()) {
+        const double radius = static_cast<double>(graphic.radius);
+        if (graphic.filled) return {Shape::circle(path[0], radius + half)};
+        const Vec2 centre = path[0];
+        path.clear();
+        for (int i = 0; i < 48; ++i) path.push_back({centre.x + radius * std::cos(i * 3.14159265358979323846 / 24), centre.y + radius * std::sin(i * 3.14159265358979323846 / 24)});
+    } else if (graphic.kind == Kind::Polygon && graphic.filled && path.size() >= 3) {
+        shapes.push_back(Shape::polygon(path));
+    }
+    const bool ring = graphic.kind == Kind::Circle || graphic.kind == Kind::Polygon;
+    for (std::size_t i = ring ? 0 : 1; i < path.size(); ++i) shapes.push_back(Shape::capsule(path[ring ? (i + path.size() - 1) % path.size() : i - 1], path[i], half));
+    return shapes;
 }
 
 Point between(const Shape& a, const Shape& b) {
@@ -121,6 +145,7 @@ struct Courtyard {
     // The courtyard as it is drawn, when its lines close into one ring: an L-shaped part takes an
     // L-shaped room. Empty when only the box is known.
     std::vector<Vec2> outline;
+    bool open = false;   // its lines do not close: only the box round them is known
 };
 
 std::vector<Courtyard> courtyards(const core::Board& board) {
@@ -208,7 +233,18 @@ std::vector<Courtyard> courtyards(const core::Board& board) {
                 } else {
                     ring.clear();
                 }
+                yard.open = !closed;
+            } else if (polygons == 0 && lines.empty() && others == 1) {
+                // A round part has a round courtyard.
+                for (const core::FootprintGraphic& graphic : footprint.graphics) {
+                    if (graphic.layer != core::DrawLayer::Courtyard || graphic.back != far || graphic.kind != core::FootprintGraphic::Kind::Circle) continue;
+                    for (int i = 0; i < 48; ++i) {
+                        ring.push_back({graphic.a.x + core::toCoord(static_cast<double>(graphic.radius) * std::cos(i * 3.14159265358979323846 / 24)),
+                                        graphic.a.y + core::toCoord(static_cast<double>(graphic.radius) * std::sin(i * 3.14159265358979323846 / 24))});
+                    }
+                }
             } else if (polygons != 1 || others != 0 || !lines.empty()) {
+                yard.open = polygons == 0 && others == 0;
                 ring.clear();
             }
             for (Point p : ring) yard.outline.push_back(core::toVec(core::footprintPoint(footprint, p)));
@@ -381,6 +417,21 @@ const std::vector<CheckType>& checkTypes() {
         {"missing_courtyard", "A footprint has no courtyard", Severity::Ignore},
         {"missing_footprint", "A part of the schematic is not on the board", Severity::Ignore},
         {"extra_footprint", "A footprint is not in the schematic", Severity::Ignore},
+        {"hole_clearance_own", "A pad is closer to a hole without copper of its own footprint than the clearance", Severity::Warning},
+        {"outline_crossing", "The outline of the board or an opening in it crosses itself or another", Severity::Error},
+        {"note_error", "A text on the board says ${DRC_ERROR ...}", Severity::Error},
+        {"note_warning", "A text on the board says ${DRC_WARNING ...}", Severity::Warning},
+        {"hole_in_courtyard", "A plated hole of one part stands in the room of another", Severity::Error},
+        {"bare_hole_in_courtyard", "A hole without copper stands in the room of another part", Severity::Error},
+        {"courtyard_open", "The courtyard of a footprint is not a closed line", Severity::Warning},
+        {"padstack", "A pad for a hole has no hole, or a hole that takes all its copper", Severity::Warning},
+        {"isolated_copper", "A piece of a pour is joined to nothing of its net", Severity::Warning},
+        {"micro_via_core", "A micro via goes through a core", Severity::Warning},
+        {"micro_via_span", "A micro via goes through more than one dielectric", Severity::Warning},
+        {"track_off_centre", "A track ends in a via but not at its middle", Severity::Ignore},
+        {"hole_aspect", "A hole is too deep for its diameter", Severity::Error},
+        {"via_stack", "More micro vias stand on each other than a rule allows", Severity::Error},
+        {"line_width", "A drawn line is thinner or thicker than a rule asks", Severity::Warning},
         {"net_conflict", "A pad is on another net than in the schematic", Severity::Ignore},
     };
     return types;
@@ -422,14 +473,69 @@ Report check(const core::Board& board) {
     const std::vector<CopperItem> items = core::collectCopper(board);
     // Rules with conditions stand in place of the limits below.
     const core::CustomRules& custom = core::customRulesOf(board);
+    // What a finding says of the rule it comes from: the weight of the rule is found by it at the end.
+    const auto byRule = [](const core::RuleConstraint* rule) { return rule ? " (rule " + rule->rule + ")" : std::string(); };
+    const core::RuleConstraint* limit = nullptr;   // the one limited() found last
     const auto limited = [&](const char* type, const core::RuleItem& item, double usual) {
-        const core::RuleConstraint* rule = custom.find(board, type, item);
+        const core::RuleConstraint* rule = limit = custom.find(board, type, item);
         return rule && rule->min ? *rule->min : usual;
     };
     // The widest clearance any two nets ask for: beyond it nothing needs measuring.
-    const double widest = std::max(static_cast<double>(board.widestClearance()), custom.widest("clearance"));
+    double widest = std::max(static_cast<double>(board.widestClearance()), custom.widest("clearance"));
+    for (const CopperItem& item : items) widest = std::max(widest, static_cast<double>(core::ownClearance(board, item).value_or(0)));
 
-    // Copper of different nets: too close, or touching.
+    // Copper a footprint draws itself - pads without a name and without a net: the bridge of a net tie, an aerial, a
+    // land in pieces - belongs to the pads it touches: the nets of those pads may reach it.
+    std::map<int, std::vector<int>> netsOfPiece;   // by the item
+    {
+        const auto isPiece = [&](const CopperItem& item) {
+            return item.kind == CopperItem::Kind::Pad && item.net == 0 && board.footprints[item.index].pads[item.padIndex].name.empty();
+        };
+        std::map<int, std::vector<int>> ofPart;
+        for (std::size_t i = 0; i < items.size(); ++i) if (items[i].kind == CopperItem::Kind::Pad) ofPart[items[i].index].push_back(static_cast<int>(i));
+        for (const auto& [f, mine] : ofPart) {
+            if (std::none_of(mine.begin(), mine.end(), [&](int i) { return isPiece(items[i]); })) continue;
+            const core::Footprint& part = board.footprints[f];
+            std::vector<char> seen(mine.size(), 0);
+            for (std::size_t s = 0; s < mine.size(); ++s) {
+                if (seen[s] || !isPiece(items[mine[s]])) continue;
+                std::vector<std::size_t> conductor{s};
+                std::vector<int> pads;
+                seen[s] = 1;
+                for (std::size_t k = 0; k < conductor.size(); ++k) {
+                    const CopperItem& here = items[mine[conductor[k]]];
+                    for (std::size_t o = 0; o < mine.size(); ++o) {
+                        const CopperItem& there = items[mine[o]];
+                        if (o == conductor[k] || !here.sharesLayer(there) || !boxesNear(here.shape, there.shape, 0) || core::distance(here.shape, there.shape) > kTolerance) continue;
+                        if (!isPiece(there)) pads.push_back(mine[o]);
+                        else if (!seen[o]) seen[o] = 1, conductor.push_back(o);
+                    }
+                }
+                std::vector<int> nets;
+                for (int pad : pads) if (items[pad].net > 0) nets.push_back(items[pad].net);
+                for (std::size_t piece : conductor) netsOfPiece[mine[piece]] = nets;
+                // Two nets joined by the copper of the part, and nothing says it is meant.
+                const auto tied = [&](const std::string& a, const std::string& b) {
+                    return std::any_of(part.netTies.begin(), part.netTies.end(), [&](const std::vector<std::string>& group) {
+                        return std::count(group.begin(), group.end(), a) && std::count(group.begin(), group.end(), b);
+                    });
+                };
+                std::set<std::pair<std::string, std::string>> said;
+                for (std::size_t x = 0; x < pads.size(); ++x) {
+                    for (std::size_t y = x + 1; y < pads.size(); ++y) {
+                        const CopperItem &a = items[pads[x]], &b = items[pads[y]];
+                        const std::string &one = part.pads[a.padIndex].name, &two = part.pads[b.padIndex].name;
+                        if (a.net == b.net || a.net == 0 || b.net == 0 || tied(one, two) || !said.insert(std::minmax(one, two)).second) continue;
+                        add("short", "the copper drawn in " + part.reference + " joins the pads " + one + " (" + board.nets[a.net].name + ") and " + two + " (" + board.nets[b.net].name +
+                            "); when it is meant so, name them as a net tie of the footprint", centreOf(b.shape), a.layer, 0, 0);
+                    }
+                }
+            }
+        }
+    }
+
+    // Copper of different nets: too close, or touching. Two things are named once, where they are nearest.
+    std::map<std::tuple<int, int, int, int, int, int>, std::size_t> named;
     std::vector<double> itemLow(items.size()), itemHigh(items.size()), itemLowY(items.size()), itemHighY(items.size());
     for (std::size_t i = 0; i < items.size(); ++i) {
         itemLow[i] = items[i].shape.min().x, itemHigh[i] = items[i].shape.max().x;
@@ -460,14 +566,20 @@ Report check(const core::Board& board) {
                     continue;
                 }
             }
-            // Copper of no net drawn for its own sake (letters, a logo: tracks and pours without a net)
-            // is one drawing: its strokes touch one another and that is how it is meant.
-            if (a.net == 0 && b.net == 0 && a.kind != CopperItem::Kind::Pad && b.kind != CopperItem::Kind::Pad &&
-                a.kind != CopperItem::Kind::Via && b.kind != CopperItem::Kind::Via) {
+            // Copper of no net (letters, a logo, tracks and vias not given one yet) joins nothing it could short; only
+            // two pads without a net are two pins that must stay apart.
+            if (a.net == 0 && b.net == 0 && !(a.kind == CopperItem::Kind::Pad && b.kind == CopperItem::Kind::Pad)) {
                 continue;
             }
             if (!a.sharesLayer(b) || !boxesNear(a.shape, b.shape, widest)) {
                 continue;
+            }
+            if (!netsOfPiece.empty()) {
+                const auto reaches = [&](std::size_t piece, const CopperItem& other) {
+                    const auto found = netsOfPiece.find(static_cast<int>(piece));
+                    return found != netsOfPiece.end() && std::find(found->second.begin(), found->second.end(), other.net) != found->second.end();
+                };
+                if (reaches(i, b) || reaches(j, a)) continue;
             }
             const double gap = core::distance(a.shape, b.shape);
             // Where the two are nearest decides which rules count: an area with its own has the say there.
@@ -475,17 +587,19 @@ Report check(const core::Board& board) {
             // clearance around it: that is how the pour and the routers use it.
             const auto ruled = [&] {
                 const int layer = a.layer >= 0 ? a.layer : b.layer;
-                const core::Coord usual = board.clearanceBetween(a.net, b.net);
+                const core::Coord usual = board.clearanceBetween(a.net, b.net, layer);
                 const core::Coord there = board.clearanceAt(a.net, b.net, between(a.shape, b.shape), layer);
                 if (there > usual) return there;
                 return std::min({there, board.clearanceAround(a.net, b.net, a.shape, layer), board.clearanceAround(a.net, b.net, b.shape, layer)});
             };
-            double clearance = static_cast<double>(board.ruleAreas.empty() ? board.clearanceBetween(a.net, b.net) : ruled());
+            double clearance = static_cast<double>(board.ruleAreas.empty() ? board.clearanceBetween(a.net, b.net, a.layer >= 0 ? a.layer : b.layer) : ruled());
+            const core::RuleConstraint* cleared = nullptr;
             if (custom.has("clearance")) {
                 const core::RuleItem ra = ruleItem(board, a), rb = ruleItem(board, b);
                 const core::RuleConstraint* rule = custom.find(board, "clearance", ra, &rb, a.layer >= 0 ? a.layer : b.layer);
-                if (rule && rule->min) clearance = *rule->min;
+                if (rule && rule->min) clearance = *rule->min, cleared = rule;
             }
+            if (const std::optional<core::Coord> own = core::ownClearance(board, a, b)) clearance = static_cast<double>(*own), cleared = nullptr;
             // A gap short of the rule by up to 0.005 mm is rounding of the file it
             // came from (coordinates kept to 0.0001 mm, arcs as chords), not a fault: KiCad allows the same.
             if (gap + kClearanceSlack >= clearance && gap > kTolerance) {
@@ -504,8 +618,53 @@ Report check(const core::Board& board) {
             violation.message = core::describe(board, a) + " (" + board.nets[a.net].name + ") and " +
                                 core::describe(board, b) + " (" + board.nets[b.net].name + ") are " +
                                 (gap <= kTolerance ? "touching" : mm(gap) + " apart") + ", rule is " +
-                                mm(clearance);
+                                mm(clearance) + byRule(cleared);
+            // The strokes of one pour, the chords of one arc: the pair is told once. Two pours are told wherever they meet.
+            if (a.kind != CopperItem::Kind::Zone || b.kind != CopperItem::Kind::Zone) {
+                const auto piece = [](const CopperItem& item) { return item.kind == CopperItem::Kind::Pad ? item.padIndex : 0; };
+                const auto [known, fresh] = named.emplace(std::tuple{static_cast<int>(a.kind), a.index, piece(a), static_cast<int>(b.kind), b.index, piece(b)}, report.violations.size());
+                if (!fresh) {
+                    if (gap / 1e6 < report.violations[known->second].actualMm) report.violations[known->second] = violation;
+                    continue;
+                }
+            }
             report.violations.push_back(violation);
+        }
+    }
+
+    // An outline or an opening whose lines cross, its own or those of another: nobody can tell what is to be cut.
+    if (severityOf(board, "outline_crossing") != core::Severity::Ignore) {
+        std::vector<const std::vector<Point>*> rings{&board.outline};
+        for (const std::vector<Point>& cutout : board.cutouts) rings.push_back(&cutout);
+        const auto side = [](Point a, Point b, Point c) {
+            const double turn = static_cast<double>(b.x - a.x) * static_cast<double>(c.y - a.y) - static_cast<double>(b.y - a.y) * static_cast<double>(c.x - a.x);
+            const double length = std::hypot(static_cast<double>(b.x - a.x), static_cast<double>(b.y - a.y));
+            return length > 0 && std::abs(turn) / length > 1000 ? (turn > 0 ? 1 : -1) : 0;   // nearer than a micrometre: on it
+        };
+        struct Box { core::Coord left, right, low, high; };
+        std::vector<Box> boxes;
+        for (const auto* ring : rings) {
+            Box box{INT64_MAX, INT64_MIN, INT64_MAX, INT64_MIN};
+            for (Point p : *ring) box = {std::min(box.left, p.x), std::max(box.right, p.x), std::min(box.low, p.y), std::max(box.high, p.y)};
+            boxes.push_back(box);
+        }
+        for (std::size_t r = 0; r < rings.size(); ++r) {
+            for (std::size_t q = r; q < rings.size(); ++q) {
+                if (boxes[r].left > boxes[q].right || boxes[q].left > boxes[r].right || boxes[r].low > boxes[q].high || boxes[q].low > boxes[r].high) continue;
+                const std::vector<Point>&one = *rings[r], &two = *rings[q];
+                bool crossed = false;
+                for (std::size_t i = 0; i < one.size() && !crossed; ++i) {
+                    const Point a = one[i], b = one[(i + 1) % one.size()];
+                    for (std::size_t j = r == q ? i + 1 : 0; j < two.size() && !crossed; ++j) {
+                        const Point c = two[j], d = two[(j + 1) % two.size()];
+                        if (std::max(a.x, b.x) < std::min(c.x, d.x) || std::max(c.x, d.x) < std::min(a.x, b.x) || std::max(a.y, b.y) < std::min(c.y, d.y) || std::max(c.y, d.y) < std::min(a.y, b.y)) continue;
+                        if (side(a, b, c) * side(a, b, d) >= 0 || side(c, d, a) * side(c, d, b) >= 0) continue;
+                        crossed = true;
+                        add("outline_crossing", r == q ? std::string(r == 0 ? "the outline of the board crosses itself" : "an opening of the board crosses itself")
+                                                       : std::string(r == 0 ? "an opening of the board crosses its outline" : "two openings of the board cross each other"), between(Shape::capsule(core::toVec(a), core::toVec(b), 0), Shape::capsule(core::toVec(c), core::toVec(d), 0)), -1, 0, 0);
+                    }
+                }
+            }
         }
     }
 
@@ -572,15 +731,14 @@ Report check(const core::Board& board) {
             const double asked = custom.has("edge_clearance") ? limited("edge_clearance", ruleItem(board, item), edge) : edge;
             if (gap + kTolerance < (finger ? 50'000 : asked)) {
                 add("edge_clearance",
-                    core::describe(board, item) + " is " + mm(gap) + " from the board edge, rule is " + mm(asked),
+                    core::describe(board, item) + " is " + mm(gap) + " from the board edge, rule is " + mm(asked) + (custom.has("edge_clearance") ? byRule(limit) : ""),
                     centre, item.layer, gap / 1e6, asked / 1e6);
             }
         }
     }
 
-    // Copper against holes without copper (mounting holes). The pads of the footprint a hole
-    // belongs to are left alone: how near they are to it belongs to the footprint, not to the layout.
-    const double holeGap = static_cast<double>(board.rules.holeClearance);
+    // Copper against holes without copper (mounting holes, the pegs of a connector), also that of the same part.
+    const double usualHoleGap = static_cast<double>(board.rules.holeClearance);
     for (std::size_t f = 0; f < board.footprints.size(); ++f) {
         for (const core::Pad& pad : board.footprints[f].pads) {
             if (pad.type != core::PadType::Mechanical || pad.drill <= 0) {
@@ -589,13 +747,20 @@ Report check(const core::Board& board) {
             const core::PadHole drilled = core::padHole(board.footprints[f], pad);
             const Shape hole = Shape::capsule(core::toVec(drilled.a), core::toVec(drilled.b), static_cast<double>(drilled.width) / 2);
             for (const CopperItem& item : items) {
-                if ((item.kind == CopperItem::Kind::Pad && item.index == static_cast<int>(f)) || !boxesNear(item.shape, hole, holeGap)) {
+                double holeGap = usualHoleGap;
+                // A rule for this pair looks after it (MoreChecks), wider or tighter.
+                if (custom.has("hole_clearance")) {
+                    const core::RuleItem asking = core::padItem(board, board.footprints[f], pad), other = ruleItem(board, item);
+                    if (const core::RuleConstraint* rule = custom.find(board, "hole_clearance", other, &asking, item.layer); rule && rule->min) continue;
+                }
+                if ((item.kind == CopperItem::Kind::Pad && item.index == static_cast<int>(f) && &board.footprints[f].pads[static_cast<std::size_t>(item.padIndex)] == &pad) || !boxesNear(item.shape, hole, holeGap)) {
                     continue;
                 }
                 const double gap = core::distance(item.shape, hole);
                 if (gap + kClearanceSlack < holeGap) {
-                    add("hole_clearance",
-                        core::describe(board, item) + " is " + mm(gap) + " from a hole without copper, rule is " + mm(holeGap),
+                    const bool own = item.kind == CopperItem::Kind::Pad && item.index == static_cast<int>(f);
+                    add(own ? "hole_clearance_own" : "hole_clearance",
+                        core::describe(board, item) + " is " + mm(gap) + (own ? " from a hole without copper of its own footprint" : " from a hole without copper") + ", rule is " + mm(holeGap),
                         centreOf(hole), item.layer, gap / 1e6, holeGap / 1e6);
                 }
             }
@@ -693,7 +858,7 @@ Report check(const core::Board& board) {
         const double ringLeast = limited("annular_width", asking, static_cast<double>(around));
         if (ring + kTolerance < ringLeast) {
             add("annular_ring", "via " + std::to_string(v) + " has a ring of " + mm(ring) + ", minimum is " +
-                mm(ringLeast), via.position, -1, ring / 1e6, ringLeast / 1e6);
+                mm(ringLeast) + byRule(limit), via.position, -1, ring / 1e6, ringLeast / 1e6);
         }
     }
     for (const core::Footprint& footprint : board.footprints) {
@@ -709,19 +874,27 @@ Report check(const core::Board& board) {
             const double smallest = sized && sized->min ? *sized->min : static_cast<double>(rules.minHole);
             if (static_cast<double>(bit) + 0.5 < smallest) {
                 add("hole_size", "the hole of " + name + " is " + mm(static_cast<double>(bit)) + ", minimum is " +
-                    mm(smallest), at, -1, core::toMm(bit), smallest / 1e6);
+                    mm(smallest) + byRule(sized), at, -1, core::toMm(bit), smallest / 1e6);
             }
             if (sized && sized->max && static_cast<double>(bit) > *sized->max + 0.5) {
-                add("hole_size", "the hole of " + name + " is " + mm(static_cast<double>(bit)) + ", the most is " + mm(*sized->max), at, -1, core::toMm(bit), *sized->max / 1e6);
+                add("hole_size", "the hole of " + name + " is " + mm(static_cast<double>(bit)) + ", the most is " + mm(*sized->max) + byRule(sized), at, -1, core::toMm(bit), *sized->max / 1e6);
             }
             if (pad.type == core::PadType::ThroughHole) {
                 // Across each side of the pad: a slot is measured against the pad side it runs along.
                 const core::Coord holeX = pad.drill, holeY = core::padSlot(pad) ? pad.drillHeight : pad.drill;
-                const double ring = static_cast<double>(std::min(pad.width - holeX, pad.height - holeY)) / 2;
+                double ring = static_cast<double>(std::min(pad.width - holeX, pad.height - holeY)) / 2;
+                if (pad.shape == core::PadShape::Polygon && pad.outline.size() >= 3 && !core::padSlot(pad)) {
+                    // The hole need not be in the middle of such a pad: the nearest side counts.
+                    double nearest = 1e300;
+                    for (std::size_t i = 0; i < pad.outline.size(); ++i) {
+                        nearest = std::min(nearest, core::pointSegmentDistance({0, 0}, core::toVec(pad.outline[i]), core::toVec(pad.outline[(i + 1) % pad.outline.size()])));
+                    }
+                    ring = (core::insidePolygon({0, 0}, pad.outline) ? nearest : 0) - static_cast<double>(pad.drill) / 2;
+                }
                 const double least = custom.empty() ? static_cast<double>(rules.minAnnularRing) : limited("annular_width", asking, static_cast<double>(rules.minAnnularRing));
                 if (ring + kTolerance < least) {
                     add("annular_ring", "pad " + name + " has a ring of " + mm(ring) + ", minimum is " +
-                        mm(least), at, -1, ring / 1e6, least / 1e6);
+                        mm(least) + (custom.empty() ? "" : byRule(limit)), at, -1, ring / 1e6, least / 1e6);
                 }
             }
         }
@@ -747,6 +920,7 @@ Report check(const core::Board& board) {
                                                  : std::hypot(static_cast<double>(a.at.x - b.at.x), static_cast<double>(a.at.y - b.at.y))) -
                                a.radius - b.radius;
             double wall = usualWall;
+            const core::RuleConstraint* walled = nullptr;
             if (custom.has("hole_to_hole")) {
                 const auto item = [&](const Hole& hole, std::size_t index) {
                     const Shape shape = Shape::capsule(core::toVec(hole.at), core::toVec(hole.to), hole.radius);
@@ -754,12 +928,12 @@ Report check(const core::Board& board) {
                                                      : core::RuleItem{core::RuleItem::Kind::Hole, hole.footprint, -1, 0, -1, shape};
                 };
                 const core::RuleItem ra = item(a, i), rb = item(b, j);
-                const core::RuleConstraint* rule = custom.find(board, "hole_to_hole", ra, &rb);
+                const core::RuleConstraint* rule = walled = custom.find(board, "hole_to_hole", ra, &rb);
                 if (rule && rule->min) wall = *rule->min;
             }
             if (gap + kTolerance < wall) {
                 add("hole_to_hole", a.name + " and " + b.name + " are " + (gap <= 0 ? std::string("drilled into each other") : mm(gap) + " apart") +
-                    ", rule is " + mm(wall), {(a.at.x + b.at.x) / 2, (a.at.y + b.at.y) / 2}, -1, gap / 1e6, wall / 1e6);
+                    ", rule is " + mm(wall) + byRule(walled), {(a.at.x + b.at.x) / 2, (a.at.y + b.at.y) / 2}, -1, gap / 1e6, wall / 1e6);
             }
         }
     }
@@ -975,6 +1149,10 @@ Report check(const core::Board& board) {
 
     // Parts in each other's room.
     const std::vector<Courtyard> yards = courtyards(board);
+    for (const Courtyard& yard : yards) {
+        const core::Footprint& part = board.footprints[static_cast<std::size_t>(yard.footprint)];
+        if (yard.open) add("courtyard_open", "the courtyard of " + part.reference + " (" + part.name + ") is not a closed line; the box round it is taken", part.position, yard.back ? board.copperLayers - 1 : 0, 0, 0);
+    }
     const double usualRoom = static_cast<double>(rules.courtyardClearance);
     for (std::size_t i = 0; i < yards.size(); ++i) {
         for (std::size_t j = i + 1; j < yards.size(); ++j) {
@@ -983,22 +1161,43 @@ Report check(const core::Board& board) {
             }
             const double gap = yardGap(yards[i], yards[j]);
             double room = usualRoom;
+            const core::RuleConstraint* roomed = nullptr;
             if (custom.has("courtyard_clearance")) {
                 const auto item = [&](const Courtyard& yard) {
                     const core::Footprint& part = board.footprints[static_cast<std::size_t>(yard.footprint)];
                     return core::RuleItem{core::RuleItem::Kind::Footprint, yard.footprint, -1, 0, yard.back ? board.copperLayers - 1 : 0, Shape::circle(core::toVec(part.position), 0)};
                 };
                 const core::RuleItem a = item(yards[i]), b = item(yards[j]);
-                const core::RuleConstraint* rule = custom.find(board, "courtyard_clearance", a, &b);
+                const core::RuleConstraint* rule = roomed = custom.find(board, "courtyard_clearance", a, &b);
                 if (rule && rule->min) room = *rule->min;
             }
             // Courtyards that only touch are fine when no room is asked for.
             if (gap + kTolerance < room || (room == 0 && gap < -kTolerance)) {
                 const core::Footprint& a = board.footprints[yards[i].footprint];
                 const core::Footprint& b = board.footprints[yards[j].footprint];
-                add("courtyard_overlap", a.reference + " and " + b.reference + (gap < 0 ? " stand in each other's room" : " are " + mm(gap) + " apart, rule is " + mm(room)),
+                add("courtyard_overlap", a.reference + " and " + b.reference + (gap < 0 ? " stand in each other's room" : " are " + mm(gap) + " apart, rule is " + mm(room)) + byRule(roomed),
                     {(a.position.x + b.position.x) / 2, (a.position.y + b.position.y) / 2}, yards[i].back ? board.copperLayers - 1 : 0,
                     gap / 1e6, room / 1e6);
+            }
+        }
+    }
+
+    // The pins of one part come out where another stands: under it, or on the other side of the board.
+    const bool plated = severityOf(board, "hole_in_courtyard") != core::Severity::Ignore, bare = severityOf(board, "bare_hole_in_courtyard") != core::Severity::Ignore;
+    if (plated || bare) {
+        std::vector<std::vector<Vec2>> rings;
+        for (const Courtyard& yard : yards) rings.push_back(yard.outline.empty() ? std::vector<Vec2>(yard.corners, yard.corners + 4) : yard.outline);
+        for (std::size_t f = 0; f < board.footprints.size(); ++f) {
+            for (const core::Pad& pad : board.footprints[f].pads) {
+                const bool copper = pad.type == core::PadType::ThroughHole;
+                if (pad.drill <= 0 || !(copper ? plated : bare)) continue;
+                const core::PadHole hole = core::padHole(board.footprints[f], pad);
+                const Shape shape = Shape::capsule(core::toVec(hole.a), core::toVec(hole.b), static_cast<double>(hole.width) / 2);
+                for (std::size_t y = 0; y < yards.size(); ++y) {
+                    if (yards[y].footprint == static_cast<int>(f) || !boxesNear(shape, Shape::polygon(rings[y]), 0) || core::distance(shape, Shape::polygon(rings[y])) > 0) continue;
+                    add(copper ? "hole_in_courtyard" : "bare_hole_in_courtyard", "the hole of " + board.footprints[f].reference + "." + pad.name + " stands in the room of " + board.footprints[yards[y].footprint].reference,
+                        core::padPosition(board.footprints[f], pad), yards[y].back ? board.copperLayers - 1 : 0, 0, 0);
+                }
             }
         }
     }
@@ -1043,10 +1242,11 @@ Report check(const core::Board& board) {
                 }
                 const Shape copper = core::padShape(other, pad);
                 double silkGap = usualSilkGap;
+                const core::RuleConstraint* inked = nullptr;
                 if (custom.has("silk_clearance")) {
                     const core::RuleItem ink{ownText || graphic.kind == core::FootprintGraphic::Kind::Text ? core::RuleItem::Kind::Text : core::RuleItem::Kind::Graphic, placed.footprint, -1, 0, -1, copper, &graphic, placed.text};
                     const core::RuleItem land = core::padItem(board, other, pad);
-                    const core::RuleConstraint* rule = custom.find(board, "silk_clearance", ink, &land);
+                    const core::RuleConstraint* rule = inked = custom.find(board, "silk_clearance", ink, &land);
                     if (rule && rule->min) silkGap = *rule->min;
                 }
                 for (const Shape& stroke : strokes) {
@@ -1064,14 +1264,14 @@ Report check(const core::Board& board) {
                     if (gap + kTolerance < silkGap) {
                         if (ownText) {
                             add("silk_text_over_pad", "the text " + placed.text + " of " + board.footprints[placed.footprint].reference + " is " +
-                                (gap <= 0 ? std::string("over") : mm(gap) + " from") + " pad " + other.reference + "." + pad.name + ", rule is " + mm(silkGap),
+                                (gap <= 0 ? std::string("over") : mm(gap) + " from") + " pad " + other.reference + "." + pad.name + ", rule is " + mm(silkGap) + byRule(inked),
                                 core::padPosition(other, pad), placed.back ? board.copperLayers - 1 : 0, gap / 1e6, silkGap / 1e6);
                             found = true;
                             break;
                         }
                         add("silk_over_pad", (placed.footprint < 0 ? std::string(graphic.kind == core::FootprintGraphic::Kind::Text ? "a text" : "a drawing") + " of the board on the silkscreen"
                                                                    : "the silkscreen of " + board.footprints[placed.footprint].reference) + " is " +
-                            (gap <= 0 ? std::string("over") : mm(gap) + " from") + " pad " + other.reference + "." + pad.name + ", rule is " + mm(silkGap),
+                            (gap <= 0 ? std::string("over") : mm(gap) + " from") + " pad " + other.reference + "." + pad.name + ", rule is " + mm(silkGap) + byRule(inked),
                             core::padPosition(other, pad), placed.back ? board.copperLayers - 1 : 0, gap / 1e6, silkGap / 1e6);
                         found = true;
                         break;
@@ -1169,7 +1369,8 @@ Report check(const core::Board& board) {
                 bool touch = false;
                 for (std::size_t m = 0; m < a.strokes.size() && !touch; ++m) {
                     for (std::size_t n = 0; n < b.strokes.size() && !touch; ++n) {
-                        touch = core::distance(a.strokes[m], b.strokes[n]) <= 0;  // the ink of one letter on the ink of another
+                        const double gap = core::distance(a.strokes[m], b.strokes[n]);   // the ink of one letter on or too near the ink of another
+                        touch = gap <= 0 || gap + kTolerance < static_cast<double>(rules.silkClearance);
                     }
                 }
                 if (touch) {
@@ -1184,8 +1385,8 @@ Report check(const core::Board& board) {
     // Track ends that touch no other copper of their net.
     for (std::size_t t = 0; t < board.tracks.size(); ++t) {
         const core::Track& track = board.tracks[t];
-        if (track.net == 0) {
-            continue;  // copper of no net is a drawing (letters, a mark), not a connection that should lead somewhere
+        if (track.drawing) {
+            continue;  // letters, a mark: not a connection that should lead somewhere
         }
         for (Point end : {track.a, track.b}) {
             const Shape tip = Shape::circle(core::toVec(end), 0);
@@ -1195,7 +1396,7 @@ Report check(const core::Board& board) {
                        core::distance(tip, item.shape) <= kTolerance;
             });
             if (!held) {
-                add("dangling_track", "track " + std::to_string(t) + " of " + board.nets[track.net].name + " ends on nothing", end, track.layer, 0, 0);
+                add("dangling_track", "track " + std::to_string(t) + (track.net > 0 ? " of " + board.nets[track.net].name : " without a net") + " ends on nothing", end, track.layer, 0, 0);
             }
         }
     }
@@ -1301,45 +1502,106 @@ Report check(const core::Board& board) {
 
     moreChecks(board, items, custom, add);
 
-    // The solder mask between pads of different nets: a strip thinner than the maker can leave falls
-    // away, and solder may run from one pad to the next.
-    if (rules.maskBridge > 0 && severityOf(board, "mask_bridge") != core::Severity::Ignore) {
-        const double least = static_cast<double>(rules.maskBridge);
+    // The solder mask: a strip between two openings thinner than the maker can leave falls away, and solder may run
+    // from one pad to the next; and copper of another net in an opening, or too near it, is joined by the solder as well.
+    if (severityOf(board, "mask_bridge") != core::Severity::Ignore) {
+        constexpr double kClosed = -1e300;
+        const auto partOf = [&](const CopperItem& item) { return item.kind == CopperItem::Kind::Pad ? &board.footprints[item.index] : nullptr; };
+        const auto padOf = [&](const CopperItem& item) -> const core::Pad& { return board.footprints[item.index].pads[item.padIndex]; };
+        // How far the opening reaches over the copper of the item on every side; kClosed: it is under the mask.
         const auto opening = [&](const CopperItem& item) {
-            const core::Footprint& footprint = board.footprints[item.index];
-            return static_cast<double>(board.maskExpansionOf(footprint, footprint.pads[item.padIndex]));
-        };
-        double widest = static_cast<double>(rules.maskExpansion);
-        for (const CopperItem& item : items) {
-            if (item.kind == CopperItem::Kind::Pad) widest = std::max(widest, opening(item));
-        }
-        const double grown = 2 * widest;
-        // Only the pads take part: the rest are put out of reach.
-        std::vector<double> padLow(items.size()), padHigh(items.size()), padLowY(items.size()), padHighY(items.size());
-        for (std::size_t i = 0; i < items.size(); ++i) {
-            const bool pad = items[i].kind == CopperItem::Kind::Pad;
-            padLow[i] = pad ? items[i].shape.min().x : 1e300, padHigh[i] = pad ? items[i].shape.max().x : -1e300;
-            padLowY[i] = pad ? items[i].shape.min().y : 1e300, padHighY[i] = pad ? items[i].shape.max().y : -1e300;
-        }
-        for (const auto& [i, j] : pairsNearInX(padLow, padHigh, grown + least, padLowY, padHighY, [](std::size_t, std::size_t) { return true; })) {
-            if (items[i].kind != CopperItem::Kind::Pad) continue;
-            const Vec2 lowA = items[i].shape.min(), highA = items[i].shape.max();
-            {
-                if (items[j].kind != CopperItem::Kind::Pad || items[i].net == items[j].net || !items[i].sharesLayer(items[j])) continue;
-                const Vec2 lowB = items[j].shape.min(), highB = items[j].shape.max();
-                if (lowB.x - highA.x > grown + least || lowA.x - highB.x > grown + least || lowB.y - highA.y > grown + least || lowA.y - highB.y > grown + least) continue;
-                const double strip = core::distance(items[i].shape, items[j].shape) - opening(items[i]) - opening(items[j]);
-                if (strip + kTolerance < least && custom.has("bridged_mask")) {
-                    const core::RuleItem a = ruleItem(board, items[i]), b = ruleItem(board, items[j]);
-                    if (custom.find(board, "bridged_mask", a, &b)) continue;
-                }
-                if (strip + kTolerance < least) {
-                    const Point a = centreOf(items[i].shape), b = centreOf(items[j].shape);
-                    add("mask_bridge", "the solder mask between " + core::describe(board, items[i]) + " and " + core::describe(board, items[j]) + " is " +
-                        mm(std::max(0.0, strip)) + " wide, the maker leaves " + mm(least) + " at least",
-                        {(a.x + b.x) / 2, (a.y + b.y) / 2}, items[i].layer >= 0 ? items[i].layer : items[j].layer, std::max(0.0, strip) / 1e6, least / 1e6);
-                }
+            if (item.kind == CopperItem::Kind::Pad) {
+                const core::Pad& pad = padOf(item);
+                const double grow = static_cast<double>(board.maskExpansionOf(board.footprints[item.index], pad));
+                return grow <= -static_cast<double>(std::min(pad.width, pad.height)) / 2 ? kClosed : grow;
             }
+            return item.kind == CopperItem::Kind::Via && !rules.viasCovered ? static_cast<double>(rules.maskExpansion) : kClosed;
+        };
+        std::vector<double> open(items.size());
+        double widestOpening = 0;
+        for (std::size_t i = 0; i < items.size(); ++i) open[i] = opening(items[i]), widestOpening = std::max(widestOpening, open[i]);
+        const double slivers = custom.has("solder_mask_sliver") ? custom.widest("solder_mask_sliver") : 0;
+        const double reach = 2 * widestOpening + std::max({static_cast<double>(rules.maskBridge), static_cast<double>(rules.maskToCopper), slivers}) + 1;
+        const auto tied = [](const core::Footprint& part, const std::string& a, const std::string& b) {
+            return a == b || std::any_of(part.netTies.begin(), part.netTies.end(), [&](const std::vector<std::string>& group) {
+                return std::count(group.begin(), group.end(), a) && std::count(group.begin(), group.end(), b);
+            });
+        };
+        // Copper that touches a pad of a net tie by the net of its fellow is where it belongs.
+        const auto tiedByNet = [&](const CopperItem& pad, int net) {
+            const core::Footprint* part = partOf(pad);
+            if (!part || part->netTies.empty() || net <= 0) return false;
+            const std::string& name = padOf(pad).name;
+            return std::any_of(part->pads.begin(), part->pads.end(), [&](const core::Pad& other) { return other.net == net && tied(*part, name, other.name); });
+        };
+        const auto bare = [&](const CopperItem& item) { return item.kind == CopperItem::Kind::Pad && padOf(item).type == core::PadType::Mechanical; };
+        const auto onSide = [&](const CopperItem& item, int side) { return item.onLayer(side); };
+        std::vector<double> low(items.size()), high(items.size()), lowY(items.size()), highY(items.size());
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            const bool outer = onSide(items[i], 0) || onSide(items[i], board.copperLayers - 1);
+            low[i] = outer ? items[i].shape.min().x : 1e300, high[i] = outer ? items[i].shape.max().x : -1e300;
+            lowY[i] = outer ? items[i].shape.min().y : 1e300, highY[i] = outer ? items[i].shape.max().y : -1e300;
+        }
+        std::set<std::tuple<int, int, int, int, int, int>> said;
+        for (const auto& [i, j] : pairsNearInX(low, high, reach, lowY, highY, [&](std::size_t x, std::size_t y) {
+                 return (open[x] > kClosed || open[y] > kClosed) && (items[x].net != items[y].net || (items[x].net == 0 && items[x].kind == CopperItem::Kind::Pad && items[y].kind == CopperItem::Kind::Pad)) && items[x].sharesLayer(items[y]) && !bare(items[x]) && !bare(items[y]);
+             })) {
+            const CopperItem &a = items[i], &b = items[j];
+            const int side = onSide(a, 0) && onSide(b, 0) ? 0 : board.copperLayers - 1;
+            if (!onSide(a, side) || !onSide(b, side)) continue;
+            const core::Footprint *pa = partOf(a), *pb = partOf(b);
+            if (pa && pb && a.index == b.index) {
+                if (rules.maskBridgesInParts || tied(*pa, padOf(a).name, padOf(b).name) || padOf(a).name.empty() || padOf(b).name.empty()) continue;
+            }
+            if ((pa && pa->maskBridges) || (pb && pb->maskBridges)) continue;
+            if (tiedByNet(a, b.net) || tiedByNet(b, a.net)) continue;
+            const bool both = open[i] > kClosed && open[j] > kClosed;
+            double least = static_cast<double>(both ? rules.maskBridge : rules.maskToCopper);
+            const double strip = core::distance(a.shape, b.shape) - (open[i] > kClosed ? open[i] : 0) - (open[j] > kClosed ? open[j] : 0);
+            // Up to a thousandth of a millimetre into an opening is rounding of coordinates, no copper laid bare.
+            const auto near = [&](double limit) { return strip + kTolerance < limit || strip < -1'000; };
+            const core::RuleConstraint* ruled = nullptr;
+            if (both && slivers > 0 && near(std::max(slivers, least))) {
+                const core::RuleItem x = ruleItem(board, a), y = ruleItem(board, b);
+                ruled = custom.find(board, "solder_mask_sliver", x, &y);
+                if (ruled && ruled->min) least = *ruled->min;
+            }
+            if (!near(least)) continue;
+            if (custom.has("bridged_mask")) {
+                const core::RuleItem x = ruleItem(board, a), y = ruleItem(board, b);
+                if (const core::RuleConstraint* may = custom.find(board, "bridged_mask", x, &y); may && (!may->severity || *may->severity == core::Severity::Ignore)) continue;
+            }
+            const auto piece = [](const CopperItem& item) { return item.kind == CopperItem::Kind::Pad ? item.padIndex : 0; };
+            if (!said.insert({static_cast<int>(a.kind), a.index, piece(a), static_cast<int>(b.kind), b.index, piece(b)}).second) continue;
+            const double is = std::max(0.0, strip);
+            if (both) {
+                add("mask_bridge", "the solder mask between " + core::describe(board, a) + " and " + core::describe(board, b) + " is " + mm(is) + " wide, the maker leaves " + mm(least) + " at least" + byRule(ruled),
+                    between(a.shape, b.shape), side, is / 1e6, least / 1e6);
+            } else {
+                const CopperItem &pad = open[i] > kClosed ? a : b, &other = open[i] > kClosed ? b : a;
+                add("mask_bridge", core::describe(board, other) + " is " + mm(is) + " from the mask opening of " + core::describe(board, pad) + ", rule is " + mm(least),
+                    other.kind == CopperItem::Kind::Zone ? centreOf(pad.shape) : between(a.shape, b.shape), side, is / 1e6, least / 1e6);
+            }
+        }
+        // An opening drawn in the mask that belongs to no pad: it must not lay bare copper of two nets.
+        for (const core::PlacedGraphic& placed : core::placedGraphics(board)) {
+            const core::FootprintGraphic& graphic = *placed.graphic;
+            if (graphic.layer != core::DrawLayer::Mask || graphic.kind == core::FootprintGraphic::Kind::Text || placed.points.empty()) continue;
+            const core::Footprint* part = placed.footprint >= 0 ? &board.footprints[static_cast<std::size_t>(placed.footprint)] : nullptr;
+            if (part && part->maskBridges) continue;
+            const int side = placed.back ? board.copperLayers - 1 : 0;
+            const std::vector<Shape> shapes = shapesOf(placed);
+            std::map<int, const CopperItem*> bared;
+            for (const CopperItem& item : items) {
+                if (item.net <= 0 || !onSide(item, side)) continue;
+                if (part && item.kind == CopperItem::Kind::Pad && item.index == placed.footprint &&
+                    std::any_of(bared.begin(), bared.end(), [&](const auto& one) { return partOf(*one.second) == part && tied(*part, padOf(*one.second).name, padOf(item).name); })) continue;
+                if (std::any_of(shapes.begin(), shapes.end(), [&](const Shape& shape) { return boxesNear(shape, item.shape, 0) && core::distance(shape, item.shape) <= 0; })) bared.emplace(item.net, &item);
+            }
+            if (bared.size() < 2) continue;
+            const CopperItem &a = *bared.begin()->second, &b = *std::next(bared.begin())->second;
+            add("mask_bridge", "an opening drawn in the mask lays bare " + core::describe(board, a) + " (" + board.nets[a.net].name + ") and " + core::describe(board, b) + " (" + board.nets[b.net].name + ")",
+                placed.points[0], side, 0, 0);
         }
     }
 
@@ -1471,6 +1733,11 @@ Report check(const core::Board& board) {
     report.unconnected = 0;
     for (Violation& violation : report.violations) {
         violation.severity = severityOf(board, violation.type);
+        // A rule may weigh what it finds itself: (severity warning).
+        for (const core::CustomRules::Rule& rule : custom.rules()) {
+            if (rule.severity && violation.severity != core::Severity::Ignore &&
+                (violation.message.find("(rule " + rule.name + ")") != std::string::npos || violation.message.find("the rule " + rule.name + " asks") != std::string::npos)) violation.severity = *rule.severity;
+        }
         const bool lookedAt = std::any_of(board.rules.excluded.begin(), board.rules.excluded.end(), [&](const core::Rules::Excluded& excluded) {
             return excluded.type == violation.type && std::abs(excluded.at.x - violation.at.x) <= 10'000 && std::abs(excluded.at.y - violation.at.y) <= 10'000;
         });

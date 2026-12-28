@@ -37,6 +37,19 @@ Versions are numbered MAJOR.MINOR.PATCH. Before version 1.0, MINOR means new fea
 - **Boards of PADS, P-CAD and gEDA**: File → Import, or simply open the file. PADS Layout exported as ASCII (`.asc`), P-CAD saved as ASCII and gEDA pcb (`.pcb`); the nets of the copper of gEDA are worked out from what touches what.
 - For agents: `text_board_import`, `vias_stitch`, `parts_table`, `pins_swap`, `block_save`, `block_list`, `block_insert`, `board_merge`, `barcode_add`, `barcode_list`, and more in `rules_set`, `via_add`, `zone_add`, `zone_set` and the tools for lengths.
 
+### Checked against KiCad's own test designs
+- **Nets of a KiCad schematic**: compared with the netlists KiCad keeps for its tests, and now the same. Entries of two signals that leave a bus at one point stay two nets; a bus goes into a sheet under another name; a bus with a global name joins sheets; a name with a line over it, `~{RST}`, is no bus; a plain name of the top sheet stays apart from a global one spelled the same; supplies that hold on their own sheet only; references of a sheet used twice in files of KiCad 6; net names made of a field of the sheet.
+- **Pads of a KiCad board**: copper that stands beside its hole is where it belongs, and pads with a shape of their own on the back are no longer mirrored. On the OpenESC boards of the examples 24 pads each stood up to 0.6 mm off.
+- **Schematic check**: marks for open pins count for the whole net and are told where the net joins pins after all; net names no pin is on, supply symbols on nothing, stacked pins left open, names written almost the same (`5K5V` and `5.5KV`), ends of wires off the grid.
+- **Rule check**: copper drawn in a footprint, net ties, openings of the mask over copper of other nets, holes in the room of another part, an outline that crosses itself, a hole too deep for its width, micro vias through a core, pieces of pours that are joined to nothing, texts with `${DRC_ERROR}`, and more: 79 kinds of findings, each with a weight of its own.
+- **Rules with conditions** that hold for some layers or kinds of copper are kept by the pours too, and by the router as far as they name nets and layers. A rule KiCad has and ctrlEDA cannot read is left out by itself, no longer all of them.
+- **Hatched pours** leave out an opening in which a via or a pad of the net would hang on nothing, and a pad on spokes gets a ring they end in.
+- **A pad has a clearance of its own** and says how a pour meets it; a net class has the width and the gap of its pairs.
+- **Joined inside**: pads or pins a part joins itself, as the legs of a button, ask for no track. In the library editor, and read from KiCad.
+- **Comparison of board and schematic** goes by the pads, not only by the names of the nets.
+- Text boxes, tables, dimensions and barcodes of a KiCad board come over.
+- **The list of checks in Board Setup is translated** into all languages.
+
 ### Dense boards and clearer schematics
 - **Names that are active low have a line above them.** `~{CS}` is drawn as CS with an overbar, as in KiCad: pin names, net names, texts, on the sheet, on the board and in the outputs. Before, the braces were printed.
 - **The silkscreen of the parts can be left off**: Board → Silkscreen of the Parts, for the selected parts or for all, whole or only its texts; also in the properties of a part. The library stays as it is and the silkscreen can be brought back at any time. For agents: `silkscreen_parts`.

@@ -20,6 +20,9 @@ TABLES = ROOT / "app" / "resources" / "i18n"
 # tr( or QT_TRANSLATE_NOOP("Context", followed by one or more string literals.
 START = re.compile(r'\b(?:tr\(|QT_TR_NOOP\(|QT_TRANSLATE_NOOP\(\s*"[^"]*"\s*,)\s*')
 LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"\s*')
+# The kinds of findings of the two checks: {"off_grid", "A pin is off the grid", Severity::Warning}.
+CHECKS = [ROOT / "drc" / "src" / "Drc.cpp", ROOT / "core" / "src" / "SchCheck.cpp"]
+KIND = re.compile(r'\{"[a-z_]+",\s*"((?:[^"\\]|\\.)+)",\s*(?:core::)?Severity::')
 ESCAPES = {"n": "\n", "t": "\t", '"': '"', "\\": "\\"}
 
 
@@ -44,6 +47,11 @@ def texts():
                 text = "".join(parts)
                 if text not in found:
                     found.append(text)
+    for path in CHECKS:
+        for kind in KIND.finditer(path.read_text(encoding="utf-8")):
+            text = unescape(kind.group(1))
+            if text not in found:
+                found.append(text)
     return found
 
 
