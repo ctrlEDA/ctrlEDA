@@ -52,7 +52,8 @@ One list of what is missing, limited or unverified in ctrlEDA. Every item has a 
 | --- | --- | --- |
 | I-03 | S | KiCad import: try more projects; the width of the font is approximate. |
 | I-05 | S | EasyEDA import: try more projects of version 3. |
-| I-06 | L | Importers KiCad has and ctrlEDA not: PADS, gEDA, P-CAD, Allegro, OrCAD, DipTrace, CADSTAR, Easy-PC. |
+| I-06 | L | Importers KiCad has and ctrlEDA not: schematics of PADS, gEDA and P-CAD; Allegro, OrCAD, DipTrace, CADSTAR, Easy-PC; the binary files of PADS and P-CAD. |
+| I-07 | S | P-CAD import: try real projects; so far a board written by hand and two small files. |
 
 ## Compared with KiCad
 

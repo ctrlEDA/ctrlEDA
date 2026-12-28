@@ -28,6 +28,7 @@
 #include "PinDialog.h"
 #include "TransistorLoss.h"
 #include "ctrleda/io/EagleImport.h"
+#include "ctrleda/io/TextBoards.h"
 #include "ctrleda/io/EasyEdaImport.h"
 #include "ctrleda/io/AltiumImport.h"
 #include "ctrleda/route/PairRoute.h"
@@ -894,6 +895,12 @@ void MainWindow::buildActions() {
         if (!path.isEmpty()) {
             importKicadProject(path);
         }
+    });
+    QMenu* fromOthers = import->addMenu(QStringLiteral("PADS, P-CAD, gEDA"));
+    add(fromOthers, nullptr, "import", QT_TR_NOOP("Import a Board of PADS, P-CAD or gEDA..."), {}, [this] {
+        if (!confirmDiscard()) return;
+        const QString path = QFileDialog::getOpenFileName(this, tr("Import a Board of PADS, P-CAD or gEDA"), startFolder(), tr("Boards saved as text by PADS, P-CAD and gEDA (*.asc *.pcb)"));
+        if (!path.isEmpty()) importKicadProject(path);
     });
     file->addSeparator();
     // And everything written for another program or for the maker: the fabrication files first, the rest after.
@@ -4822,7 +4829,7 @@ void MainWindow::open() {
     }
     // A project of another program opens here as well; its ending says whose it is.
     const QString path = QFileDialog::getOpenFileName(this, tr("Open Board"), startFolder(),
-                                                      tr("Boards and projects") + QStringLiteral(" (*.ctrlboard *.kicad_pro *.kicad_sch *.kicad_pcb *.pro *.sch *.brd *.PrjPcb *.SchDoc *.PcbDoc *.epro *.epro2);;") +
+                                                      tr("Boards and projects") + QStringLiteral(" (*.ctrlboard *.kicad_pro *.kicad_sch *.kicad_pcb *.pro *.sch *.brd *.PrjPcb *.SchDoc *.PcbDoc *.epro *.epro2 *.asc *.pcb);;") +
                                                           tr("ctrlEDA boards (*.ctrlboard)"));
     if (path.isEmpty()) return;
     keepFolder(path);
@@ -4944,6 +4951,12 @@ QStringList MainWindow::boardsNearby() {
 
 // ---- projects of other programs ---------------------------------------------------
 
+// A board PADS, P-CAD or gEDA saved as text; other programs use the same endings for other things.
+static bool isTextBoardFile(const QString& path) {
+    QFile look(path);
+    return look.open(QIODevice::ReadOnly) && io::isTextBoard(look.read(4000).toStdString());
+}
+
 QString MainWindow::foreignProject(const QString& path) {
     const QFileInfo file(path);
     const QString ending = file.suffix().toLower(), base = file.absolutePath() + QLatin1Char('/') + file.completeBaseName();
@@ -4976,6 +4989,7 @@ QString MainWindow::foreignProject(const QString& path) {
     if ((ending == QStringLiteral("sch") || ending == QStringLiteral("brd")) && startsWithText("<eagle")) {
         return QFileInfo::exists(base + QStringLiteral(".brd")) ? base + QStringLiteral(".brd") : path;
     }
+    if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb")) return isTextBoardFile(path) ? path : QString();
     if (ending == QStringLiteral("prjpcb")) return path;
     if (ending == QStringLiteral("schdoc") || ending == QStringLiteral("pcbdoc")) {
         const QString project = ofFolder(QStringLiteral("*.PrjPcb"));
@@ -5022,6 +5036,7 @@ static core::Board readForeign(const QString& path, io::KicadProjectReport* repo
         return io::importEasyEdaProject(path.toStdString(), report, which.toStdString());
     }
     if (ending == QStringLiteral("prjpcb") || ending == QStringLiteral("schdoc") || ending == QStringLiteral("pcbdoc")) return io::importAltiumProject(path.toStdString(), report);
+    if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb")) return io::importTextBoard(path.toStdString(), report);
     if (ending == QStringLiteral("sch") || ending == QStringLiteral("brd")) {
         // KiCad 5 and EAGLE both call a schematic .sch.
         QFile look(path);
@@ -6183,7 +6198,7 @@ void MainWindow::showWelcome() {
 
 void MainWindow::importBoard() {
     const QString path = QFileDialog::getOpenFileName(this, tr("Import a Board"), startFolder(),
-                                                      tr("Projects of KiCad, EAGLE, Altium and EasyEDA (*.kicad_pro *.kicad_pcb *.kicad_sch *.pro *.sch *.brd *.PrjPcb *.PcbDoc *.SchDoc *.prjpcb *.pcbdoc *.schdoc *.epro *.epro2 *.json *.zip)"));
+                                                      tr("Projects of KiCad, EAGLE, Altium, EasyEDA, PADS, P-CAD and gEDA (*.kicad_pro *.kicad_pcb *.kicad_sch *.pro *.sch *.brd *.PrjPcb *.PcbDoc *.SchDoc *.prjpcb *.pcbdoc *.schdoc *.epro *.epro2 *.json *.zip *.asc *.pcb)"));
     if (path.isEmpty()) return;
     keepFolder(path);
     if (foreignProject(path).isEmpty()) {
@@ -6234,6 +6249,7 @@ static QString droppedFile(const QMimeData* data) {
                                       QStringLiteral("pro"),       QStringLiteral("sch"),       QStringLiteral("brd"),       QStringLiteral("prjpcb"),
                                       QStringLiteral("schdoc"),    QStringLiteral("pcbdoc"),    QStringLiteral("epro"),      QStringLiteral("epro2")};
     if (known.contains(ending) || isCadDrawing(path)) return path;
+    if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb")) return isTextBoardFile(path) ? path : QString();
     // JSON and ZIP are of anything: only those of EasyEDA are boards.
     const bool maybe = ending == QStringLiteral("json") || ending == QStringLiteral("zip");
     return maybe && !io::easyEdaProject(path.toStdString()).empty() ? path : QString();
@@ -6779,7 +6795,8 @@ bool MainWindow::importKicadProject(const QString& path) {
     QApplication::setOverrideCursor(Qt::WaitCursor);
     try {
         board = readForeign(path, &report, &kicad, which);
-        if (!kicad && !altium && !easyEda) title = tr("Import EAGLE Project");
+        if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb")) title = tr("Import a Board of PADS, P-CAD or gEDA");
+        else if (!kicad && !altium && !easyEda) title = tr("Import EAGLE Project");
     } catch (const std::exception& error) {
         QApplication::restoreOverrideCursor();
         QMessageBox::warning(this, title, findings::inLanguage(error.what()));
