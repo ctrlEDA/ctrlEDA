@@ -7,8 +7,11 @@ add_library(ctrleda_io STATIC
   src/KicadLegacy.cpp
   src/EagleImport.cpp
   src/GedaImport.cpp
+  src/GedaSchematic.cpp
   src/PadsImport.cpp
+  src/PadsSchematic.cpp
   src/PcadImport.cpp
+  src/PcadSchematic.cpp
   src/EasyEdaImport.cpp
   src/AltiumImport.cpp
   src/Outputs.cpp
@@ -23,6 +26,7 @@ add_library(ctrleda_io STATIC
   src/Style.cpp
   src/Stl.cpp
   src/ModelFile.cpp
+  src/TextProject.cpp
   src/View3d.cpp
   src/View3dCut.cpp
   src/Neighbours.cpp

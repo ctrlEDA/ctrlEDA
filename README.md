@@ -2,7 +2,7 @@
 
 Free, open-source software for designing printed circuit boards on Windows, Linux and macOS. Two things have been in its core from the first day: an **autorouter** and an **MCP server**, through which an AI agent can do everything on a board (placement, nets, routing, rule checks, outputs).
 
-Status: **usable, before version 1.0**. Schematics with hierarchical sheets and simulation, a board with manual routing, buses, differential pairs and length tuning, an autorouter, copper pours, design rule checks, a 3D view, libraries, current and temperature analysis of the board, import from KiCad, Altium, EAGLE and EasyEDA, boards of PADS, P-CAD and gEDA, manufacturing outputs and an MCP server. The file format may still change between 0.x versions; older files keep opening.
+Status: **usable, before version 1.0**. Schematics with hierarchical sheets and simulation, a board with manual routing, buses, differential pairs and length tuning, an autorouter, copper pours, design rule checks, a 3D view, libraries, current and temperature analysis of the board, import from KiCad, Altium, EAGLE and EasyEDA, boards and schematics of PADS, P-CAD and gEDA, manufacturing outputs and an MCP server. The file format may still change between 0.x versions; older files keep opening.
 
 Up to version 0.8.0 the program was called ctrlBOARD. Its files keep their extensions, `.ctrlboard` and `.ctrllib`.
 
@@ -16,7 +16,7 @@ Up to version 0.8.0 the program was called ctrlBOARD. Its files keep their exten
 | --- | --- | --- |
 | `libraries/` | Libraries that come with the program: the basic one with 3D models, Espressif, ctrlLIBRARY ([ctrlEDA_library](https://github.com/ctrlEDA/ctrlEDA_library)), a git submodule, as `examples` is: clone with `--recurse-submodules`. Würth Elektronik is a separate library pack. | – |
 | `core/` | The board (layers, nets, footprints, tracks, vias, copper pours, rules), exact copper outlines, connectivity; solids, mechanical parts, dimensions and collisions; the schematic and its nets. Plain C++20. | nothing |
-| `io/` | `.ctrlboard` and `.ctrllib` files (JSON), project import from KiCad, Altium, EAGLE and EasyEDA, boards of PADS, P-CAD and gEDA, DXF, SVG, 3D pictures and PNG, STL, Gerber and Excellon (writing and reading), ODB++, IPC-2581, Specctra, BOM, placement files, simulation with ngspice. | `core` |
+| `io/` | `.ctrlboard` and `.ctrllib` files (JSON), project import from KiCad, Altium, EAGLE and EasyEDA, boards and schematics of PADS, P-CAD and gEDA, DXF, SVG, 3D pictures and PNG, STL, Gerber and Excellon (writing and reading), ODB++, IPC-2581, Specctra, BOM, placement files, simulation with ngspice. | `core` |
 | `step/` | Reading and writing STEP (Open CASCADE), reading VRML, finding 3D models. | `core`, Open CASCADE |
 | `drc/` | Design rule checks. | `core` |
 | `route/` | The autorouter. | `core` |
