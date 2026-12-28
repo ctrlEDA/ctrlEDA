@@ -2554,6 +2554,7 @@
  "Import a Board of PADS, P-CAD or gEDA...": "Importovat desku z PADS, P-CAD nebo gEDA...",
  "Boards saved as text by PADS, P-CAD and gEDA (*.asc *.pcb)": "Desky uložené jako text z PADS, P-CAD a gEDA (*.asc *.pcb)",
  "Projects of KiCad, EAGLE, Altium, EasyEDA, PADS, P-CAD and gEDA (*.kicad_pro *.kicad_pcb *.kicad_sch *.pro *.sch *.brd *.PrjPcb *.PcbDoc *.SchDoc *.prjpcb *.pcbdoc *.schdoc *.epro *.epro2 *.json *.zip *.asc *.pcb)": "Projekty KiCad, EAGLE, Altium, EasyEDA, PADS, P-CAD a gEDA (*.kicad_pro *.kicad_pcb *.kicad_sch *.pro *.sch *.brd *.PrjPcb *.PcbDoc *.SchDoc *.prjpcb *.pcbdoc *.schdoc *.epro *.epro2 *.json *.zip *.asc *.pcb)",
+ "Filled areas without a net that cover pads of several nets were left out: they would join them.": "Vyplněné plochy bez sítě, které zakrývají plošky více sítí, byly vynechány: spojily by je.",
  "pin %1 of %2 is off the 1.27 mm grid: a wire drawn to it stops beside it": "vývod %1 součástky %2 neleží na mřížce 1,27 mm: vodič k němu skončí vedle",
  "pin %1 is not connected": "vývod %1 není připojen",
  "one net has several names: %1; it is called %2": "jedna síť má více jmen: %1; jmenuje se %2",

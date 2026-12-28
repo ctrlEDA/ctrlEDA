@@ -2554,6 +2554,7 @@
  "Import a Board of PADS, P-CAD or gEDA...": "Importar una placa de PADS, P-CAD o gEDA...",
  "Boards saved as text by PADS, P-CAD and gEDA (*.asc *.pcb)": "Placas guardadas como texto por PADS, P-CAD y gEDA (*.asc *.pcb)",
  "Projects of KiCad, EAGLE, Altium, EasyEDA, PADS, P-CAD and gEDA (*.kicad_pro *.kicad_pcb *.kicad_sch *.pro *.sch *.brd *.PrjPcb *.PcbDoc *.SchDoc *.prjpcb *.pcbdoc *.schdoc *.epro *.epro2 *.json *.zip *.asc *.pcb)": "Proyectos de KiCad, EAGLE, Altium, EasyEDA, PADS, P-CAD y gEDA (*.kicad_pro *.kicad_pcb *.kicad_sch *.pro *.sch *.brd *.PrjPcb *.PcbDoc *.SchDoc *.prjpcb *.pcbdoc *.schdoc *.epro *.epro2 *.json *.zip *.asc *.pcb)",
+ "Filled areas without a net that cover pads of several nets were left out: they would join them.": "Se omitieron las áreas rellenas sin red que cubren pads de varias redes: las unirían.",
  "pin %1 of %2 is off the 1.27 mm grid: a wire drawn to it stops beside it": "el pin %1 de %2 está fuera de la rejilla de 1,27 mm: el cable termina al lado",
  "pin %1 is not connected": "el pin %1 no está conectado",
  "one net has several names: %1; it is called %2": "una red tiene varios nombres: %1; se llama %2",

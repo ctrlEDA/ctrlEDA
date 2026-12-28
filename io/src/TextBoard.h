@@ -123,6 +123,18 @@ public:
             else if (!bare.empty()) net = board.addNet("copper " + std::to_string(++own));
             if (votes.size() < 2) for (int* one : bare) *one = net;
         };
+        // An area that covers the pads of several nets would join them all: it cannot have been copper on the board.
+        const auto joins = [&](const Zone& zone) {
+            if (zone.net != 0 || !zone.solid || zone.outline.empty()) return false;
+            std::set<int> nets;
+            for (const Thing& thing : things) {
+                if (thing.pad && *thing.net > 0 && (thing.layer < 0 || thing.layer == zone.layer) && insidePolygon({static_cast<double>(thing.at.x), static_cast<double>(thing.at.y)}, zone.outline)) nets.insert(*thing.net);
+            }
+            return nets.size() > 1;
+        };
+        const std::size_t before = board.zones.size();
+        board.zones.erase(std::remove_if(board.zones.begin(), board.zones.end(), joins), board.zones.end());
+        if (board.zones.size() != before) note("Filled areas without a net that cover pads of several nets were left out: they would join them.");
         for (Zone& zone : board.zones) {
             if (zone.net != 0 || zone.outline.empty()) continue;
             settle(zone.net, zone.layer, [&](const Thing& thing) {

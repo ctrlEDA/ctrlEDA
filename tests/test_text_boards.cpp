@@ -205,6 +205,18 @@ TEST_CASE("A board of PADS comes over", "[textboards]") {
     survivesCuts(kPads, [](const std::string& text, Board& into) { io::importPadsBoard(text, into); });
 }
 
+TEST_CASE("A filled area of PADS over pads of two nets is left out, one over a single net gets it", "[textboards]") {
+    std::string text = kPads;
+    text.replace(text.find("K KEEPOUT"), 0, "C1 COPPER 0 0 1 2\nCOPCLS 5 0.1 1 1\n8 8\n12 8\n12 12\n8 12\n8 8\nC2 COPPER 0 0 1 0\nCOPCLS 5 0.1 1 1\n9.5 10.5\n10.5 10.5\n10.5 12\n9.5 12\n9.5 10.5\n");
+    Board board;
+    io::KicadProjectReport report;
+    io::importPadsBoard(text, board, &report);
+    REQUIRE(board.zones.size() == 2);   // the pour, and the small one
+    CHECK(std::count_if(board.zones.begin(), board.zones.end(), [&](const Zone& zone) { return zone.solid && zone.net == board.findNet("A"); }) == 1);
+    CHECK(std::any_of(report.notes.begin(), report.notes.end(), [](const std::string& note) { return note.rfind("Filled areas without a net", 0) == 0; }));
+    CHECK(board.keepouts.size() == 1);
+}
+
 TEST_CASE("The units of PADS: its own small one, mils, and letters of another code page", "[textboards]") {
     const std::string body = "\n*PART*\nR\xC4 X 38100 76200 0 U N 0 -1 0 -1 0\n*LINES*\nB BOARD 0 0 1 0\nCLOSED 4 1 1 0\n0 0\n3810000 0\n3810000 3810000\n0 0\n*END*\n";
     Board basic, mils;

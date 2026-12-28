@@ -2554,6 +2554,7 @@
  "Import a Board of PADS, P-CAD or gEDA...": "Імпортувати плату з PADS, P-CAD або gEDA...",
  "Boards saved as text by PADS, P-CAD and gEDA (*.asc *.pcb)": "Плати, збережені як текст у PADS, P-CAD і gEDA (*.asc *.pcb)",
  "Projects of KiCad, EAGLE, Altium, EasyEDA, PADS, P-CAD and gEDA (*.kicad_pro *.kicad_pcb *.kicad_sch *.pro *.sch *.brd *.PrjPcb *.PcbDoc *.SchDoc *.prjpcb *.pcbdoc *.schdoc *.epro *.epro2 *.json *.zip *.asc *.pcb)": "Проєкти KiCad, EAGLE, Altium, EasyEDA, PADS, P-CAD і gEDA (*.kicad_pro *.kicad_pcb *.kicad_sch *.pro *.sch *.brd *.PrjPcb *.PcbDoc *.SchDoc *.prjpcb *.pcbdoc *.schdoc *.epro *.epro2 *.json *.zip *.asc *.pcb)",
+ "Filled areas without a net that cover pads of several nets were left out: they would join them.": "Залиті області без кола, що накривають площадки кількох кіл, пропущено: вони б їх з'єднали.",
  "pin %1 of %2 is off the 1.27 mm grid: a wire drawn to it stops beside it": "вивід %1 компонента %2 поза сіткою 1,27 мм: провідник закінчиться поруч",
  "pin %1 is not connected": "вивід %1 не з'єднано",
  "one net has several names: %1; it is called %2": "одна мережа має кілька назв: %1; вона зветься %2",

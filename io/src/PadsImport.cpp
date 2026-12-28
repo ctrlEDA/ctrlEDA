@@ -755,7 +755,7 @@ private:
             if (w.size() < 5 || !isNumber(w[2]) || !isNumber(w[3]) || !isNumber(w[4])) continue;
             const std::string& type = w[1];
             const Point origin{length(number(w, 2)), length(number(w, 3))};
-            const int texts = whole(w, w.size() > 6 && isNumber(w[6]) && isNumber(w[5]) ? 6 : 5);
+            const int texts = whole(w, 6);   // after the pieces come flags, then how many texts and the net
             std::string signal;
             for (std::size_t i = 6; i < w.size(); ++i) if (!isNumber(w[i])) signal = w[i];
             const int net = signal.empty() ? 0 : std::max(0, m_board.findNet(signal));

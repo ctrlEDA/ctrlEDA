@@ -181,6 +181,7 @@ const char* const kSentences[] = {
     QT_TRANSLATE_NOOP("Findings", "Vias whose style is not in the file were left out."),
     QT_TRANSLATE_NOOP("Findings", "The board of %1 cannot be read: the file is damaged"),
     QT_TRANSLATE_NOOP("Findings", "This is not a board of PADS, P-CAD or gEDA saved as text. PADS and P-CAD write one with File > Export or Save As, kind ASCII"),
+    QT_TRANSLATE_NOOP("Findings", "Filled areas without a net that cover pads of several nets were left out: they would join them."),
     QT_TRANSLATE_NOOP("Findings", "pad %1"),
     QT_TRANSLATE_NOOP("Findings", "track %1"),
     QT_TRANSLATE_NOOP("Findings", "via %1"),
