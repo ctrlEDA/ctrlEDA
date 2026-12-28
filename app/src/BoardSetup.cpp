@@ -23,7 +23,10 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 
+#include "ctrleda/core/SchCheck.h"
 #include "ctrleda/drc/Drc.h"
+#include "RulesPage.h"
+#include <QSpinBox>
 
 using namespace ctrleda::core;
 
@@ -107,6 +110,14 @@ BoardSetup::BoardSetup(const Board& board, QWidget* parent)
     row(maker, tr("Paste opening smaller than the pad by"), "paste_shrink", rules.pasteShrink, 0);
     row(maker, tr("Narrowest strip of solder mask"), "mask_bridge", rules.maskBridge, 0);
     row(maker, tr("Thickness of the paste stencil"), "stencil_thickness", rules.stencilThickness, 0);
+    row(maker, tr("Narrowest place in poured copper (0 = not checked)"), "min_connection", rules.minConnection, 0);
+    row(maker, tr("Silkscreen: least height of a text (0 = not checked)"), "min_text_height", rules.minTextHeight, 0);
+    row(maker, tr("Silkscreen: thinnest stroke of a text (0 = not checked)"), "min_text_pen", rules.minTextPen, 0);
+    auto* spokes = new QSpinBox(rulesPage);
+    spokes->setObjectName(QStringLiteral("min_spokes"));
+    spokes->setRange(0, 4);
+    spokes->setValue(rules.minSpokes);
+    maker->addRow(tr("Spokes that join a pad to its pour, at least"), spokes);
     for (const auto& [label, name, value] : {std::tuple<QString, const char*, double>{tr("Paste opening: least area ratio"), "paste_area_ratio", rules.pasteAreaRatio},
                                              std::tuple<QString, const char*, double>{tr("Paste opening: least width over stencil thickness"), "paste_aspect_ratio", rules.pasteAspectRatio}}) {
         auto* box = new QDoubleSpinBox(rulesPage);
@@ -230,6 +241,9 @@ BoardSetup::BoardSetup(const Board& board, QWidget* parent)
     });
     tabs->addTab(scrolled(classesPage), tr("Net Classes"));
 
+    m_custom = new RulesPage(board, tabs);
+    tabs->addTab(m_custom, tr("Rules with Conditions"));
+
     // ---- what the check reports ---------------------------------------------------
     auto* checksPage = new QWidget(tabs);
     auto* checksLayout = new QVBoxLayout(checksPage);
@@ -250,6 +264,29 @@ BoardSetup::BoardSetup(const Board& board, QWidget* parent)
         weight->setObjectName(QStringLiteral("weight_") + QString::fromLatin1(known.type));
         weight->addItems({tr("Error"), tr("Warning"), tr("Ignore")});
         weight->setCurrentIndex(static_cast<int>(ctrleda::drc::severityOf(board, known.type)));
+        m_checks->setCellWidget(at, 1, weight);
+    }
+    // Those of the schematic after them.
+    const auto heading = [this](const QString& text) {
+        const int at = m_checks->rowCount();
+        m_checks->insertRow(at);
+        auto* title = new QTableWidgetItem(text);
+        QFont bold = title->font();
+        bold.setBold(true);
+        title->setFont(bold);
+        m_checks->setItem(at, 0, title);
+    };
+    heading(tr("Schematic"));
+    for (const SchCheckType& known : schematicCheckTypes()) {
+        const int at = m_checks->rowCount();
+        m_checks->insertRow(at);
+        auto* meaning = new QTableWidgetItem(tr(known.meaning));
+        meaning->setData(Qt::UserRole, QString::fromLatin1(known.type));
+        m_checks->setItem(at, 0, meaning);
+        auto* weight = new QComboBox(m_checks);
+        weight->setObjectName(QStringLiteral("weight_") + QString::fromLatin1(known.type));
+        weight->addItems({tr("Error"), tr("Warning"), tr("Ignore")});
+        weight->setCurrentIndex(static_cast<int>(schematicSeverityOf(rules, known.type)));
         m_checks->setCellWidget(at, 1, weight);
     }
     checksLayout->addWidget(m_checks);
@@ -419,6 +456,15 @@ Rules BoardSetup::rules(QString* problem) const {
     rules.pasteShrink = value("paste_shrink");
     rules.maskBridge = value("mask_bridge");
     rules.stencilThickness = value("stencil_thickness");
+    rules.minConnection = value("min_connection");
+    rules.minTextHeight = value("min_text_height");
+    rules.minTextPen = value("min_text_pen");
+    if (const auto* spokes = findChild<QSpinBox*>(QStringLiteral("min_spokes"))) rules.minSpokes = spokes->value();
+    try {
+        setCustomRules(rules, m_custom->text().toStdString());
+    } catch (const std::exception& error) {
+        if (problem) *problem = tr("The rules cannot be read: %1").arg(QString::fromUtf8(error.what()));
+    }
     rules.pasteAreaRatio = length(QStringLiteral("paste_area_ratio"))->value();
     rules.pasteAspectRatio = length(QStringLiteral("paste_aspect_ratio"))->value();
     rules.layerUse.clear();
@@ -477,6 +523,11 @@ Rules BoardSetup::rules(QString* problem) const {
         if (chosen != known.severity) {
             rules.severity[known.type] = chosen;
         }
+    }
+    for (const SchCheckType& known : schematicCheckTypes()) {
+        const QComboBox* weight = weightOf(QString::fromLatin1(known.type));
+        const Severity chosen = static_cast<Severity>(weight ? weight->currentIndex() : static_cast<int>(known.severity));
+        if (chosen != known.severity) rules.severity[known.type] = chosen;
     }
     return rules;
 }

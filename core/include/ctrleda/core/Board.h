@@ -269,6 +269,14 @@ struct Via {
     // A number that stays with the via when it is moved, for what holds on to it (the end of a
     // dimension). 0: none yet; given when something first holds on to the via.
     int id = 0;
+    // Laid by a stitching of this name (Board::stitchings), which lays it anew; empty for every other via.
+    std::string stitching = {};
+    // Drilled out again from one side after plating, so that no stub is left on a fast signal: the diameter of that
+    // drill (0 = not), whether it comes from the back, and the last copper layer it goes through.
+    Coord backDrill = 0;
+    bool backDrillFromBack = true;
+    int backDrillTo = 0;
+    bool operator==(const Via&) const = default;
 };
 
 // Poured copper: an area of one layer filled with copper of one net, kept
@@ -305,6 +313,9 @@ struct Zone {
     bool hatched = false;
     Coord hatchWidth = fromMm(0.5);
     Coord hatchGap = fromMm(0.5);
+    // Copper that joins nothing, laid as separate dots over empty places so that the plating comes out even
+    // (thieving): `minWidth` is the size of a dot, `hatchGap` the way between two. It keeps `clearance` from everything.
+    bool thieving = false;
     double hatchAngle = 0;             // degrees the grid is turned (45 as KiCad's diagonal hatch)
     Coord edgeClearance = 0;           // from the edge of the board and its cutouts, at least: 0 = as the rules say
     std::vector<std::pair<Point, Point>> fill;  // worked out, not edited by hand
@@ -450,10 +461,21 @@ struct Rules {
     struct Excluded {
         std::string type;
         Point at;
+        std::string sheet = {};   // of a finding of the schematic: the sheet it is on
         bool operator==(const Excluded&) const = default;
     };
     std::vector<Excluded> excluded;
     std::vector<PairClearance> pairClearances;
+    // Rules with conditions, as text (see CustomRules.h), and the clearances between nets worked out from them:
+    // set both with setCustomRules().
+    std::string customRules;
+    std::vector<PairClearance> ruledClearances;
+    // The narrowest place poured copper may have between two of its parts, how many spokes at least join a pad with
+    // thermal relief, and the smallest text on the silkscreen (its height and its strokes); 0 = not checked.
+    Coord minConnection = 0;
+    int minSpokes = 2;
+    Coord minTextHeight = fromMm(0.8);
+    Coord minTextPen = fromMm(0.08);
     std::vector<NetClass> classes;
     // Findings whose weight differs from the usual one, by the type of finding.
     std::map<std::string, Severity> severity;
@@ -625,19 +647,29 @@ public:
     Coord clearanceAround(int a, int b, const Shape& shape, int layer) const;
     // The narrowest track allowed at a place.
     Coord minTrackWidthAt(Point where, int layer) const;
-    // The mask opening around a pad and the paste opening inside it: the pad's own value, then the
+    // The mask opening around a pad and the paste opening inside it: that of a rule with conditions, then the pad's own value, then the
     // footprint's, then the rules of the board.
-    Coord maskExpansionOf(const Footprint& footprint, const Pad& pad) const {
-        return pad.maskExpansion ? *pad.maskExpansion : footprint.maskExpansion ? *footprint.maskExpansion : rules.maskExpansion;
-    }
-    Coord pasteShrinkOf(const Footprint& footprint, const Pad& pad) const {
-        return pad.pasteShrink ? *pad.pasteShrink : footprint.pasteShrink ? *footprint.pasteShrink : rules.pasteShrink;
-    }
+    Coord maskExpansionOf(const Footprint& footprint, const Pad& pad) const;
+    Coord pasteShrinkOf(const Footprint& footprint, const Pad& pad) const;
     // A surface-mount pad gets paste unless it says not, or the opening would shrink to nothing.
     bool hasPaste(const Footprint& footprint, const Pad& pad) const {
         return pad.type == PadType::Smd && !pad.noPaste && 2 * pasteShrinkOf(footprint, pad) < std::min(pad.width, pad.height);
     }
     std::vector<RuleArea> ruleAreas;
+    // Vias that join the pours of a net all over the board or guard tracks (Stitch.h), laid anew by name.
+    struct Stitching {
+        std::string name;                  // "GND"
+        std::string net;
+        Coord pitch = fromMm(5);
+        Coord diameter = 0, drill = 0;     // 0: as the vias of the net
+        enum class Pattern { Grid, Staggered, Random };
+        Pattern pattern = Pattern::Staggered;
+        std::vector<Point> area;           // empty: the whole board
+        std::vector<std::string> guarded;  // rows beside the tracks of these nets (names or patterns) instead
+        Coord gap = 0;                     // of a guard: copper of the via to the track; 0 = the clearance
+        bool operator==(const Stitching&) const = default;
+    };
+    std::vector<Stitching> stitchings;
     // A number no group of footprints or drawings has yet.
     int freeGroup() const;
     // Groups in groups: a group whose number is here lies in the group it points to. A footprint, track,
@@ -780,6 +812,11 @@ int viaFirstLayer(const Board& board, const Via& via);
 int viaLastLayer(const Board& board, const Via& via);
 bool viaIsThrough(const Board& board, const Via& via);
 bool viaOnLayer(const Board& board, const Via& via, int layer);
+// The copper layers it still has copper on: its span without what a back drill takes away.
+std::pair<int, int> viaCopperSpan(const Board& board, const Via& via);
+// Micro vias one on another from one copper layer to another, a via for each pair of neighbouring layers, in the size of
+// the rules. Throws std::invalid_argument when that cannot be.
+std::vector<Via> microViaStack(const Board& board, int net, Point at, int from, int to);
 // Makes a via join the layers from..to (either order); out of the board or one layer only throws
 // std::invalid_argument. The whole board gives a through via.
 void setViaLayers(const Board& board, Via& via, int from, int to);

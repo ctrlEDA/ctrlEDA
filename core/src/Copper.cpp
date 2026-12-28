@@ -121,9 +121,10 @@ std::vector<CopperItem> collectCopper(const Board& board, bool pours) {
         item.kind = CopperItem::Kind::Via;
         item.net = via.net;
         item.layer = -1;
-        if (!viaIsThrough(board, via)) {
-            item.firstLayer = viaFirstLayer(board, via);
-            item.lastLayer = viaLastLayer(board, via);
+        if (!viaIsThrough(board, via) || via.backDrill > 0) {
+            const auto [first, last] = viaCopperSpan(board, via);
+            item.firstLayer = first;
+            item.lastLayer = last;
         }
         item.shape = Shape::circle(toVec(via.position), static_cast<double>(via.diameter) / 2);
         item.index = static_cast<int>(v);

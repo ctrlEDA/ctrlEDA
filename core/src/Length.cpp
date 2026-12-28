@@ -20,6 +20,54 @@ double netLength(const Board& board, int net) {
     return length;
 }
 
+double delayPerMm(const Board& board, int layer, Coord width) {
+    constexpr double kPerMm = 1000.0 / 299.792458;  // ps for a millimetre in air
+    const TrackSurround around = trackSurround(board, layer);
+    const double epsilon = around.epsilon > 0 ? around.epsilon : 4.5;
+    if (around.stripline) return kPerMm * std::sqrt(epsilon);
+    // A microstrip: part of its field is in the air over it.
+    const double h = static_cast<double>(around.height > 0 ? around.height : board.thickness), w = std::max(1.0, static_cast<double>(width));
+    double effective = (epsilon + 1) / 2 + (epsilon - 1) / 2 / std::sqrt(1 + 12 * h / w);
+    if (w < h) effective += (epsilon - 1) / 2 * 0.04 * (1 - w / h) * (1 - w / h);
+    return kPerMm * std::sqrt(effective);
+}
+
+double netDelay(const Board& board, int net) {
+    std::map<std::pair<int, Coord>, double> per;
+    double delay = 0;
+    for (const Track& track : board.tracks) {
+        if (track.net != net || track.teardrop) continue;
+        const auto [known, added] = per.try_emplace({track.layer, track.width}, 0.0);
+        if (added) known->second = delayPerMm(board, track.layer, track.width);
+        delay += trackLength(track) / 1e6 * known->second;
+    }
+    // Vias: from the highest to the lowest layer a track of the net meets them on.
+    const std::vector<Board::StackLayer> stack = stackupOf(board);
+    std::vector<double> depth;   // of the middle of each copper layer
+    double down = 0, weighed = 0, dielectric = 0;
+    for (const Board::StackLayer& layer : stack) {
+        const double t = static_cast<double>(layer.thickness);
+        if (layer.copper) depth.push_back(down + t / 2);
+        else weighed += layer.epsilon * t, dielectric += t;
+        down += t;
+    }
+    const double through = 1000.0 / 299.792458 * std::sqrt(dielectric > 0 ? weighed / dielectric : 4.5);
+    for (const Via& via : board.vias) {
+        if (via.net != net) continue;
+        int high = -1, low = -1;
+        for (const Track& track : board.tracks) {
+            if (track.net != net || track.teardrop || !viaOnLayer(board, via, track.layer)) continue;
+            const double reach = static_cast<double>(via.diameter) / 2;
+            const auto near = [&](Point p) { return std::hypot(static_cast<double>(p.x - via.position.x), static_cast<double>(p.y - via.position.y)) <= reach; };
+            if (!near(track.a) && !near(track.b)) continue;
+            high = high < 0 ? track.layer : std::min(high, track.layer);
+            low = std::max(low, track.layer);
+        }
+        if (high >= 0 && low > high && low < static_cast<int>(depth.size())) delay += (depth[static_cast<std::size_t>(low)] - depth[static_cast<std::size_t>(high)]) / 1e6 * through;
+    }
+    return delay;
+}
+
 std::vector<DiffPair> findDiffPairs(const Board& board) {
     // The endings of the two halves, the longer ones first so that "DP" is not taken for "P".
     static const std::pair<const char*, const char*> endings[] = {{"_DP", "_DM"}, {"_D+", "_D-"}, {"DP", "DM"}, {"D+", "D-"}, {"_P", "_N"},

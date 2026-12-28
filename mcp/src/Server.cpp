@@ -42,6 +42,7 @@
 #include "ctrleda/core/OutlineFont.h"
 #include "ctrleda/io/Stl.h"
 #include "ctrleda/io/View3d.h"
+#include "ctrleda/core/Stitch.h"
 #include "ctrleda/core/Zones.h"
 #include "ctrleda/drc/Drc.h"
 #include "ctrleda/io/BoardFile.h"
@@ -54,6 +55,8 @@
 #include "ctrleda/core/PowerLoss.h"
 #include "ctrleda/io/Outputs.h"
 #include "ctrleda/io/SheetLayout.h"
+#include "ctrleda/core/CustomRules.h"
+#include "ctrleda/core/SchCheck.h"
 #include "ctrleda/io/Simulation.h"
 #include "ctrleda/io/EagleImport.h"
 #include "ctrleda/io/EasyEdaImport.h"
@@ -106,6 +109,12 @@ struct Tool {
     bool edits = false;                 // changes the board: an undo step is recorded
     std::function<json(const json&)> call;
 };
+
+std::string constraintNames() {
+    std::string names;
+    for (const ConstraintType& type : constraintTypes()) names += (names.empty() ? "" : ", ") + std::string(type.type);
+    return names;
+}
 
 json num(const std::string& description) { return {{"type", "number"}, {"description", description}}; }
 json choice(const std::string& description, const std::vector<std::string>& values) {
@@ -1240,7 +1249,9 @@ struct Server::Impl {
                       {"micro_via_diameter", toMm(r.microViaDiameter)}, {"micro_via_drill", toMm(r.microViaDrill)}, {"vias_covered", r.viasCovered},
                       {"mask_expansion", toMm(r.maskExpansion)}, {"paste_shrink", toMm(r.pasteShrink)}, {"mask_bridge", toMm(r.maskBridge)},
                       {"stencil_thickness", toMm(r.stencilThickness)}, {"paste_area_ratio", r.pasteAreaRatio}, {"paste_aspect_ratio", r.pasteAspectRatio},
+                      {"min_connection", toMm(r.minConnection)}, {"min_spokes", r.minSpokes}, {"min_text_height", toMm(r.minTextHeight)}, {"min_text_pen", toMm(r.minTextPen)},
                       {"excluded", r.excluded.size()}};
+        if (!r.customRules.empty()) rules["custom_rules"] = r.customRules;
         if (!r.pairClearances.empty()) {
             rules["pair_clearances"] = json::array();
             for (const PairClearance& rule : r.pairClearances) rules["pair_clearances"].push_back({{"a", rule.a}, {"b", rule.b}, {"clearance", toMm(rule.clearance)}});
@@ -1273,6 +1284,7 @@ struct Server::Impl {
         for (const drc::CheckType& known : drc::checkTypes()) {
             checks[known.type] = severityName(drc::severityOf(board, known.type));
         }
+        for (const SchCheckType& known : schematicCheckTypes()) checks[known.type] = severityName(schematicSeverityOf(board.rules, known.type));
         rules["checks"] = checks;
         return rules;
     }
@@ -1786,6 +1798,13 @@ struct Server::Impl {
                             {"description", "The blind and buried vias the maker drills, each as its first and last copper layer, e.g. [[\"F.Cu\", \"In1.Cu\"], [\"In1.Cu\", \"In2.Cu\"]]. "
                                             "The autorouter uses them besides through vias; the rule check reports a via that joins other layers. [] = any (the autorouter lays through vias only)."}}},
              {"layer_use", {{"type", "object"}, {"description", "What each copper layer is for when autorouting, by layer name: 'any', 'horizontal' (tracks left-right; the other way costs double), 'vertical', 'power' (signals only when there is no other way) or 'plane' (no tracks at all, only vias pass; for a layer with a pour of GND or a supply, so that no signal cuts it). Example: {\"F.Cu\": \"horizontal\", \"B.Cu\": \"vertical\", \"In1.Cu\": \"power\"}"}}},
+             {"custom_rules", str("Rules with conditions in the language of KiCad's custom rules (.kicad_dru), in place of all there are; an empty text takes them away. The last rule that fits has the say. "
+                                  "Example: (rule \"mains\" (condition \"A.NetClass == 'HV' && B.NetClass != 'HV'\") (constraint creepage (min 6mm)) (constraint clearance (min 3mm))). Constraints: " + constraintNames())},
+             {"custom_rules_file", str("Path of a .kicad_dru file to take the rules from")},
+             {"min_connection", num("Narrowest place poured copper may have between two of its parts; 0 = not checked")},
+             {"min_spokes", num("How many spokes at least join a pad with thermal relief to the pour. Default 2")},
+             {"min_text_height", num("Least height of a text on the silkscreen; 0 = not checked. Default 0.8")},
+             {"min_text_pen", num("Thinnest stroke of a text on the silkscreen; 0 = not checked. Default 0.08")},
              {"checks", {{"type", "object"}, {"description", "Kind of finding to error, warning or ignore, for example {\"silk_over_pad\": \"ignore\"}"}}}},
             {}, true, [this](const json& args) {
                 Rules r = board.rules;
@@ -1830,6 +1849,17 @@ struct Server::Impl {
                 set("paste_shrink", r.pasteShrink, true);
                 set("mask_bridge", r.maskBridge, true);
                 set("stencil_thickness", r.stencilThickness, true);
+                set("min_connection", r.minConnection, true);
+                set("min_text_height", r.minTextHeight, true);
+                set("min_text_pen", r.minTextPen, true);
+                if (args.contains("min_spokes")) r.minSpokes = std::clamp(whole(args, "min_spokes", 2), 0, 4);
+                if (args.contains("custom_rules") || args.contains("custom_rules_file")) {
+                    try {
+                        setCustomRules(r, args.contains("custom_rules_file") ? io::readTextFile(text(args, "custom_rules_file")) : text(args, "custom_rules"));
+                    } catch (const std::exception& error) {
+                        throw ToolError(std::string("The rules cannot be read: ") + error.what());
+                    }
+                }
                 for (const auto& [key, value] : {std::pair<const char*, double*>{"paste_area_ratio", &r.pasteAreaRatio}, std::pair<const char*, double*>{"paste_aspect_ratio", &r.pasteAspectRatio}}) {
                     if (!args.contains(key)) continue;
                     if (number(args, key) <= 0 || number(args, key) > 10) throw ParamError(std::string("'") + key + "' must be more than 0 and 10 at most");
@@ -1878,13 +1908,15 @@ struct Server::Impl {
                         throw ParamError("'checks' must be an object");
                     }
                     for (const auto& [type, weight] : args["checks"].items()) {
-                        const auto& known = drc::checkTypes();
-                        const auto found = std::find_if(known.begin(), known.end(), [&](const drc::CheckType& c) { return type == c.type; });
+                        // A check of the board or one of the schematic: each has its usual weight.
+                        std::optional<Severity> usual;
+                        for (const drc::CheckType& c : drc::checkTypes()) if (type == c.type) usual = c.severity;
+                        for (const auto& c : schematicCheckTypes()) if (type == c.type) usual = c.severity;
                         const std::string name = weight.is_string() ? weight.get<std::string>() : std::string();
-                        if (found == known.end() || (name != "error" && name != "warning" && name != "ignore")) {
+                        if (!usual || (name != "error" && name != "warning" && name != "ignore")) {
                             throw ToolError("'" + type + "' is not a kind of finding, or its weight is not error, warning or ignore");
                         }
-                        if (parseSeverity(name) == found->severity) {
+                        if (parseSeverity(name) == *usual) {
                             r.severity.erase(type);
                         } else {
                             r.severity[type] = parseSeverity(name);
@@ -3357,10 +3389,25 @@ struct Server::Impl {
             {{"net", str("Name of the net")}, {"x", num("X in mm")}, {"y", num("Y in mm")},
              {"from_layer", str("First copper layer it joins, for example F.Cu. With to_layer; leave both out for a via through the board.")},
              {"to_layer", str("Last copper layer it joins, for example In1.Cu")},
+             {"stacked", boolean("With from_layer and to_layer: micro vias one on another, one for each pair of neighbouring layers, in the micro via size of the rules")},
+             {"back_drill", num("Diameter in mm of a second drilling that takes the stub away (back drill); wider than the hole")},
+             {"back_drill_from", {{"type", "string"}, {"enum", {"back", "front"}}, {"description", "Side the second drill comes from. Default back."}}},
+             {"back_drill_to", str("The last copper layer the back drill takes away, for example In3.Cu when the signal leaves on In2.Cu")},
              {"locked", boolean("Lock it: it stays when the board is unrouted. Default false.")}},
             {"net", "x", "y"}, true, [this](const json& args) {
                 const int net = netOf(text(args, "net"));
                 const Point at{fromMm(number(args, "x")), fromMm(number(args, "y"))};
+                if (args.value("stacked", false)) {
+                    if (!args.contains("from_layer") || !args.contains("to_layer")) throw ToolError("A stack needs from_layer and to_layer");
+                    try {
+                        std::vector<Via> stack = microViaStack(board, net, at, layerOf(text(args, "from_layer")), layerOf(text(args, "to_layer")));
+                        for (Via& via : stack) via.locked = args.value("locked", false);
+                        board.vias.insert(board.vias.end(), stack.begin(), stack.end());
+                        return json{{"vias", board.vias.size()}, {"stacked", stack.size()}};
+                    } catch (const std::invalid_argument& error) {
+                        throw ToolError(std::string("This stack cannot be: ") + error.what());
+                    }
+                }
                 const auto [viaDiameter, viaDrill] = board.viaSizeAt(net, at);
                 Via via{net, at, viaDiameter, viaDrill, args.value("locked", false)};
                 if (args.contains("from_layer") != args.contains("to_layer")) throw ToolError("Give both from_layer and to_layer, or neither");
@@ -3372,6 +3419,13 @@ struct Server::Impl {
                     }
                 }
                 sizeIfMicro(board, via);
+                if (args.contains("back_drill")) {
+                    if (!args.contains("back_drill_to")) throw ToolError("back_drill needs back_drill_to, the last copper layer it takes away");
+                    via.backDrill = length(args, "back_drill");
+                    via.backDrillFromBack = args.value("back_drill_from", std::string("back")) != "front";
+                    via.backDrillTo = layerOf(text(args, "back_drill_to"));
+                    if (via.backDrill <= via.drill) throw ToolError("A back drill is wider than the hole of the via");
+                }
                 board.vias.push_back(via);
                 if (!viaIsThrough(board, via)) {
                     return json{{"vias", board.vias.size()}, {"layers", {board.layerName(viaFirstLayer(board, via)), board.layerName(viaLastLayer(board, via))}}};
@@ -3394,6 +3448,7 @@ struct Server::Impl {
             {"priority", integer("Pours on one layer that overlap: the higher number is poured first and keeps its copper. Default 0.")},
             {"keep_islands", boolean("Keep pieces joined to nothing of the net (a logo, a shield). Default false.")},
             {"hatched", boolean("A grid of strokes instead of solid copper")},
+            {"thieving", boolean("Separate dots that join nothing, for even plating: min_width is the size of a dot, hatch_gap the way between two")},
             {"hatch_width", num("Width of the hatch strokes in mm. Default 0.5.")},
             {"hatch_gap", num("Openings between the hatch strokes in mm. Default 0.5.")},
             {"hatch_angle", num("Degrees the hatch grid is turned, e.g. 45. Default 0.")},
@@ -3415,6 +3470,7 @@ struct Server::Impl {
                 zone.priority = static_cast<int>(priority);
             }
             if (args.contains("keep_islands")) zone.keepIslands = args["keep_islands"].get<bool>();
+            if (args.contains("thieving")) zone.thieving = args["thieving"].get<bool>();
             if (args.contains("hatched")) zone.hatched = args["hatched"].get<bool>();
             if (args.contains("hatch_width")) zone.hatchWidth = std::max<Coord>(fromMm(0.05), length(args, "hatch_width"));
             if (args.contains("hatch_gap")) zone.hatchGap = std::max<Coord>(fromMm(0.05), length(args, "hatch_gap"));
@@ -3472,6 +3528,78 @@ struct Server::Impl {
                 board.zones[static_cast<std::size_t>(index)] = zone;
                 fillZones(board);
                 return summary()["zones"];
+            }});
+
+        add("vias_stitch", {"Vias that join the pours of a net on several layers all over the board (stitching), or rows of vias beside the tracks of "
+                            "other nets (a guard). They keep every clearance and stand only where the pours of the net lie on two layers. A stitching "
+                            "has a name and is kept with the board: called again with that name its vias are laid anew. Pour the net on two layers first.",
+            {{"name", str("Name of the stitching. Default: the net.")}, {"net", str("Net of the vias, for example GND")},
+             {"pitch", num("Way between two vias in mm. Default 5. A twentieth of the shortest wavelength is usual.")},
+             {"pattern", {{"type", "string"}, {"enum", {"grid", "staggered", "random"}}, {"description", "Default staggered"}}},
+             {"diameter", num("Diameter of a via in mm. Default: as the vias of the net.")}, {"drill", num("Drill in mm. Default: as the vias of the net.")},
+             {"area", {{"type", "array"}, {"description", "Corners [x, y] in mm of the area. Default the whole board."}, {"items", {{"type", "array"}, {"items", {{"type", "number"}}}}}}},
+             {"guard", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Nets (or patterns such as CLK*) whose tracks get a row of vias on both sides, instead of vias all over"}}},
+             {"gap", num("Of a guard: gap in mm between a via and the track. Default the clearance.")},
+             {"remove", boolean("Take the stitching of that name away")}, {"again", boolean("Lay all stitchings of the board anew")}},
+            {}, true, [this](const json& args) {
+                const auto list = [this] {
+                    json all = json::array();
+                    for (const Board::Stitching& how : board.stitchings) {
+                        all.push_back({{"name", how.name}, {"net", how.net}, {"pitch", toMm(how.pitch)},
+                                       {"vias", std::count_if(board.vias.begin(), board.vias.end(), [&](const Via& via) { return via.stitching == how.name; })}});
+                    }
+                    return json{{"stitchings", all}};
+                };
+                fillZones(board);
+                if (args.value("again", false)) {
+                    stitchAll(board);
+                    fillZones(board);
+                    return list();
+                }
+                const std::string name = args.contains("name") ? text(args, "name") : args.contains("net") ? text(args, "net") : std::string{};
+                if (name.empty()) return list();
+                const auto old = std::find_if(board.stitchings.begin(), board.stitchings.end(), [&](const Board::Stitching& how) { return how.name == name; });
+                if (args.value("remove", false)) {
+                    if (old == board.stitchings.end()) throw ToolError("There is no stitching called " + name);
+                    removeStitching(board, name);
+                    board.stitchings.erase(old);
+                    fillZones(board);
+                    return list();
+                }
+                Board::Stitching how = old != board.stitchings.end() ? *old : Board::Stitching{};
+                how.name = name;
+                if (args.contains("net")) how.net = text(args, "net");
+                if (how.net.empty() || board.findNet(how.net) <= 0) throw ToolError("The stitching needs the name of a net of the board");
+                if (args.contains("pitch")) how.pitch = std::max(fromMm(0.3), length(args, "pitch"));
+                if (args.contains("diameter")) how.diameter = length(args, "diameter");
+                if (args.contains("drill")) how.drill = length(args, "drill");
+                if (args.contains("gap")) how.gap = length(args, "gap");
+                if (args.contains("pattern")) {
+                    const std::string pattern = text(args, "pattern");
+                    if (pattern != "grid" && pattern != "staggered" && pattern != "random") throw ParamError("'pattern' must be grid, staggered or random");
+                    how.pattern = pattern == "grid" ? Board::Stitching::Pattern::Grid : pattern == "random" ? Board::Stitching::Pattern::Random : Board::Stitching::Pattern::Staggered;
+                }
+                if (args.contains("guard")) {
+                    how.guarded.clear();
+                    for (const json& net : args["guard"]) if (net.is_string()) how.guarded.push_back(net.get<std::string>());
+                }
+                if (args.contains("area")) {
+                    how.area.clear();
+                    for (const json& p : args["area"]) {
+                        if (!p.is_array() || p.size() != 2 || !p[0].is_number() || !p[1].is_number()) throw ParamError("Every point must be [x, y]");
+                        how.area.push_back({fromMm(p[0].get<double>()), fromMm(p[1].get<double>())});
+                    }
+                }
+                if (how.diameter > 0 && how.drill > 0 && how.drill >= how.diameter) throw ToolError("The drill must be smaller than the via");
+                if (stitch(board, how) == 0) {
+                    std::set<int> layers;
+                    for (const Zone& zone : board.zones) if (zone.net == board.findNet(how.net) && !zone.filled.empty()) layers.insert(zone.layer);
+                    if (layers.size() < 2) throw ToolError("Vias of " + how.net + " have nothing to join: pour it on two copper layers first (zone_add)");
+                }
+                if (old != board.stitchings.end()) *old = how;
+                else board.stitchings.push_back(how);
+                fillZones(board);
+                return list();
             }});
 
         add("zone_remove", {"Remove a zone of poured copper, by its index in board_info.",
@@ -3915,7 +4043,7 @@ struct Server::Impl {
 
         add("drc_exclude", {"Mark a finding of the rule check as looked at and in order: it is not reported again. A finding is "
                             "known by its kind and its place. 'clear' forgets every exclusion.",
-            {{"type", str("Kind of the finding, as drc_check gives it")},
+            {{"type", str("Kind of the finding, as drc_check or sch_info gives it")},
              {"x", num("X of the finding in mm, as drc_check gives it in 'at'")}, {"y", num("Y of the finding")},
              {"clear", boolean("Forget every exclusion: all findings are reported again")}},
             {}, true, [this](const json& args) {
@@ -3925,6 +4053,11 @@ struct Server::Impl {
                 }
                 const std::string type = text(args, "type");
                 const Point at = {fromMm(number(args, "x")), fromMm(number(args, "y"))};
+                for (const SchProblem& problem : checkSchematicOf(board, library.empty() ? SchLibrary{} : SchLibrary{&symbols, &library}, io::outsideFrames(board.schematic))) {
+                    if (problem.type != type || std::abs(problem.at.x - at.x) > 10'000 || std::abs(problem.at.y - at.y) > 10'000) continue;
+                    board.rules.excluded.push_back({type, problem.at, problem.sheet});
+                    return json{{"excluded", board.rules.excluded.size()}};
+                }
                 const drc::Report report = drc::check(board);
                 const bool found = std::any_of(report.violations.begin(), report.violations.end(), [&](const drc::Violation& v) {
                     return v.type == type && std::abs(v.at.x - at.x) <= 10'000 && std::abs(v.at.y - at.y) <= 10'000;
@@ -6057,7 +6190,7 @@ struct Server::Impl {
                 }
                 // Nets and problems are those of the whole drawing, all sheets together.
                 SchConnectivity connectivity = findSchematicNets(board.schematic);
-                for (SchProblem& problem : io::outsideFrames(board.schematic)) connectivity.problems.push_back(std::move(problem));
+                connectivity.problems = checkSchematicOf(board, library.empty() ? SchLibrary{} : SchLibrary{&symbols, &library}, io::outsideFrames(board.schematic));
                 json nets = json::array();
                 for (const SchNet& net : connectivity.nets) {
                     json pins = json::array();
@@ -6068,7 +6201,7 @@ struct Server::Impl {
                 }
                 json problems = json::array();
                 for (const SchProblem& problem : connectivity.problems) {
-                    json entry = {{"type", problem.type}, {"message", problem.message}, {"at", mmPoint(problem.at)}};
+                    json entry = {{"type", problem.type}, {"severity", problem.warning ? "warning" : "error"}, {"message", problem.message}, {"at", mmPoint(problem.at)}};
                     if (!problem.sheet.empty()) entry["sheet"] = problem.sheet;
                     problems.push_back(entry);
                 }

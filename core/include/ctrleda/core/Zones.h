@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ctrleda/core/Board.h"
+#include "ctrleda/core/Copper.h"
 
 namespace ctrleda::core {
 
@@ -34,5 +35,23 @@ std::vector<ZoneArea> zoneAreas(const Zone& zone);
 // into upright strips that wide, so that none has many corners (for the 3D view, which cuts them into
 // triangles).
 std::vector<std::vector<Point>> zoneSurfaces(const Zone& zone, Coord strip = 0);
+
+// How a pour joins a pad of its net: as the zone says, or a rule with conditions (see CustomRules.h).
+struct PadJoin {
+    Zone::PadConnection how = Zone::PadConnection::Solid;
+    Coord gap = 0, spoke = 0;
+};
+PadJoin padJoinOf(const Board& board, std::size_t zone, const CopperItem& pad);
+
+// Whether a point is on the poured copper of a zone (by its outlines, `filled`).
+bool onPour(const Zone& zone, Point at);
+
+// The places where poured copper is narrower than `least` between two parts of it that are both wider.
+struct Neck {
+    Point at;
+    double width = 0;
+};
+// `pads`: the middles of pads joined by thermal spokes; the spokes are not what is looked for.
+std::vector<Neck> narrowPlaces(const Zone& zone, Coord least, const std::vector<Point>& pads = {});
 
 }  // namespace ctrleda::core

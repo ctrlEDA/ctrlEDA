@@ -14,6 +14,9 @@ add_library(ctrleda_ui STATIC
   src/SchematicView.cpp
   src/BoardSetup.h
   src/BoardSetup.cpp
+  src/RulesPage.cpp
+  src/Stitchings.cpp
+  src/RulesPage.h
   src/LengthBox.cpp
   src/GerberViewer.h
   src/GerberViewer.cpp

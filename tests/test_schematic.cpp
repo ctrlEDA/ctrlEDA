@@ -17,6 +17,7 @@
 #include "ctrleda/io/KicadImport.h"
 #include "ctrleda/io/Outputs.h"
 #include "ctrleda/io/SheetLayout.h"
+#include "ctrleda/core/SchCheck.h"
 #include "ctrleda/io/Simulation.h"
 #include "helpers.h"
 
@@ -3121,4 +3122,86 @@ TEST_CASE("A bus and its signals stay joined when one of them goes to a new shee
     REQUIRE(split.sheets.size() == 1);
     CHECK(pinsOfNets(root) == before);
     CHECK(io::outsideFrames(root).empty());
+}
+
+TEST_CASE("The check of a schematic tells what KiCad's tells: units, names, pins that do not go together", "[schematic][check]") {
+    SymbolDef gate;
+    gate.name = "GATE", gate.prefix = "U", gate.units = 3, gate.footprint = "DIP";
+    for (int unit = 1; unit <= 2; ++unit) {
+        gate.pins.push_back({std::to_string(unit * 2 - 1), "A", {0, 0}, 0, kSchematicGrid, false, PinType::Input, unit});
+        gate.pins.push_back({std::to_string(unit * 2), "Y", {fromMm(10.16), 0}, 180, kSchematicGrid, false, unit == 1 ? PinType::Output : PinType::TriState, unit});
+    }
+    gate.pins.push_back({"14", "VCC", {0, 0}, 0, kSchematicGrid, false, PinType::PowerIn, 3});
+    std::map<std::string, SymbolDef> symbols{{"GATE", gate}};
+    Schematic sheet;
+    const auto place = [&](int unit, const std::string& reference, double y) {
+        SchSymbol symbol = makeSchSymbol(sheet, gate, unit);
+        symbol.reference = reference;
+        symbol.position = {0, fromMm(y)};
+        sheet.symbols.push_back(symbol);
+    };
+    place(1, "U1", 0), place(2, "U1", 25.4);
+    sheet.symbols[1].value = "other";
+    sheet.wires.push_back({{fromMm(10.16), 0}, {fromMm(10.16), fromMm(25.4)}});   // an output on a tri-state one
+    sheet.labels.push_back({"Enable", {0, 0}});
+    sheet.labels.push_back({"ENABLE", {0, fromMm(25.4)}});
+    sheet.noConnects.push_back({fromMm(50.8), fromMm(50.8)});
+    sheet.texts.push_back({"made ${WHEN}", {fromMm(50.8), 0}});
+    Board board;
+    board.schematic = sheet;
+    std::map<std::string, Footprint> footprints;
+    Footprint dip;
+    dip.name = "DIP";
+    for (const char* name : {"1", "2", "3", "4"}) { Pad pad; pad.name = name; dip.pads.push_back(pad); }
+    footprints["DIP"] = dip;
+    const auto found = [&](const std::string& type) {
+        const std::vector<SchProblem> all = checkSchematicOf(board, {&symbols, &footprints});
+        return std::count_if(all.begin(), all.end(), [&](const SchProblem& p) { return p.type == type; });
+    };
+    CHECK(found("unit_values") == 1);
+    CHECK(found("unit_missing_power") == 1);
+    CHECK(found("pin_conflict") == 1);
+    CHECK(found("similar_names") == 1);
+    CHECK(found("label_one_pin") == 2);
+    CHECK(found("no_connect_open") == 1);
+    CHECK(found("text_variable") == 1);
+    CHECK(found("pin_without_pad") == 0);   // the unit with pin 14 is not placed
+    CHECK(found("symbol_changed") == 0);
+    symbols["GATE"].pins[0].name = "IN";
+    CHECK(found("symbol_changed") == 0);   // looked at only when the rules ask for it
+    board.rules.severity["symbol_changed"] = Severity::Warning;
+    CHECK(found("symbol_changed") == 1);
+    footprints["DIP"].pads.pop_back();
+    CHECK(found("pin_without_pad") == 1);
+    // By the rules of the board: left out, looked at, or only odd.
+    board.rules.severity["unit_values"] = Severity::Ignore;
+    CHECK(found("unit_values") == 0);
+    const std::vector<SchProblem> all = checkSchematicOf(board, {&symbols, &footprints});
+    for (const SchProblem& p : all) {
+        if (p.type == "similar_names") CHECK(p.warning);
+        if (p.type == "pin_without_pad") CHECK_FALSE(p.warning);
+        if (p.type == "text_variable") board.rules.excluded.push_back({p.type, p.at, p.sheet});
+    }
+    CHECK(found("text_variable") == 0);
+
+    // A pin on two nets, a part without a number, a ground pin elsewhere, two buses that share nothing.
+    Schematic other;
+    SymbolDef chip;
+    chip.name = "CHIP", chip.prefix = "U";
+    chip.pins = {{"1", "GND", {0, 0}, 0, kSchematicGrid, false, PinType::PowerIn}, {"2", "GND", {0, fromMm(5.08)}, 0, kSchematicGrid, false, PinType::PowerIn}, {"1", "GND", {0, fromMm(10.16)}, 0, kSchematicGrid, false, PinType::PowerIn}};
+    SchSymbol u = makeSchSymbol(other, chip);
+    u.reference = "U7";
+    other.symbols = {u, u};
+    other.symbols[1].reference = "U?";
+    other.symbols[1].position = {fromMm(101.6), 0};
+    other.labels = {{"GND", {0, 0}, true}, {"RESET", {0, fromMm(5.08)}, true}, {"RESET", {0, fromMm(10.16)}, true}};
+    other.wires = {{{0, fromMm(50.8)}, {fromMm(25.4), fromMm(50.8)}, true}};
+    other.labels.push_back({"D[0..3]", {0, fromMm(50.8)}});
+    other.labels.push_back({"A[0..3]", {fromMm(25.4), fromMm(50.8)}});
+    const std::vector<SchProblem> odd = furtherSchematicProblems(other);
+    const auto has = [&](const std::string& type) { return std::count_if(odd.begin(), odd.end(), [&](const SchProblem& p) { return p.type == type; }); };
+    CHECK(has("pin_two_nets") == 1);
+    CHECK(has("not_annotated") == 1);
+    CHECK(has("ground_pin") >= 1);
+    CHECK(has("bus_no_shared") == 1);
 }

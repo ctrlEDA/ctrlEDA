@@ -12,6 +12,7 @@
 #include <cstring>
 
 #include "ctrleda/core/Checked.h"
+#include "ctrleda/core/CustomRules.h"
 #include "ctrleda/core/Zones.h"
 #include "ctrleda/io/SheetLayout.h"
 #include "ctrleda/io/Stl.h"
@@ -1137,10 +1138,16 @@ std::string writeBoard(const Board& board) {
             j["rules"]["layer_use"].push_back(use == LayerUse::Horizontal ? "horizontal" : use == LayerUse::Vertical ? "vertical" : use == LayerUse::Power ? "power" : use == LayerUse::Plane ? "plane" : "any");
         }
     }
+    if (!board.rules.customRules.empty()) j["rules"]["custom"] = board.rules.customRules;
+    if (board.rules.minConnection > 0) j["rules"]["min_connection"] = board.rules.minConnection;
+    if (board.rules.minSpokes != Rules().minSpokes) j["rules"]["min_spokes"] = board.rules.minSpokes;
+    if (board.rules.minTextHeight != Rules().minTextHeight) j["rules"]["min_text_height"] = board.rules.minTextHeight;
+    if (board.rules.minTextPen != Rules().minTextPen) j["rules"]["min_text_pen"] = board.rules.minTextPen;
     if (!board.rules.excluded.empty()) {
         j["rules"]["excluded"] = json::array();
         for (const Rules::Excluded& excluded : board.rules.excluded) {
             j["rules"]["excluded"].push_back({{"type", excluded.type}, {"at", point(excluded.at)}});
+            if (!excluded.sheet.empty()) j["rules"]["excluded"].back()["sheet"] = excluded.sheet;
         }
     }
     if (!board.rules.severity.empty()) {
@@ -1176,6 +1183,8 @@ std::string writeBoard(const Board& board) {
         if (via.locked) j["vias"].back()["locked"] = true;
         if (via.group != 0) j["vias"].back()["group"] = via.group;
         if (via.id > 0) j["vias"].back()["id"] = via.id;
+        if (!via.stitching.empty()) j["vias"].back()["stitching"] = via.stitching;
+        if (via.backDrill > 0) j["vias"].back()["back_drill"] = {{"diameter", via.backDrill}, {"from_back", via.backDrillFromBack}, {"to", board.layerName(via.backDrillTo)}};
         if (!viaIsThrough(board, via)) {
             j["vias"].back()["layers"] = {board.layerName(viaFirstLayer(board, via)), board.layerName(viaLastLayer(board, via))};
         }
@@ -1206,6 +1215,10 @@ std::string writeBoard(const Board& board) {
                 entry["hatch_width"] = zone.hatchWidth;
                 entry["hatch_gap"] = zone.hatchGap;
                 if (zone.hatchAngle != 0) entry["hatch_angle"] = zone.hatchAngle;
+            }
+            if (zone.thieving) {
+                entry["thieving"] = true;
+                entry["hatch_gap"] = zone.hatchGap;
             }
             if (zone.edgeClearance > 0) entry["edge_clearance"] = zone.edgeClearance;
             j["zones"].push_back(entry);
@@ -1244,6 +1257,19 @@ std::string writeBoard(const Board& board) {
         json entry = {{"name", group.name}, {"nets", group.nets}, {"tolerance", group.tolerance}};
         if (group.target > 0) entry["target"] = group.target;
         j["length_groups"].push_back(entry);
+    }
+    for (const Board::Stitching& how : board.stitchings) {
+        json entry = {{"name", how.name}, {"net", how.net}, {"pitch", how.pitch}};
+        if (how.diameter > 0) entry["diameter"] = how.diameter;
+        if (how.drill > 0) entry["drill"] = how.drill;
+        if (how.pattern != Board::Stitching::Pattern::Staggered) entry["pattern"] = how.pattern == Board::Stitching::Pattern::Grid ? "grid" : "random";
+        if (!how.guarded.empty()) entry["guarded"] = how.guarded;
+        if (how.gap > 0) entry["gap"] = how.gap;
+        if (!how.area.empty()) {
+            entry["area"] = json::array();
+            for (Point p : how.area) entry["area"].push_back(point(p));
+        }
+        j["stitchings"].push_back(entry);
     }
     if (board.teardrops) j["teardrops"] = true;
     if (!board.groupParents.empty()) {
@@ -1460,8 +1486,17 @@ Board readBoard(const std::string& text) {
                 const std::string use = entry.is_string() ? entry.get<std::string>() : std::string();
                 rules.layerUse.push_back(use == "horizontal" ? LayerUse::Horizontal : use == "vertical" ? LayerUse::Vertical : use == "power" ? LayerUse::Power : use == "plane" ? LayerUse::Plane : LayerUse::Any);
             }
+            try {
+                core::setCustomRules(rules, r.value("custom", std::string()));
+            } catch (const std::exception&) {
+                rules.customRules = r.value("custom", std::string());  // of a newer version: kept as they are, the rule check says so
+            }
+            rules.minConnection = std::max<Coord>(0, r.value("min_connection", Coord{0}));
+            rules.minSpokes = std::clamp(r.value("min_spokes", rules.minSpokes), 0, 4);
+            rules.minTextHeight = std::max<Coord>(0, r.value("min_text_height", rules.minTextHeight));
+            rules.minTextPen = std::max<Coord>(0, r.value("min_text_pen", rules.minTextPen));
             for (const json& entry : r.value("excluded", json::array())) {
-                if (entry.contains("type") && entry.contains("at")) rules.excluded.push_back({entry["type"].get<std::string>(), toPoint(entry["at"])});
+                if (entry.contains("type") && entry.contains("at")) rules.excluded.push_back({entry["type"].get<std::string>(), toPoint(entry["at"]), entry.value("sheet", std::string())});
             }
             if (r.contains("severity") && r["severity"].is_object()) {
                 for (const auto& [type, weight] : r["severity"].items()) {
@@ -1507,6 +1542,16 @@ Board readBoard(const std::string& text) {
                 const int from = board.findLayer(v["layers"][0].get<std::string>()), to = board.findLayer(v["layers"][1].get<std::string>());
                 if (from >= 0 && to >= 0 && from != to && from < board.copperLayers && to < board.copperLayers) setViaLayers(board, via, from, to);
             }
+            if (v.value("stitching", json("")).is_string()) via.stitching = v.value("stitching", std::string{});
+            if (v.contains("back_drill") && v["back_drill"].is_object()) {
+                const json& back = v["back_drill"];
+                const int to = back.value("to", json("")).is_string() ? board.findLayer(back.value("to", std::string{})) : -1;
+                if (to >= 0 && to < board.copperLayers && back.value("diameter", json(0)).is_number_integer() && back.value("diameter", Coord{0}) > 0) {
+                    via.backDrill = back.value("diameter", Coord{0});
+                    via.backDrillFromBack = back.value("from_back", json(true)).is_boolean() ? back.value("from_back", true) : true;
+                    via.backDrillTo = to;
+                }
+            }
             board.vias.push_back(via);
         }
         for (const json& z : j.value("zones", json::array())) {
@@ -1530,6 +1575,7 @@ Board readBoard(const std::string& text) {
             zone.clearance = z.value("clearance", json(0)).is_number_integer() ? std::max<Coord>(0, z.value("clearance", Coord{0})) : 0;
             zone.priority = z.value("priority", json(0)).is_number_integer() ? z.value("priority", 0) : 0;
             zone.hatched = z.value("hatched", json(false)).is_boolean() && z.value("hatched", false);
+            zone.thieving = z.value("thieving", json(false)).is_boolean() && z.value("thieving", false);
             if (z.value("hatch_width", json(0)).is_number_integer() && z.value("hatch_width", Coord{0}) > 0) zone.hatchWidth = z.value("hatch_width", Coord{0});
             if (z.value("hatch_gap", json(0)).is_number_integer() && z.value("hatch_gap", Coord{0}) > 0) zone.hatchGap = z.value("hatch_gap", Coord{0});
             if (z.value("hatch_angle", json(0)).is_number()) zone.hatchAngle = std::fmod(z.value("hatch_angle", 0.0), 360.0);
@@ -1595,6 +1641,25 @@ Board readBoard(const std::string& text) {
             if (entry.value("tolerance", json(0)).is_number_integer()) group.tolerance = std::max<Coord>(0, entry.value("tolerance", group.tolerance));
             if (entry.value("target", json(0)).is_number_integer()) group.target = std::max<Coord>(0, entry.value("target", Coord{0}));
             if (!group.name.empty() && !group.nets.empty() && board.findLengthGroup(group.name) < 0) board.lengthGroups.push_back(group);
+        }
+        for (const json& entry : j.value("stitchings", json::array())) {
+            if (!entry.is_object() || !entry.value("name", json()).is_string() || !entry.value("net", json()).is_string()) continue;
+            Board::Stitching how;
+            how.name = entry["name"].get<std::string>();
+            how.net = entry["net"].get<std::string>();
+            const auto size = [&](const char* key, Coord& into) {
+                if (entry.value(key, json(0)).is_number_integer() && entry.value(key, Coord{0}) > 0) into = entry.value(key, Coord{0});
+            };
+            size("pitch", how.pitch);
+            size("diameter", how.diameter);
+            size("drill", how.drill);
+            size("gap", how.gap);
+            const std::string pattern = entry.value("pattern", json("")).is_string() ? entry.value("pattern", std::string{}) : std::string{};
+            if (pattern == "grid") how.pattern = Board::Stitching::Pattern::Grid;
+            if (pattern == "random") how.pattern = Board::Stitching::Pattern::Random;
+            for (const json& net : entry.value("guarded", json::array())) if (net.is_string()) how.guarded.push_back(net.get<std::string>());
+            for (const json& p : entry.value("area", json::array())) how.area.push_back(toPoint(p));
+            if (!how.name.empty() && !how.net.empty()) board.stitchings.push_back(how);
         }
         board.teardrops = j.value("teardrops", false);
         for (const json& link : j.value("group_parents", json::array())) {

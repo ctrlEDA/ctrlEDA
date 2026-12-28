@@ -1179,6 +1179,31 @@ bool editVia(QWidget* parent, ctrleda::mcp::Session& session, int index) {
     locked->setObjectName(QStringLiteral("locked"));
     locked->setChecked(via.locked);
     general->addRow(locked);
+    // Micro vias one on another instead of one deeper via, and the second drilling that takes a stub away.
+    auto* stacked = new QCheckBox(tr("A stack of micro vias, one for each pair of neighbouring layers"), &window.dialog);
+    stacked->setObjectName(QStringLiteral("stacked"));
+    auto* backDrill = length(&window.dialog, "backDrill", via.backDrill, 0, 20);
+    backDrill->setSingleStep(0.05);
+    backDrill->setSpecialValueText(tr("none"));
+    auto* backSide = new QComboBox(&window.dialog);
+    backSide->setObjectName(QStringLiteral("backDrillSide"));
+    backSide->addItems({tr("from the back"), tr("from the front")});
+    backSide->setCurrentIndex(via.backDrillFromBack ? 0 : 1);
+    auto* backTo = new QComboBox(&window.dialog);
+    backTo->setObjectName(QStringLiteral("backDrillTo"));
+    for (int layer = 0; layer < board.copperLayers; ++layer) backTo->addItem(text(board.layerName(layer)));
+    backTo->setCurrentIndex(via.backDrill > 0 ? std::clamp(via.backDrillTo, 0, board.copperLayers - 1) : board.copperLayers - 1);
+    if (board.copperLayers > 2) {
+        general->addRow(stacked);
+        QFormLayout* back = window.page(tr("Back Drill"));
+        back->addRow(tr("Diameter"), backDrill);
+        back->addRow(tr("Side"), backSide);
+        back->addRow(tr("Last layer it takes away"), backTo);
+        back->addRow(new QLabel(tr("The hole is drilled out again, wider, so that no stub is left on a fast signal."), &window.dialog));
+    } else {
+        for (QWidget* widget : std::initializer_list<QWidget*>{stacked, backDrill, backSide, backTo}) widget->hide();
+    }
+    stacked->setEnabled(board.rules.microViaDiameter > 0 && board.rules.microViaDrill > 0);
     if (!window.run() || drill->value() >= diameter->value() || from->currentIndex() == to->currentIndex()) {
         return false;
     }
@@ -1189,6 +1214,16 @@ bool editVia(QWidget* parent, ctrleda::mcp::Session& session, int index) {
     changed.drill = fromMm(drill->value());
     changed.position = {fromMm(x->value()), fromMm(y->value())};
     changed.locked = locked->isChecked();
+    changed.backDrill = fromMm(backDrill->value());
+    changed.backDrillFromBack = backSide->currentIndex() == 0;
+    changed.backDrillTo = backTo->currentIndex();
+    if (stacked->isChecked()) {
+        std::vector<Via> stack = ctrleda::core::microViaStack(board, changed.net, changed.position, from->currentIndex(), to->currentIndex());
+        for (Via& one : stack) one.locked = changed.locked, one.group = changed.group;
+        stack.front().id = changed.id;
+        changed = stack.front();
+        board.vias.insert(board.vias.end(), stack.begin() + 1, stack.end());
+    }
     session.notify();
     return true;
 }
@@ -1400,6 +1435,10 @@ bool editZone(QWidget* parent, ctrleda::mcp::Session& session, int index, bool f
     auto* hatched = new QCheckBox(tr("Hatched: a grid of strokes instead of solid copper"), &window.dialog);
     hatched->setObjectName(QStringLiteral("hatched"));
     hatched->setChecked(zone.hatched);
+    auto* thieving = new QCheckBox(tr("Dots that join nothing, so that the plating comes out even (thieving)"), &window.dialog);
+    thieving->setObjectName(QStringLiteral("thieving"));
+    thieving->setChecked(zone.thieving);
+    thieving->setToolTip(tr("The narrowest copper is the size of a dot, the openings are the way between two"));
     auto* hatchWidth = length(&window.dialog, "hatchWidth", zone.hatchWidth, 0.1, 10);
     auto* hatchGap = length(&window.dialog, "hatchGap", zone.hatchGap, 0.1, 10);
     auto* hatchAngle = new QDoubleSpinBox(&window.dialog);
@@ -1412,13 +1451,16 @@ bool editZone(QWidget* parent, ctrleda::mcp::Session& session, int index, bool f
     auto* edgeClearance = length(&window.dialog, "edgeClearance", zone.edgeClearance, 0, 10);
     edgeClearance->setSpecialValueText(tr("as the rules say"));
     for (QDoubleSpinBox* box : {gap, spoke, minWidth, clearance, hatchWidth, hatchGap, edgeClearance}) box->setSingleStep(0.05);
-    const auto hatching = [hatchWidth, hatchGap, hatchAngle](bool on) {
+    const auto hatching = [hatched, thieving, hatchWidth, hatchGap, hatchAngle] {
+        const bool on = hatched->isChecked() && !thieving->isChecked();
+        hatched->setEnabled(!thieving->isChecked());
         hatchWidth->setEnabled(on);
-        hatchGap->setEnabled(on);
+        hatchGap->setEnabled(on || thieving->isChecked());
         hatchAngle->setEnabled(on);
     };
-    hatching(zone.hatched);
+    hatching();
     QObject::connect(hatched, &QCheckBox::toggled, hatchWidth, hatching);
+    QObject::connect(thieving, &QCheckBox::toggled, hatchWidth, hatching);
     fill->addRow(tr("Pads of the net"), pads);
     fill->addRow(tr("Gap around a pad"), gap);
     fill->addRow(tr("Width of a spoke"), spoke);
@@ -1428,6 +1470,7 @@ bool editZone(QWidget* parent, ctrleda::mcp::Session& session, int index, bool f
     fill->addRow(islands);
     fill->addRow(solid);
     fill->addRow(hatched);
+    fill->addRow(thieving);
     fill->addRow(tr("Width of the hatch strokes"), hatchWidth);
     fill->addRow(tr("Openings between them"), hatchGap);
     fill->addRow(tr("Angle of the grid"), hatchAngle);
@@ -1497,6 +1540,7 @@ bool editZone(QWidget* parent, ctrleda::mcp::Session& session, int index, bool f
     changed.keepIslands = islands->isChecked();
     changed.solid = solid->isChecked();
     changed.hatched = hatched->isChecked();
+    changed.thieving = thieving->isChecked();
     changed.hatchWidth = fromMm(hatchWidth->value());
     changed.hatchGap = fromMm(hatchGap->value());
     changed.hatchAngle = hatchAngle->value();

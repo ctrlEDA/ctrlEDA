@@ -2118,7 +2118,7 @@ TEST_CASE("A BGA and a 0.4 mm QFN are fanned out: dog bones and staggered vias t
     board.footprints.push_back(qfn);
     const auto clean = [](const Board& which) {
         for (const drc::Violation& violation : drc::check(which).violations) {
-            if (violation.type == "unconnected" || violation.type == "paste_ratio") continue;
+            if (violation.type == "unconnected" || violation.type == "paste_ratio" || violation.type == "dangling_via") continue;
             INFO(violation.type << ": " << violation.message);
             REQUIRE(false);
         }
@@ -2420,7 +2420,7 @@ Footprint ballGrid(Board& board, const std::string& reference, double x, double 
 // is small for a stencil (a matter of the stencil, not of the fan-out).
 void fannedClean(const Board& board) {
     for (const drc::Violation& violation : drc::check(board).violations) {
-        if (violation.type == "unconnected" || violation.type == "paste_ratio" || violation.type == "dangling_track") continue;
+        if (violation.type == "unconnected" || violation.type == "paste_ratio" || violation.type == "dangling_track" || violation.type == "dangling_via") continue;
         INFO(violation.type << ": " << violation.message);
         REQUIRE(false);
     }

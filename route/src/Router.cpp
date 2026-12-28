@@ -706,7 +706,7 @@ private:
     // once: finding the class of a net by its name for every pair of pieces was a good part of the run.
     core::Coord gapTo(int net, const CopperItem& item, int layer) const {
         if (m_areaClearances) return m_board.clearanceAround(net, item.net, item.shape, layer);
-        if (!m_board.rules.pairClearances.empty()) {
+        if (!m_board.rules.pairClearances.empty() || !m_board.rules.ruledClearances.empty()) {
             const auto key = std::minmax(net, item.net);
             const auto found = m_pairGap.find(key);
             if (found != m_pairGap.end()) return found->second;

@@ -6,9 +6,12 @@ add_library(ctrleda_core STATIC
   src/PinMap.cpp
   src/Board.cpp
   src/Copper.cpp
+  src/CustomRules.cpp
   src/Zones.cpp
+  src/Stitch.cpp
   src/Schematic.cpp
   src/SchEdit.cpp
+  src/SchCheck.cpp
   src/SheetObjects.cpp
   src/Length.cpp
   src/StrokeFont.cpp

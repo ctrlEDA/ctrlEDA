@@ -10,6 +10,12 @@ namespace ctrleda::core {
 // How long the copper of a net is: the sum of its tracks, in nanometres. Vias and poured
 // copper do not count; teardrops neither.
 double netLength(const Board& board, int net);
+// How long a signal takes along the copper of a net, in picoseconds: each track by the build of the board on its
+// layer (on an outer layer half in air, on an inner one wholly in the dielectric), and through its vias as deep as
+// the layers they join there. 1 ps is about 0.15 mm.
+double netDelay(const Board& board, int net);
+// The delay of one millimetre of track of this width on a copper layer, ps.
+double delayPerMm(const Board& board, int layer, Coord width);
 
 // The nets a length group names, by their indices, in the order of the board's nets.
 std::vector<int> lengthGroupNets(const Board& board, const Board::LengthGroup& group);

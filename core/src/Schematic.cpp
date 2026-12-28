@@ -407,6 +407,8 @@ SchConnectivity flatNets(const Schematic& schematic) {
         }
         // The electrical check, by the types of the pins on the net.
         std::vector<std::string> outputs, supplies, inputs, supplied, open;
+        // Pins of one part drawn on one spot under one name are one pin to look at (stacked), not two outputs.
+        std::set<std::tuple<std::string, std::string, Coord, Coord>> stacked;
         bool driven = group.powered;
         bool through = false;  // a passive part is on the net: a supply may come through it (a diode, a ferrite, a connector)
         if (group.powered) {
@@ -418,8 +420,8 @@ SchConnectivity flatNets(const Schematic& schematic) {
             net.pins.emplace_back(symbol.reference, pin.number);
             const std::string name = symbol.reference + "." + pin.number;
             switch (pin.type) {
-                case PinType::Output: outputs.push_back(name); driven = true; break;
-                case PinType::PowerOut: outputs.push_back(name); supplies.push_back(name); driven = true; break;
+                case PinType::Output: if (stacked.insert({symbol.reference, pin.name, pins[p].at.x, pins[p].at.y}).second) outputs.push_back(name); driven = true; break;
+                case PinType::PowerOut: if (stacked.insert({symbol.reference, pin.name, pins[p].at.x, pins[p].at.y}).second) outputs.push_back(name); supplies.push_back(name); driven = true; break;
                 case PinType::Input: inputs.push_back(name); break;
                 case PinType::PowerIn: supplied.push_back(name); break;
                 case PinType::NoConnect: open.push_back(name); break;

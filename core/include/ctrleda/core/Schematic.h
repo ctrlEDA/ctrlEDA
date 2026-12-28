@@ -438,6 +438,7 @@ struct SchProblem {
     std::string message;
     Point at;
     std::string sheet = {};  // the sheet it is on: "" for the top one, else names joined with '/'
+    bool warning = false;    // by the rules of the board only odd, not wrong (see checkSchematicOf() in SchCheck.h)
 };
 
 struct SchConnectivity {

@@ -41,6 +41,7 @@
 #include "ctrleda/io/CadDrawing.h"
 #include "ctrleda/io/Specctra.h"
 #include "ctrleda/core/Calc.h"
+#include "ctrleda/core/SchCheck.h"
 #include "ctrleda/core/SchEdit.h"
 
 #include <algorithm>
@@ -128,6 +129,7 @@
 #include "BoardSetup.h"
 #include "FrameEditor.h"
 #include "PartPreview.h"
+#include "Stitchings.h"
 #include "Properties.h"
 #include "Shapes.h"
 #include "SettingsDialog.h"
@@ -2022,6 +2024,10 @@ void MainWindow::buildActions() {
         m_view->setFocus();
     });
     add(board, nullptr, "brd-pour", QT_TR_NOOP("Copper Pours..."), {}, [this] { listPours(); });
+    add(board, nullptr, "", QT_TR_NOOP("Stitching and Guard Vias..."), {}, [this] {
+        if (onSchematic() || onLibrary()) showPage(m_boardPage);
+        editStitchings(this, m_session);
+    });
     add(board, nullptr, "brd-rule-area", QT_TR_NOOP("Draw an Area with Its Own Rules"), {}, [this] {
         showPage(m_boardPage);
         if (m_view->is3d()) m_view->set3d(false);
@@ -3017,7 +3023,7 @@ void MainWindow::buildActions() {
               {"Route a Differential Pair", "Route Several Tracks at Once", "Fan Out Selected Part", "", "Route Differential Pair Automatically...", "Route with an External Router...", "",
                "Tune Length with the Mouse", "Tune Length of the Selected Track...", "Match Lengths of Nets...", "", "Straighten Tracks", "Round Track Corners...",
                "Add Teardrops", "Remove Teardrops", "", "Remove All Tracks"});
-        group("brd-pour", tr("Copper Pours"), "poursMenu", {"Draw a Copper Pour", "Add Copper Pour...", "", "Copper Pours..."});
+        group("brd-pour", tr("Copper Pours"), "poursMenu", {"Draw a Copper Pour", "Add Copper Pour...", "", "Copper Pours...", "", "Stitching and Guard Vias..."});
         group("brd-keepout", tr("Keepouts and Areas with Rules"), "areasMenu",
               {"Draw Keepout Area", "Add Keepout Area...", "Draw an Area with Its Own Rules", "", "Remove Keepout Areas"});
         board->addSeparator();
@@ -3701,9 +3707,11 @@ void MainWindow::buildPanels() {
             excludeFinding(row);
         } else if (chosen == forget) {
             m_session.checkpoint();
+            const bool ofSchematic = m_schematicChecked;
             m_session.board.rules.excluded.clear();
             m_session.notify();
-            checkRules();
+            if (ofSchematic) checkSchematic();
+            else checkRules();
         }
     });
     connect(m_problems, &QListWidget::currentRowChanged, this, [this](int row) {
@@ -7008,7 +7016,7 @@ void MainWindow::listPours() {
             list->setItem(row, 2, new QTableWidgetItem(QString::fromStdString(board.layerName(zone.layer))));
             list->setItem(row, 3, new QTableWidgetItem(QString::number(zone.priority)));
             list->setItem(row, 4, new QTableWidgetItem(zone.outline.size() < 3 ? tr("the whole board") : tr("corners: %1").arg(zone.outline.size())
-                                                       + (zone.hatched ? QStringLiteral(", ") + tr("hatched") : QString())));
+                                                       + (zone.thieving ? QStringLiteral(", ") + tr("dots that join nothing") : zone.hatched ? QStringLiteral(", ") + tr("hatched") : QString())));
         }
         list->resizeColumnsToContents();
         if (keep >= 0 && keep < list->rowCount()) list->selectRow(keep);
@@ -7514,6 +7522,14 @@ void MainWindow::checkRules() {
 }
 
 void MainWindow::excludeFinding(int row) {
+    if (m_schematicChecked && row >= 0 && row < static_cast<int>(m_schematicProblems.size())) {
+        const core::SchProblem problem = m_schematicProblems[static_cast<std::size_t>(row)];
+        m_session.checkpoint();
+        m_session.board.rules.excluded.push_back({problem.type, problem.at, problem.sheet});
+        m_session.notify();
+        checkSchematic();
+        return;
+    }
     if (row < 0 || row >= static_cast<int>(m_problemTypes.size()) || row >= static_cast<int>(m_problemPlaces.size()) || m_problemTypes[static_cast<std::size_t>(row)].empty()) {
         return;
     }
@@ -9184,19 +9200,22 @@ void MainWindow::checkSchematic() {
 }
 
 void MainWindow::checkSchematicQuietly() {
-    core::SchConnectivity result = core::findSchematicNets(m_session.board.schematic);
-    for (core::SchProblem& problem : core::offGridPins(m_session.board.schematic)) result.problems.push_back(std::move(problem));
-    for (core::SchProblem& problem : io::outsideFrames(m_session.board.schematic)) result.problems.push_back(std::move(problem));
+    const core::SchLibrary library{&m_session.symbols, &m_session.library};
+    const std::vector<core::SchProblem> problems = core::checkSchematicOf(m_session.board, m_session.library.empty() ? core::SchLibrary{} : library, io::outsideFrames(m_session.board.schematic));
     QStringList lines;
-    for (const core::SchProblem& problem : result.problems) {
+    for (const core::SchProblem& problem : problems) {
         // With the sheet it is on, when that is not the top one.
         lines << (problem.sheet.empty() ? QString() : QStringLiteral("[%1] ").arg(QString::fromStdString(problem.sheet))) +
                      findings::inLanguage(problem.message);
     }
     const QSignalBlocker quiet(m_problems);  // filling the list is not a choice of a row
     showProblems(lines, {});
-    m_schematicProblems = result.problems;
-    m_schematic->setProblems(result.problems);
+    for (const core::SchProblem& problem : problems) m_problemTypes.push_back(problem.type);
+    for (int row = 0; row < m_problems->count() && row < static_cast<int>(problems.size()); ++row) {
+        if (problems[static_cast<std::size_t>(row)].warning) m_problems->item(row)->setForeground(QColor(0xd9, 0x8a, 0x00));
+    }
+    m_schematicProblems = problems;
+    m_schematic->setProblems(problems);
 }
 
 // ---- 3D: enclosure, models, dimensions, collisions -------------------------------
