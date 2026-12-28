@@ -464,7 +464,7 @@ std::map<std::string, std::string> odbFiles(const Board& board, const std::strin
     matrixLayer("sst", "SILK_SCREEN");
     matrixLayer("smt", "SOLDER_MASK");
     for (int layer = 0; layer <= last; ++layer) {
-        const bool power = layer < static_cast<int>(board.rules.layerUse.size()) && board.rules.layerUse[static_cast<std::size_t>(layer)] == LayerUse::Power;
+        const bool power = layer < static_cast<int>(board.rules.layerUse.size()) && (board.rules.layerUse[static_cast<std::size_t>(layer)] == LayerUse::Power || board.rules.layerUse[static_cast<std::size_t>(layer)] == LayerUse::Plane);
         matrixLayer(copper[static_cast<std::size_t>(layer)], power ? "POWER_GROUND" : "SIGNAL");
     }
     matrixLayer("smb", "SOLDER_MASK");

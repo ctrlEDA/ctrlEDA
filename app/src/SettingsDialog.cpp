@@ -210,6 +210,7 @@ ctrleda::core::Schematic sampleSchematic() {
     using namespace ctrleda::core;
     Schematic schematic;
     schematic.frame = builtinFrame("None");
+    schematic.sheet.paper = "auto";  // a picture as large as the sample
     const auto place = [&](const SymbolDef& symbol, const std::string& reference, const std::string& value, double x, double y, int rotation = 0) {
         SchSymbol part;
         part.symbol = symbol;

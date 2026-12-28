@@ -169,6 +169,9 @@ struct EnclosureNeighbour {
     std::shared_ptr<const Mesh3> mesh;
 };
 
+// How much of its silkscreen a placed part shows. On a dense board the drawing of the parts only gets in the way.
+enum class SilkShown { All, NoTexts, None };
+
 struct Footprint {
     std::string reference;  // "R1", "U3"
     std::string value;      // "10k", "ESP32-C6-MINI-1"
@@ -211,6 +214,8 @@ struct Footprint {
     // The mask and paste openings of all pads of this footprint, when they differ from the board's rules.
     std::optional<Coord> maskExpansion;
     std::optional<Coord> pasteShrink;
+    // The silkscreen it has in the library stays with it; this says what of it is on the board.
+    SilkShown silk = SilkShown::All;
     std::vector<Pad> pads;
     // Everything that is not copper: silkscreen, fabrication outline,
     // courtyard, texts. In the footprint's own coordinates, as the pads.
@@ -383,12 +388,12 @@ std::string pairClearanceText(const std::vector<PairClearance>& rules);
 bool parsePairClearances(const std::string& text, std::vector<PairClearance>& rules, std::string* problem = nullptr, int* badLine = nullptr);
 
 // What a copper layer is for when tracks are routed by themselves.
-enum class LayerUse { Any, Horizontal, Vertical, Power };
+enum class LayerUse { Any, Horizontal, Vertical, Power, Plane };
 
 struct Rules {
     // Per copper layer, from the front; layers not named are for anything. A layer for horizontal
     // (vertical) tracks carries the other direction at a price; a power layer takes signals only
-    // when there is no other way.
+    // when there is no other way, a plane never: vias pass it and its own net joins the pour there.
     std::vector<LayerUse> layerUse;
     Coord clearance = fromMm(0.2);      // copper to copper of another net
     Coord trackWidth = fromMm(0.25);    // default width of a new track

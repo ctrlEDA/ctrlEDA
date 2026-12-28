@@ -1,4 +1,5 @@
 #include "ctrleda/io/Outputs.h"
+#include "ctrleda/io/SheetLayout.h"
 
 #include <nlohmann/json.hpp>
 #include "ctrleda/io/Simulation.h"
@@ -215,7 +216,25 @@ std::string strokedTexts(const std::string& svg, core::StrokeFace face) {
 // The picture as asked for: its texts as strokes when the font is a stroke lettering.
 std::string finished(std::string svg, const DrawingStyle& style) {
     core::StrokeFace face;
-    return core::strokeFaceNamed(style.font, face) ? strokedTexts(svg, face) : svg;
+    if (core::strokeFaceNamed(style.font, face)) return strokedTexts(svg, face);
+    // Any other font: the names that are active low get their line above by the letters themselves.
+    if (!core::hasOverbar(svg)) return svg;
+    std::string out;
+    for (std::size_t i = 0; i < svg.size();) {
+        const std::size_t open = svg.find("<text", i);
+        const std::size_t from = open == std::string::npos ? open : svg.find('>', open);
+        const std::size_t to = from == std::string::npos ? from : svg.find('<', from);
+        if (to == std::string::npos) {
+            out.append(svg, i, std::string::npos);
+            break;
+        }
+        out.append(svg, i, from + 1 - i);
+        const std::string words = svg.substr(from + 1, to - from - 1);
+        // An escaped sign (&amp;) is one letter; the line would part it. Such a name keeps its braces.
+        out += words.find('&') == std::string::npos ? core::overbarLetters(words) : words;
+        i = to;
+    }
+    return out;
 }
 
 std::string xml(const std::string& text) {
@@ -479,7 +498,7 @@ std::string renderSvg(const Board& board, const SvgOptions& options) {
     return finished(svg.str(), style);
 }
 
-SchematicFrame schematicFrame(const Schematic& schematic) {
+SchematicFrame drawingBounds(const Schematic& schematic) {
     double minX = 1e300, minY = 1e300, maxX = -1e300, maxY = -1e300;
     const auto include = [&](Point p) {
         minX = std::min(minX, static_cast<double>(p.x));
@@ -532,16 +551,25 @@ SchematicFrame schematicFrame(const Schematic& schematic) {
         include({box.position.x + box.width, box.position.y + box.height + 3'000'000});  // and its name above
     }
     if (minX > maxX) {
-        minX = minY = 0;
-        maxX = maxY = 50e6;
+        return {0, 0, -1, -1};
     }
+    return {minX, minY, maxX, maxY};
+}
+
+SchematicFrame schematicFrame(const Schematic& schematic) {
     // A sheet of a fixed size lies where it was put.
     const auto [paperWidth, paperHeight] = sheetSize(schematic.sheet);
     if (paperWidth > 0) {
         const double x = static_cast<double>(schematic.sheet.origin.x), y = static_cast<double>(schematic.sheet.origin.y);
         return {x, y, x + paperWidth * 1e6, y + paperHeight * 1e6};
     }
-    // Else it grows with the drawing: room for the border, and below for the title block.
+    // Else ("auto") the picture is as large as the drawing: a part shown alone, a sample. Room for the border, and
+    // below for the title block.
+    auto [minX, minY, maxX, maxY] = drawingBounds(schematic);
+    if (minX > maxX) {
+        minX = minY = 0;
+        maxX = maxY = 50e6;
+    }
     const FrameTemplate& frame = schematic.frame;
     const double border = (frame.margin + frame.gap) * 1e6;
     const double margin = 7e6 + border;
@@ -555,37 +583,37 @@ SchematicFrame schematicFrame(const Schematic& schematic) {
     return {minX, minY, maxX, maxY};
 }
 
-bool drawingFitsSheet(const Schematic& schematic) {
-    if (sheetSize(schematic.sheet).first <= 0) {
-        return true;
-    }
-    Schematic drawing = schematic;
-    drawing.sheet.paper = "auto";
-    drawing.frame = builtinFrame("None");
-    const SchematicFrame need = schematicFrame(drawing), have = schematicFrame(schematic);
-    // The drawing with its margin, less the room an empty frame takes.
-    const double slack = 7e6;
-    return need.minX + slack >= have.minX && need.maxX - slack <= have.maxX && need.minY + slack >= have.minY && need.maxY - slack <= have.maxY;
-}
+bool drawingFitsSheet(const Schematic& schematic) { return outsideFrame(schematic).count == 0; }
 
-void centreSheet(Schematic& schematic) {
+bool centreSheet(Schematic& schematic) {
     const auto [paperWidth, paperHeight] = sheetSize(schematic.sheet);
     if (paperWidth <= 0) {
-        return;
+        return true;
     }
-    // Where the drawing is now, without the room the frame takes below it.
-    Schematic drawing = schematic;
-    drawing.sheet.paper = "auto";
-    drawing.frame = builtinFrame("None");
-    const SchematicFrame bounds = schematicFrame(drawing);
+    const SchematicFrame bounds = drawingBounds(schematic);
+    if (bounds.minX > bounds.maxX) {
+        return true;  // nothing drawn yet
+    }
+    const FrameTemplate& frame = schematic.frame;
+    const double inner = frame.margin + frame.gap, width = (bounds.maxX - bounds.minX) / 1e6, height = (bounds.maxY - bounds.minY) / 1e6;
+    const double blockWidth = frame.blockHeight > 0 ? frame.blockWidth + 2 : 0, blockHeight = frame.blockWidth > 0 && frame.blockHeight > 0 ? frame.blockHeight + 2 : 0;
+    // What the middle of the drawing is put on, from the lower left corner of the paper: the room above the title
+    // block, or, for a drawing too high for that, the room to the left of it. Half a step of the grid is spare.
+    const double spare = 1.5;
+    const bool above = width + spare <= paperWidth - 2 * inner && height + spare <= paperHeight - 2 * inner - blockHeight;
+    const bool beside = width + spare <= paperWidth - 2 * inner - blockWidth && height + spare <= paperHeight - 2 * inner;
     const auto snap = [](double value) {
         return toCoord(value / static_cast<double>(kSchematicGrid)) * kSchematicGrid;
     };
-    const double inner = schematic.frame.margin + schematic.frame.gap;
-    // The drawing is centred in the room above the title block.
-    const double roomBottom = inner + (schematic.frame.blockHeight > 0 ? schematic.frame.blockHeight + 2 : 0);
-    schematic.sheet.origin = {snap((bounds.minX + bounds.maxX) / 2 - paperWidth * 1e6 / 2),
-                              snap((bounds.minY + bounds.maxY) / 2 - (paperHeight + roomBottom - inner) * 1e6 / 2)};
+    if (above || beside) {
+        const double x = above ? paperWidth / 2 : (paperWidth - blockWidth) / 2;
+        const double y = above ? (paperHeight + blockHeight) / 2 : paperHeight / 2;
+        schematic.sheet.origin = {snap((bounds.minX + bounds.maxX) / 2 - x * 1e6), snap((bounds.minY + bounds.maxY) / 2 - y * 1e6)};
+        return true;
+    }
+    // It does not fit: the upper left corner of the drawing goes to that of the sheet, and the rest hangs out.
+    schematic.sheet.origin = {snap(bounds.minX - (inner + 5) * 1e6), snap(bounds.maxY - (paperHeight - inner - 5) * 1e6)};
+    return false;
 }
 
 namespace {

@@ -38,6 +38,7 @@
 
 #include "Appearance.h"
 #include "LengthBox.h"
+#include "ctrleda/core/StrokeFont.h"
 #include "ctrleda/core/BoardShape.h"
 #include "ctrleda/core/Copper.h"
 #include "ctrleda/core/Length.h"
@@ -804,6 +805,21 @@ void BoardView::toggleLockSelected() {
     }
     emit selectionChanged();
     finishEdit();
+}
+
+int BoardView::showSilkscreen(SilkShown shown) {
+    Board& board = m_session.board;
+    std::vector<int> parts = m_group;
+    if (parts.empty()) {
+        for (int index = 0; index < static_cast<int>(board.footprints.size()); ++index) parts.push_back(index);
+    }
+    std::erase_if(parts, [&](int index) { return board.footprints[static_cast<std::size_t>(index)].silk == shown; });
+    if (parts.empty()) return 0;
+    m_session.checkpoint();
+    for (int index : parts) board.footprints[static_cast<std::size_t>(index)].silk = shown;
+    emit selectionChanged();
+    finishEdit();
+    return static_cast<int>(parts.size());
 }
 
 void BoardView::arraySelected(int columns, int rows, double dxMm, double dyMm) {
@@ -4324,6 +4340,7 @@ std::size_t BoardView::baseDrawingKey(const Board& board, std::size_t key) const
         mix(footprint.rotation);
         mix(static_cast<double>(footprint.side));
         mix(footprint.doNotPlace ? 1 : 0);
+        mix(static_cast<double>(footprint.silk));
         for (const Pad& pad : footprint.pads) {
             point(pad.offset);
             mix(pad.rotation);
@@ -4608,7 +4625,7 @@ std::vector<BoardView::Label> BoardView::boardLabels(const Board& board, const s
             label.width = (high.x - low.x) / 1e6;
             label.height = (high.y - low.y) / 1e6;
             label.words = QString::fromStdString(pad.name);
-            if (pad.net > 0 && pad.net < static_cast<int>(board.nets.size())) label.net = QString::fromStdString(board.nets[static_cast<std::size_t>(pad.net)].name);
+            if (pad.net > 0 && pad.net < static_cast<int>(board.nets.size())) label.net = QString::fromStdString(overbarLetters(board.nets[static_cast<std::size_t>(pad.net)].name));
             if (label.words.isEmpty() && label.net.isEmpty()) continue;
             label.colour = pad.drill > 0 ? QColor(255, 255, 255, 235) : QColor(0x10, 0x14, 0x1c, 230);  // over a hole: light
             labels.push_back(std::move(label));
@@ -4668,7 +4685,7 @@ void BoardView::drawLabels(QPainter& painter, const std::vector<Label>& labels, 
             const auto write = [&](const QString& words, const QRectF& room) {
                 if (words.isEmpty()) return;
                 // As large as fits: by the height of the room and by the length of the words.
-                const double size = std::min(room.height() * 0.8, room.width() / (0.62 * static_cast<double>(words.size())));
+                const double size = std::min(room.height() * 0.8, room.width() / (0.62 * static_cast<double>(words.size() - words.count(QChar(0x0305)))));  // the lines above take no width
                 if (size < 5) return;
                 painter.setFont(Appearance::font(static_cast<int>(std::min(size, 28.0))));
                 painter.drawText(room, Qt::AlignCenter, words);

@@ -240,9 +240,10 @@ struct SheetInfo {
     std::string title, number, revision, date, author, company;
     // Comments of the title block, as KiCad has them: ${COMMENT1} to ${COMMENT9}.
     std::array<std::string, 9> comments;
-    // "auto": the sheet grows with the drawing; "User": a paper of userWidth x userHeight mm (as it lies,
-    // wide or tall by those two numbers). Else a name from paperSizes().
-    std::string paper = "auto";
+    // A name from paperSizes(), or "User": a paper of userWidth x userHeight mm (as it lies, wide or tall by
+    // those two numbers). The frame has the size of the paper; it does not grow with the drawing. "auto" is
+    // for pictures only (a part shown alone): as large as what is drawn. No sheet of a project has it.
+    std::string paper = "A4";
     double userWidth = 0, userHeight = 0;
     bool landscape = true;
     Point origin;  // lower left corner of a sheet of a fixed size

@@ -261,7 +261,7 @@ BoardSetup::BoardSetup(const Board& board, QWidget* parent)
     for (int layer = 0; layer < board.copperLayers; ++layer) {
         auto* use = new QComboBox(layersPage);
         use->setObjectName(QStringLiteral("layer_use_%1").arg(layer));
-        use->addItems({tr("Any tracks"), tr("Horizontal tracks"), tr("Vertical tracks"), tr("Power (signals only when there is no other way)")});
+        use->addItems({tr("Any tracks"), tr("Horizontal tracks"), tr("Vertical tracks"), tr("Power (signals only when there is no other way)"), tr("Plane (no signals, only vias)")});
         use->setCurrentIndex(layer < static_cast<int>(board.rules.layerUse.size()) ? static_cast<int>(board.rules.layerUse[static_cast<std::size_t>(layer)]) : 0);
         layersForm->addRow(QString::fromStdString(board.layerName(layer)), use);
     }

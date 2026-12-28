@@ -13,6 +13,7 @@
 
 #include "ctrleda/core/SchEdit.h"
 #include "ctrleda/io/BoardFile.h"
+#include "ctrleda/io/SheetLayout.h"
 
 #include <utility>
 #include <cmath>
@@ -1485,6 +1486,7 @@ struct SchReader {
         const std::string here = instance.empty() ? "/" + uuid : instance;
 
         // The paper: KiCad's page starts at its upper left corner.
+        bool noPaper = !root.child("paper");
         if (const Node* paper = root.child("paper")) {
             schematic.sheet.paper = paperFromKicad(paper->value(0));
             if (schematic.sheet.paper == "User") {
@@ -1496,7 +1498,8 @@ struct SchReader {
                 schematic.sheet.landscape = paper->value(1) != "portrait";
             }
             if (sheetSize(schematic.sheet).first <= 0) {
-                schematic.sheet.paper = "auto";
+                schematic.sheet.paper = "A4";
+                noPaper = true;
             } else {
                 schematic.sheet.origin = {0, -fromMm(sheetSize(schematic.sheet).second)};
             }
@@ -1801,6 +1804,7 @@ struct SchReader {
                 schematic.boxes[static_cast<std::size_t>(index)].copyOf = schematic.boxes[static_cast<std::size_t>(first->second)].name;
             }
         }
+        if (noPaper) choosePaper(schematic);
         return schematic;
     }
 

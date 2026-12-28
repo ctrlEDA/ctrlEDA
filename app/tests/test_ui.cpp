@@ -90,6 +90,7 @@
 #include "Findings.h"
 #include "FrameEditor.h"
 #include "ctrleda/io/Outputs.h"
+#include "ctrleda/io/SheetLayout.h"
 #include "ctrleda/io/GerberView.h"
 #include "LibraryEditor.h"
 #include "BomCost.h"
@@ -288,6 +289,17 @@ private slots:
         QVERIFY(std::abs(toMm(session.board.footprints[1].position.x) - 24) < 0.1);
         QVERIFY(std::abs(toMm(session.board.footprints[1].position.y) - 10) < 0.1);
         QCOMPARE(session.undoStack.size(), steps + 1);
+
+        // The silkscreen is left off the selected parts, and off all of them when none is selected; one step of undo each.
+        using ctrleda::core::SilkShown;
+        view.selectFootprints({1});
+        QCOMPARE(view.showSilkscreen(SilkShown::None), 1);
+        QCOMPARE(session.board.footprints[0].silk, SilkShown::All);
+        QCOMPARE(session.board.footprints[1].silk, SilkShown::None);
+        view.selectFootprints({});
+        QCOMPARE(view.showSilkscreen(SilkShown::None), 1);   // the other one; the first is left as it is
+        QCOMPARE(view.showSilkscreen(SilkShown::All), 2);
+        QCOMPARE(session.undoStack.size(), steps + 4);
 
         // A locked footprint is not turned or deleted.
         view.selectFootprints({1});
@@ -1111,6 +1123,7 @@ private slots:
         // A pin clicked: the part is selected and the pad marked.
         const SchSymbol& r2 = window.session().board.schematic.symbols[1];
         const Point pin = pinOf(r2, 1), body = r2.position;
+        schematic->showPoint(pin);   // closer: on a whole A4 the pin is a few points long
         QTest::mouseClick(schematic, Qt::LeftButton, Qt::NoModifier, schematic->toScreen({pin.x, pin.y + (body.y - pin.y) / 4}).toPoint());
         QCOMPARE(view->markedPad(), (std::pair<int, std::string>{1, "2"}));
         QVERIFY(!schematic->grab().isNull());
@@ -8173,8 +8186,42 @@ private slots:
     void aNewSchematicStartsOnAnA4Sheet() {
         MainWindow window;
         QCOMPARE(QString::fromStdString(window.session().board.schematic.sheet.paper), QStringLiteral("A4"));
-        // A file written before sheets had a paper keeps growing with its drawing.
-        QCOMPARE(QString::fromStdString(ctrleda::io::readBoard(ctrleda::io::writeBoard(sample())).schematic.sheet.paper), QStringLiteral("auto"));
+        // So does every sheet: the frame does not grow with the drawing.
+        QCOMPARE(QString::fromStdString(ctrleda::io::readBoard(ctrleda::io::writeBoard(sample())).schematic.sheet.paper), QStringLiteral("A4"));
+    }
+
+    void whatDoesNotFitGoesToNewSheets() {
+        MainWindow window;
+        window.resize(1280, 800);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        ctrleda::mcp::Session& session = window.session();
+        Schematic& sheet = session.board.schematic;
+        // Resistors in a row, each a circuit of its own with a net name that all share, over the width of an A2.
+        for (int i = 0; i < 20; ++i) {
+            SchSymbol part = makeSchSymbol(sheet, builtinSymbols().at("R"));
+            part.position = {fromMm(25.4 * (i + 1)), fromMm(127)};
+            sheet.symbols.push_back(part);
+            const Point at = pinPosition(part, part.symbol.pins[0]);
+            sheet.wires.push_back({at, {at.x, at.y + fromMm(5.08)}});
+            sheet.labels.push_back({"BUS_ENABLE", {at.x, at.y + fromMm(5.08)}});
+        }
+        session.notify();
+        const std::size_t nets = findSchematicNets(sheet).nets.size();
+        window.findChild<QAction*>("cmd:Move What Does Not Fit to New Sheets")->trigger();
+        QVERIFY(!sheet.boxes.empty());
+        QVERIFY(ctrleda::io::outsideFrames(sheet).empty());
+        QCOMPARE(findSchematicNets(sheet).nets.size(), nets);
+        std::size_t parts = sheet.symbols.size();
+        for (const Schematic& child : sheet.children) {
+            parts += child.symbols.size();
+            QCOMPARE(child.sheet.paper, std::string("A4"));
+        }
+        QCOMPARE(parts, std::size_t{20});
+        if (qEnvironmentVariableIsSet("CTRLEDA_SAVE_PICTURES")) window.grab().save(qEnvironmentVariable("CTRLEDA_SAVE_PICTURES") + "/new-sheets.png");
+        window.findChild<QAction*>("cmd:Undo")->trigger();
+        QVERIFY(session.board.schematic.boxes.empty());
+        QCOMPARE(session.board.schematic.symbols.size(), std::size_t{20});
     }
 
     void everythingHasAWindowWithItsProperties() {
@@ -8558,10 +8605,12 @@ private slots:
 
     void anEnclosureIsKeptWithItsConnectors() {
         if (!QDir(CTRLEDA_EXAMPLES "/../libraries/Enclosures/packs").exists()) QSKIP("the enclosures are not here");
+        QFile::remove(LibraryEditor::ownLibraryPath());  // left by a run that ended early
         MainWindow window;
         window.resize(1280, 800);
         window.show();
         QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QSignalSpy(&window, &MainWindow::librariesReady).wait(15000);
         ctrleda::mcp::Session& session = window.session();
         session.addLibraries(ctrleda::mcp::Session::readLibraryFolder(CTRLEDA_EXAMPLES "/../libraries/Enclosures"));
         session.board.setRectangularOutline(fromMm(50), fromMm(40));
@@ -8579,9 +8628,8 @@ private slots:
             window.findChild<QAction*>("cmd:Insert Enclosure...")->trigger();
         };
         insert("apra_449-340-40");
-        const auto header = std::find_if(session.library.begin(), session.library.end(), [](const auto& part) { return part.first.starts_with("PinHeader_1x04"); });
-        QVERIFY(header != session.library.end());
-        ctrleda::core::Footprint plug = header->second;
+        // Any part does: this one has a symbol whatever libraries are here.
+        ctrleda::core::Footprint plug = ctrleda::core::basicFootprints().at("R_0603");
         plug.reference = "J1";
         plug.position = ctrleda::core::footprintPoint(session.board.footprints[0], {fromMm(20), fromMm(10)});
         session.board.footprints.push_back(plug);
@@ -10641,7 +10689,7 @@ private slots:
 
         // A part goes on the board: its model comes, the other one does not.
         MainWindow window;
-        QTest::qWait(500);   // its own reading of the libraries is over
+        QSignalSpy(&window, &MainWindow::librariesReady).wait(15000);   // its own reading of the libraries is over
         auto& session = window.session();
         QCOMPARE(session.addLibraries(ctrleda::mcp::Session::readLibraryFolder(home.filePath("Far").toStdString())), 1);
         session.board.setRectangularOutline(fromMm(20), fromMm(20));

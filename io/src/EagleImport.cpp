@@ -13,6 +13,7 @@
 #include "ctrleda/core/SchEdit.h"
 #include "ctrleda/core/Zones.h"
 #include "ctrleda/io/BoardFile.h"
+#include "ctrleda/io/SheetLayout.h"
 #include "IntoBoard.h"
 #include "Rings.h"
 
@@ -1109,6 +1110,7 @@ void importEagleBoard(const std::string& text, Board& board, KicadProjectReport*
 
 Schematic importEagleSchematic(const std::string& text, KicadProjectReport* report) {
     Schematic made = readEagleSchematic(text, report);
+    choosePapers(made);
     checkSchematic(made);
     return made;
 }

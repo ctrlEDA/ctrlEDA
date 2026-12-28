@@ -166,7 +166,6 @@ FrameEditor::FrameEditor(const SheetInfo& sheet, const FrameTemplate& frame, con
     }
     m_paper = new QComboBox(sheetBox);
     m_paper->setObjectName(QStringLiteral("paper"));
-    m_paper->addItem(tr("By the drawing"), QStringLiteral("auto"));
     for (const PaperSize& size : paperSizes()) {
         m_paper->addItem(QStringLiteral("%1  (%2 × %3 mm)").arg(QString::fromStdString(size.name)).arg(size.width).arg(size.height),
                          QString::fromStdString(size.name));

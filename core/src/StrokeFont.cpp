@@ -179,6 +179,34 @@ double capHeightEm(StrokeFace face) { return faceOf(face).cap; }
 
 double penEm(StrokeFace face) { return faceOf(face).pen; }
 
+bool hasOverbar(const std::string& text) {
+    const std::size_t at = text.find("~{");
+    return at != std::string::npos && text.find('}', at) != std::string::npos;
+}
+
+std::string overbarLetters(const std::string& text) {
+    if (!hasOverbar(text)) return text;
+    std::string out;
+    bool over = false;
+    for (std::size_t i = 0; i < text.size();) {
+        if (!over && text.compare(i, 2, "~{") == 0) {
+            over = true;
+            i += 2;
+            continue;
+        }
+        if (over && text[i] == '}') {
+            over = false;
+            ++i;
+            continue;
+        }
+        const std::size_t start = i++;
+        while (i < text.size() && (static_cast<unsigned char>(text[i]) & 0xC0) == 0x80) ++i;  // the rest of a letter of UTF-8
+        out.append(text, start, i - start);
+        if (over) out += "\xCC\x85";  // the combining line above
+    }
+    return out;
+}
+
 EmText emText(const std::string& text, StrokeFace which) {
     const Face& face = faceOf(which);
     const Face& other = faceOf(which == StrokeFace::Osifont ? StrokeFace::Newstroke : StrokeFace::Osifont);
@@ -186,8 +214,27 @@ EmText emText(const std::string& text, StrokeFace which) {
     const double fit = face.cap / other.cap;
     EmText out;
     double x = 0;
-    for (char32_t letter : decode(text)) {
+    double barFrom = -1;  // where the line over the letters began; below 0: none is open
+    const auto closeBar = [&] {
+        // A little shorter than the letters, so that the lines over two names side by side do not run together.
+        const double inset = 0.06 * face.cap, y = 1.24 * face.cap;
+        if (x - barFrom > 2 * inset) out.runs.push_back({{barFrom + inset, y}, {x - inset, y}});
+        barFrom = -1;
+    };
+    const std::vector<char32_t> letters = decode(text);
+    const bool barred = hasOverbar(text);
+    for (std::size_t i = 0; i < letters.size(); ++i) {
+        const char32_t letter = letters[i];
         if (letter == U'\n' || letter == U'\r') continue;
+        if (barred && barFrom < 0 && letter == U'~' && i + 1 < letters.size() && letters[i + 1] == U'{') {
+            barFrom = x;
+            ++i;
+            continue;
+        }
+        if (barFrom >= 0 && letter == U'}') {
+            closeBar();
+            continue;
+        }
         const Glyph* glyph = nullptr;
         double scale = 1, lift = -face.base;
         if (const auto found = face.glyphs.find(letter); found != face.glyphs.end()) {
@@ -212,6 +259,7 @@ EmText emText(const std::string& text, StrokeFace which) {
         }
         x += glyph->advance * scale / 1000.0;
     }
+    if (barFrom >= 0) closeBar();
     out.width = x;
     return out;
 }

@@ -1433,8 +1433,8 @@ FrameTemplate builtinFrame(const std::string& name) {
 }
 
 const std::vector<PaperSize>& paperSizes() {
-    static const std::vector<PaperSize> sizes = {{"A5", 210, 148},   {"A4", 297, 210},     {"A3", 420, 297},  {"A2", 594, 420},
-                                                 {"A1", 841, 594},   {"A0", 1189, 841},    {"Letter", 279.4, 215.9},
+    static const std::vector<PaperSize> sizes = {{"A4", 297, 210},   {"A3", 420, 297},     {"A2", 594, 420},  {"A1", 841, 594},
+                                                 {"A0", 1189, 841},  {"A5", 210, 148},     {"Letter", 279.4, 215.9},
                                                  {"Legal", 355.6, 215.9}, {"Tabloid", 431.8, 279.4},
                                                  {"A", 279.4, 215.9},     {"B", 431.8, 279.4},      {"C", 558.8, 431.8},
                                                  {"D", 863.6, 558.8},     {"E", 1117.6, 863.6}};

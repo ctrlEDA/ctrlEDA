@@ -160,6 +160,7 @@ Lengths are in millimetres, X goes right, Y up, angles counter-clockwise.
 | `sch_bus_alias` | Bus alias: a name for a group of signals (`CTRL` = `EN PG`), valid in the whole schematic. |
 | `sch_text`, `sch_no_connect` | A note on the sheet, a mark for an unconnected pin. |
 | `sch_sheet` | Title block (title, number, revision, date, author, company), paper and frame. |
+| `sch_sheet_split` | Moves what does not fit into the frame of the sheet to new sheets, joined by pins. |
 | `sch_sheet_add`, `sch_sheet_enter`, `sch_sheet_remove` | Hierarchical sheets: a box with pins for another sheet, moving between sheets, removing. |
 | `sch_info`, `render_schematic_svg` | State of the schematic (parts, nets, problems) and its picture. |
 | `sch_to_board` | From the schematic to the board: new parts below the board, those already there stay in place. |

@@ -17,6 +17,7 @@
 #include "ctrleda/core/SchEdit.h"
 #include "ctrleda/core/Zones.h"
 #include "ctrleda/io/BoardFile.h"
+#include "ctrleda/io/SheetLayout.h"
 #include "IntoBoard.h"
 
 namespace ctrleda::io {
@@ -1366,6 +1367,7 @@ void importAltiumBoard(const std::string& bytes, Board& board, KicadProjectRepor
 
 Schematic importAltiumSchematic(const std::string& bytes, KicadProjectReport* report) {
     Schematic made = readAltiumSchematic(bytes, report);
+    choosePapers(made);
     checkSchematic(made);
     return made;
 }
@@ -1453,6 +1455,7 @@ Board importAltiumProject(const std::string& path, KicadProjectReport* report) {
         board.schematic.addSheet(box);
         board.schematic.children.back() = std::move(read);
     }
+    if (!first) choosePaper(board.schematic);  // again: the boxes of the further sheets are on it now
     if (sheets.size() > 1) {
         // Net labels of the first sheet too: Altium's flat projects join them by name over all sheets.
         for (SchLabel& label : board.schematic.labels) label.global = true;

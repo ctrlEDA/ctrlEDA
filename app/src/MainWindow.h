@@ -204,6 +204,7 @@ private:
     void askText(ctrleda::core::Point at);
     void placePower();
     void editSheet();
+    void moveToNewSheets();
     void workMenu(const QPoint& global);   // of the right button, on the board and in the schematic
     // What belongs to which page: a command, a menu or a panel is shown on its pages only, as in KiCad
     // where the schematic, the board and the library each have their own menus.

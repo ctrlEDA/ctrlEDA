@@ -26,6 +26,7 @@
 #include "ctrleda/core/Teardrops.h"
 #include "ctrleda/core/Zones.h"
 #include "ctrleda/io/BoardFile.h"
+#include "ctrleda/io/SheetLayout.h"
 #include "ctrleda/io/Outputs.h"
 
 namespace ctrleda::io {
@@ -3393,6 +3394,7 @@ void importEasyEdaBoard(const std::string& text, Board& board, KicadProjectRepor
 
 static Schematic readStandardSchematic(const json& document, KicadProjectReport* report) {
     Schematic made = StandardSchematic(noteInto(report)).read(document, report);
+    choosePapers(made);
     checkSchematic(made);
     return made;
 }
@@ -3600,6 +3602,7 @@ Board importEasyEdaProject(const std::string& path, KicadProjectReport* report, 
         }
         if (!chosen->schematic.empty()) {
             board.schematic = ProSchematic(inside, note).read(inside.schematics.at(chosen->schematic), chosen->name, report);
+            choosePapers(board.schematic);
             checkSchematic(board.schematic);
         }
     } else {

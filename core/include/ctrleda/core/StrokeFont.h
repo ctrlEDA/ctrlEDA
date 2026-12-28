@@ -31,7 +31,12 @@ struct EmText {
     std::vector<std::vector<std::pair<double, double>>> runs;
     double width = 0;
 };
+// A name that is active low is written ~{CS}, as in KiCad 6 and later: a line over the letters in the braces.
 EmText emText(const std::string& text, StrokeFace face);
+// Whether a text has such a part, and the text for a font that is not one of strokes: with the line above as a
+// combining letter after each of them, without the braces.
+bool hasOverbar(const std::string& text);
+std::string overbarLetters(const std::string& text);
 // The height of a capital (its middle line, from the base line to the top) in ems, and the width of the
 // pen the lettering was drawn with.
 double capHeightEm(StrokeFace face);
