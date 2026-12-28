@@ -4,6 +4,7 @@
 #include <sstream>
 #include <cmath>
 #include <algorithm>
+#include <cstring>
 #include <functional>
 #include <cctype>
 #include <cstdlib>
@@ -218,7 +219,25 @@ constexpr char kTie = '\x01';
 // Each sheet of a flattened drawing lies this far from the one before it.
 constexpr Coord kSheetPitch = 100'000'000'000;  // 100 m
 
-SchConnectivity flatNets(const Schematic& schematic) {
+// A brace after ~ _ or ^ is of the lettering, ~{RESET}, and opens no group of a bus.
+bool bracesALine(const std::string& name, std::size_t at) {
+    return at > 0 && (name[at - 1] == '~' || name[at - 1] == '_' || name[at - 1] == '^');
+}
+
+std::size_t groupBrace(const std::string& name) {
+    for (std::size_t i = name.find('{'); i != std::string::npos; i = name.find('{', i + 1)) {
+        if (!bracesALine(name, i)) return i;
+    }
+    return std::string::npos;
+}
+
+struct SameNames {
+    std::vector<std::pair<std::string, std::string>> pairs;
+    std::set<std::string> given;   // those a net name of the bus on its line gives, not the pin of a sheet
+};
+
+// The names in the pairs of `same` are one net each (the nets of buses that are joined under other names).
+SchConnectivity flatNets(const Schematic& schematic, const SameNames& same = {}) {
     SchConnectivity result;
 
     // Everything that can be part of a net gets a number: pins, then wires, then labels.
@@ -237,20 +256,34 @@ SchConnectivity flatNets(const Schematic& schematic) {
     const int pinCount = static_cast<int>(pins.size());
     const int wireCount = static_cast<int>(schematic.wires.size());
     const int labelCount = static_cast<int>(schematic.labels.size());
-    std::vector<int> parent(pinCount + wireCount + labelCount);
+    std::map<std::string, int> paired;
+    for (const auto& [first, second] : same.pairs) {
+        for (const std::string& name : {first, second}) paired.try_emplace(name, pinCount + wireCount + labelCount + static_cast<int>(paired.size()));
+    }
+    std::vector<int> parent(pinCount + wireCount + labelCount + static_cast<int>(paired.size()));
     std::iota(parent.begin(), parent.end(), 0);
     const auto join = [&](int a, int b) { parent[findRoot(parent, a)] = findRoot(parent, b); };
     const auto wireAt = [&](int w) { return pinCount + w; };
     const auto labelAt = [&](int l) { return pinCount + wireCount + l; };
 
+    // A slanted wire that ends on a bus is the entry of one signal: at that end it meets the bus alone, not the
+    // entries of other signals or a wire that lie on the same point.
+    const auto entersBus = [&](int w, Point at) {
+        const SchWire& wire = schematic.wires[w];
+        if (wire.bus || wire.a.x == wire.b.x || wire.a.y == wire.b.y || !(wire.a == at || wire.b == at)) return false;
+        return std::any_of(schematic.wires.begin(), schematic.wires.end(), [&](const SchWire& bus) { return bus.bus && onSegment(at, bus.a, bus.b); });
+    };
     for (int a = 0; a < pinCount; ++a) {
         for (int b = a + 1; b < pinCount; ++b) {
             if (pins[a].at == pins[b].at) {
                 join(a, b);
             }
         }
+        // A pin that is to stay open is on a wire only where the wire ends: one lying under it is not wired.
+        const bool open = schematic.symbols[pins[a].symbol].symbol.pins[pins[a].pin].type == PinType::NoConnect;
         for (int w = 0; w < wireCount; ++w) {
-            if (!schematic.wires[w].bus && onSegment(pins[a].at, schematic.wires[w].a, schematic.wires[w].b)) {
+            const SchWire& wire = schematic.wires[w];
+            if (!wire.bus && onSegment(pins[a].at, wire.a, wire.b) && !entersBus(w, pins[a].at) && (!open || wire.a == pins[a].at || wire.b == pins[a].at)) {
                 join(a, wireAt(w));
             }
         }
@@ -262,19 +295,21 @@ SchConnectivity flatNets(const Schematic& schematic) {
             if (first.bus != second.bus) {
                 continue;  // a wire does not join a bus by touching it
             }
-            if (onSegment(first.a, second.a, second.b) || onSegment(first.b, second.a, second.b) ||
-                onSegment(second.a, first.a, first.b) || onSegment(second.b, first.a, first.b)) {
+            const auto meet = [&](Point at) {
+                return onSegment(at, first.a, first.b) && onSegment(at, second.a, second.b) && !entersBus(a, at) && !entersBus(b, at);
+            };
+            if (meet(first.a) || meet(first.b) || meet(second.a) || meet(second.b)) {
                 join(wireAt(a), wireAt(b));
             }
         }
     }
     std::vector<char> labelPlaced(labelCount, 0);
-    // Of the ties with one name the first is the pin on the box, the others are net names inside its sheet.
+    // (The nets of a bus on the pin of a sheet have no outer end of their own.) Of the ties with one name the first is the pin on the box, the others are net names inside its sheet.
     std::vector<char> outerEnd(labelCount, 0);
     std::set<std::string> seenTies;
     for (int l = 0; l < labelCount; ++l) {
         const std::string& name = schematic.labels[l].net;
-        outerEnd[l] = !name.empty() && name.front() == kTie && seenTies.insert(name).second;
+        outerEnd[l] = !name.empty() && name.front() == kTie && !paired.count(name) && seenTies.insert(name).second;
     }
     for (int l = 0; l < labelCount; ++l) {
         const Point at = schematic.labels[l].at;
@@ -294,6 +329,8 @@ SchConnectivity flatNets(const Schematic& schematic) {
             const std::string& name = schematic.labels[l].net;
             if (name.empty() || name.front() != kTie) {
                 result.problems.push_back({"loose_label", "label " + name + " is not on a wire or a pin", at});
+            } else if (outerEnd[l] && std::find(schematic.noConnects.begin(), schematic.noConnects.end(), at) != schematic.noConnects.end()) {
+                // a pin of a sheet left open on purpose
             } else if (outerEnd[l]) {
                 result.problems.push_back({"sheet_pin_open", "pin " + name.substr(name.rfind('/') + 1) + " of the sheet " +
                                            name.substr(1, name.rfind('/') - 1) + " is not connected", at});
@@ -302,6 +339,37 @@ SchConnectivity flatNets(const Schematic& schematic) {
             }
         }
     }
+
+    // What lies together on the drawing itself, before the names join it with the rest.
+    std::vector<int> piece(parent.size());
+    for (std::size_t i = 0; i < piece.size(); ++i) piece[i] = findRoot(parent, static_cast<int>(i));
+    // A power symbol of its sheet only is kept apart from a name known on every sheet that is spelled the same.
+    std::set<std::string> everywhere;
+    for (const SchSymbol& symbol : schematic.symbols) {
+        if (symbol.symbol.power && !symbol.symbol.localPower) everywhere.insert(symbol.value);
+    }
+    const std::set<std::string> supplyNames = everywhere;
+    for (const SchLabel& label : schematic.labels) {
+        if (label.global) everywhere.insert(label.net);
+    }
+    // Pins the part joins inside itself.
+    std::map<std::pair<int, std::string>, int> joinedInside;
+    for (int p = 0; p < pinCount; ++p) {
+        const SymbolDef& symbol = schematic.symbols[pins[p].symbol].symbol;
+        const std::string& number = symbol.pins[pins[p].pin].number;
+        if (number.empty() || (symbol.jumpers.empty() && !symbol.sameNumbersJoined)) continue;
+        const auto one = [&](const std::string& group) {
+            const auto [place, added] = joinedInside.try_emplace({pins[p].symbol, group}, p);
+            if (!added) join(p, place->second);
+        };
+        if (symbol.sameNumbersJoined) one("=" + number);
+        for (std::size_t g = 0; g < symbol.jumpers.size(); ++g) {
+            if (std::find(symbol.jumpers[g].begin(), symbol.jumpers[g].end(), number) != symbol.jumpers[g].end()) one("#" + std::to_string(g));
+        }
+    }
+    const auto supplyName = [&](const SchSymbol& symbol) {
+        return symbol.symbol.localPower && everywhere.count(symbol.value) ? kTopSheetNet + symbol.value : symbol.value;
+    };
 
     // Names join what carries them: labels and the pins of power symbols.
     std::map<std::string, int> named;
@@ -317,17 +385,22 @@ SchConnectivity flatNets(const Schematic& schematic) {
     for (int p = 0; p < pinCount; ++p) {
         const SchSymbol& symbol = schematic.symbols[pins[p].symbol];
         if (symbol.symbol.power && !symbol.value.empty()) {
-            joinName(symbol.value, p);
+            joinName(supplyName(symbol), p);
         }
     }
+    for (const auto& [name, element] : paired) joinName(name, element);
+    for (const auto& [first, second] : same.pairs) join(paired.at(first), paired.at(second));
 
     // Gather each group.
     struct Group {
         std::set<std::string> names;
         std::set<std::string> ties;  // names of sheet pins: a name of last resort
+        std::set<std::string> busNames;  // what a bus that goes into another sheet calls it
         std::vector<int> realPins;
         bool wired = false;  // more than a lone pin: a wire, a label or a power symbol
         bool powered = false;  // a power symbol sits on it
+        int supplySymbols = 0;
+        std::vector<Point> marks;  // marks for an open pin
     };
     std::map<int, Group> groups;
     for (int p = 0; p < pinCount; ++p) {
@@ -336,9 +409,10 @@ SchConnectivity flatNets(const Schematic& schematic) {
         if (symbol.symbol.power) {
             group.powered = true;
             if (!symbol.value.empty()) {
-                group.names.insert(symbol.value);
+                group.names.insert(supplyName(symbol));
             }
             group.wired = true;
+            ++group.supplySymbols;
         } else {
             group.realPins.push_back(p);
         }
@@ -357,6 +431,62 @@ SchConnectivity flatNets(const Schematic& schematic) {
         group.wired = true;
     }
 
+    for (const auto& [name, element] : paired) {
+        if (same.given.count(name) && name.front() != kTie) groups[findRoot(parent, element)].busNames.insert(name);
+    }
+    // The marks for open pins: on a pin, a net name or a wire.
+    std::vector<std::pair<Point, int>> marks;  // where, on what
+    std::set<int> markedPieces;
+    for (Point at : schematic.noConnects) {
+        int on = -1;
+        for (int p = 0; p < pinCount && on < 0; ++p) if (pins[p].at == at) on = p;
+        for (int l = 0; l < labelCount && on < 0; ++l) if (schematic.labels[l].at == at) on = labelAt(l);
+        for (int w = 0; w < wireCount && on < 0; ++w) if (onSegment(at, schematic.wires[w].a, schematic.wires[w].b)) on = wireAt(w);
+        if (on < 0) continue;
+        marks.emplace_back(at, on);
+        markedPieces.insert(piece[on]);
+        groups[findRoot(parent, on)].marks.push_back(at);
+    }
+    // The drawing says the net is left open there, yet it joins pins. Not so where the mark is on the pin of a
+    // sheet or stands for it alone: that says this way goes on nowhere on this side.
+    std::set<int> told;
+    for (const auto& [at, on] : marks) {
+        const auto tie = [&](int l) { return !schematic.labels[l].net.empty() && (schematic.labels[l].net.front() == kTie || schematic.labels[l].hierarchical); };
+        bool way = false, other = false, atWay = false, atOpenPin = false;
+        for (int l = 0; l < labelCount; ++l) {
+            if (piece[labelAt(l)] != piece[on]) continue;
+            (tie(l) ? way : other) = true;
+            atWay = atWay || (tie(l) && schematic.labels[l].at == at);
+        }
+        for (int p = 0; p < pinCount; ++p) {
+            if (piece[p] != piece[on]) continue;
+            other = true;
+            atOpenPin = atOpenPin || (pins[p].at == at && schematic.symbols[pins[p].symbol].symbol.pins[pins[p].pin].type == PinType::NoConnect);
+        }
+        if ((way && !other) || atWay || atOpenPin || !told.insert(piece[on]).second) continue;
+        std::vector<std::string> joined;
+        std::set<std::tuple<int, std::string, Coord, Coord>> places;
+        for (int p = 0; p < pinCount; ++p) {
+            if (findRoot(parent, p) != findRoot(parent, on)) continue;
+            const SchSymbol& symbol = schematic.symbols[pins[p].symbol];
+            const SymbolPin& pin = symbol.symbol.pins[pins[p].pin];
+            if (places.insert({pins[p].symbol, pin.name, pins[p].at.x, pins[p].at.y}).second) joined.push_back(symbol.reference + "." + pin.number);
+        }
+        if (joined.size() < 2) continue;
+        std::string all;
+        for (const std::string& name : joined) all += (all.empty() ? "" : ", ") + name;
+        result.problems.push_back({"no_connect_connected", "a net marked as left open joins " + all, at});
+    }
+    // A power symbol that touches nothing: its net is joined by the name, but here it is a mistake.
+    std::map<int, int> pieceSize;
+    for (int i = 0; i < pinCount + wireCount + labelCount; ++i) ++pieceSize[piece[i]];
+    for (int p = 0; p < pinCount; ++p) {
+        const SchSymbol& symbol = schematic.symbols[pins[p].symbol];
+        if (symbol.symbol.power && pieceSize[piece[p]] == 1 && !markedPieces.count(piece[p])) {
+            result.problems.push_back({"unconnected_pin", "the supply symbol " + symbol.value + " is on no wire and no pin", pins[p].at});
+        }
+    }
+
     const auto pinLess = [&](int a, int b) {
         const SchSymbol& sa = schematic.symbols[pins[a].symbol];
         const SchSymbol& sb = schematic.symbols[pins[b].symbol];
@@ -371,6 +501,17 @@ SchConnectivity flatNets(const Schematic& schematic) {
     for (int l = 0; l < labelCount; ++l) placesOf[findRoot(parent, labelAt(l))].push_back(schematic.labels[l].at);
     for (auto& [root, group] : groups) {
         if (group.realPins.empty()) {
+            if (group.supplySymbols > 0) continue;
+            // A net name that no pin is on, on any sheet. A bus is no net: its nets are looked at one by one.
+            std::set<std::pair<std::string, Coord>> named;
+            for (int l = 0; l < labelCount; ++l) {
+                if (!labelPlaced[l] || outerEnd[l] || findRoot(parent, labelAt(l)) != root) continue;
+                const std::string& full = schematic.labels[l].net;
+                const std::string own = full.substr(full.rfind('/') == std::string::npos ? 0 : full.rfind('/') + 1);
+                const bool onBus = std::any_of(wiresOf[root].begin(), wiresOf[root].end(), [&](int w) { return schematic.wires[w].bus; });
+                if (onBus || !busMembers(own).empty() || !named.insert({own, (schematic.labels[l].at.x + kSheetPitch / 2) / kSheetPitch}).second) continue;
+                result.problems.push_back({"loose_label", "the net name " + own + " leads to no pin", schematic.labels[l].at});
+            }
             continue;
         }
         std::sort(group.realPins.begin(), group.realPins.end(), pinLess);
@@ -378,7 +519,7 @@ SchConnectivity flatNets(const Schematic& schematic) {
         const SchSymbol& firstSymbol = schematic.symbols[first.symbol];
         if (group.realPins.size() == 1 && group.names.empty() && group.ties.empty()) {
             // A pin joined to nothing, or to a wire that leads nowhere.
-            if (std::find(schematic.noConnects.begin(), schematic.noConnects.end(), first.at) != schematic.noConnects.end()) {
+            if (!group.marks.empty()) {
                 continue;  // left open on purpose
             }
             if (firstSymbol.symbol.pins[first.pin].type == PinType::NoConnect) {
@@ -388,11 +529,35 @@ SchConnectivity flatNets(const Schematic& schematic) {
                 "pin " + firstSymbol.reference + "." + firstSymbol.symbol.pins[first.pin].number + " is not connected", first.at});
             continue;
         }
+        // Pins of one part drawn on one spot under one name (stacked) are one pin: alone they are as open as one.
+        const auto stackedOn = [&](int p) {
+            const SymbolPin &pin = schematic.symbols[pins[p].symbol].symbol.pins[pins[p].pin], &base = firstSymbol.symbol.pins[first.pin];
+            return pins[p].symbol == first.symbol && pins[p].at == first.at && pin.name == base.name &&
+                   (pin.type == base.type || pin.type == PinType::Passive || base.type == PinType::Passive);
+        };
+        if (group.realPins.size() > 1 && group.names.empty() && group.ties.empty() && group.marks.empty() && firstSymbol.symbol.pins[first.pin].type != PinType::NoConnect &&
+            std::all_of(group.realPins.begin(), group.realPins.end(), stackedOn)) {
+            std::string all;
+            for (int p : group.realPins) all += (all.empty() ? "" : ", ") + firstSymbol.reference + "." + firstSymbol.symbol.pins[pins[p].pin].number;
+            result.problems.push_back({"unconnected_pin", "pins " + all + " on one spot are not connected", first.at});
+        }
         SchNet net;
         net.wires = wiresOf[root];
+        net.leftOpen = !group.marks.empty();
+        net.supplySymbols = group.supplySymbols;
         net.places = placesOf[root];
+        // "top/GND" on a net that is GND everywhere says nothing more.
+        for (auto name = group.names.begin(); name != group.names.end();) {
+            name = name->rfind(kTopSheetNet, 0) == 0 && group.names.count(name->substr(std::strlen(kTopSheetNet))) ? group.names.erase(name) : std::next(name);
+        }
         if (!group.names.empty()) {
-            net.name = *group.names.begin();
+            // Of several names a supply goes first, then a global name, then the one of the uppermost sheet.
+            const auto rank = [&](const std::string& name) {
+                return std::make_tuple(supplyNames.count(name) ? 0 : everywhere.count(name) ? 1 : 2, std::count(name.begin(), name.end(), '/'), name);
+            };
+            std::set<std::string> known = group.names;
+            known.insert(group.busNames.begin(), group.busNames.end());
+            net.name = *std::min_element(known.begin(), known.end(), [&](const std::string& a, const std::string& b) { return rank(a) < rank(b); });
             if (group.names.size() > 1) {
                 std::string all;
                 for (const std::string& name : group.names) {
@@ -400,15 +565,38 @@ SchConnectivity flatNets(const Schematic& schematic) {
                 }
                 result.problems.push_back({"two_names", "one net has several names: " + all + "; it is called " + net.name, first.at});
             }
+        } else if (!group.busNames.empty()) {
+            net.name = *group.busNames.begin();
         } else if (!group.ties.empty()) {
             net.name = *group.ties.begin();
         } else {
             net.name = "Net-(" + firstSymbol.reference + "-" + firstSymbol.symbol.pins[first.pin].number + ")";
         }
+        // A plain name on a sheet where no pin is on the net, which only goes on into one other sheet: it names nothing.
+        if (!net.leftOpen && !group.ties.empty()) {
+            struct Here { bool pins = false; std::set<std::string> ways; int label = -1; };
+            std::map<Coord, Here> sheetsOf;
+            const auto sheetOf = [&](Point at) { return (at.x + kSheetPitch / 2) / kSheetPitch; };
+            for (int p = 0; p < pinCount; ++p) if (findRoot(parent, p) == root) sheetsOf[sheetOf(pins[p].at)].pins = true;
+            for (int l = 0; l < labelCount; ++l) {
+                if (findRoot(parent, labelAt(l)) != root) continue;
+                const SchLabel& label = schematic.labels[l];
+                Here& here = sheetsOf[sheetOf(label.at)];
+                const std::string own = label.net.substr(label.net.rfind('/') == std::string::npos ? 0 : label.net.rfind('/') + 1);
+                if (!label.net.empty() && label.net.front() == kTie) here.ways.insert(label.net);
+                else if (!label.global && !label.hierarchical && !everywhere.count(label.net) && busMembers(own).empty() && here.label < 0) here.label = l;
+            }
+            for (const auto& [sheet, here] : sheetsOf) {
+                if (here.pins || here.label < 0 || here.ways.size() > 1 || group.realPins.size() + static_cast<std::size_t>(group.supplySymbols) < 2) continue;
+                const bool ofBus = std::any_of(same.pairs.begin(), same.pairs.end(), [&](const auto& pair) { return pair.first == schematic.labels[here.label].net || pair.second == schematic.labels[here.label].net; });
+                const std::string& full = schematic.labels[here.label].net;
+                if (!ofBus) result.problems.push_back({"loose_label", "the net name " + full.substr(full.rfind('/') == std::string::npos ? 0 : full.rfind('/') + 1) + " is on no pin of its sheet", schematic.labels[here.label].at});
+            }
+        }
         // The electrical check, by the types of the pins on the net.
         std::vector<std::string> outputs, supplies, inputs, supplied, open;
         // Pins of one part drawn on one spot under one name are one pin to look at (stacked), not two outputs.
-        std::set<std::tuple<std::string, std::string, Coord, Coord>> stacked;
+        std::set<std::tuple<int, std::string, Coord, Coord>> stacked;
         bool driven = group.powered;
         bool through = false;  // a passive part is on the net: a supply may come through it (a diode, a ferrite, a connector)
         if (group.powered) {
@@ -420,8 +608,8 @@ SchConnectivity flatNets(const Schematic& schematic) {
             net.pins.emplace_back(symbol.reference, pin.number);
             const std::string name = symbol.reference + "." + pin.number;
             switch (pin.type) {
-                case PinType::Output: if (stacked.insert({symbol.reference, pin.name, pins[p].at.x, pins[p].at.y}).second) outputs.push_back(name); driven = true; break;
-                case PinType::PowerOut: if (stacked.insert({symbol.reference, pin.name, pins[p].at.x, pins[p].at.y}).second) outputs.push_back(name); supplies.push_back(name); driven = true; break;
+                case PinType::Output: if (stacked.insert({pins[p].symbol, pin.name, pins[p].at.x, pins[p].at.y}).second) outputs.push_back(name); driven = true; break;
+                case PinType::PowerOut: if (stacked.insert({pins[p].symbol, pin.name, pins[p].at.x, pins[p].at.y}).second) outputs.push_back(name); supplies.push_back(name); driven = true; break;
                 case PinType::Input: inputs.push_back(name); break;
                 case PinType::PowerIn: supplied.push_back(name); break;
                 case PinType::NoConnect: open.push_back(name); break;
@@ -439,11 +627,11 @@ SchConnectivity flatNets(const Schematic& schematic) {
         if (outputs.size() > 1) {
             result.problems.push_back({"output_conflict", "outputs drive one net: " + list(outputs) + " on " + net.name, first.at});
         }
-        if (!supplied.empty() && supplies.empty() && !through) {
+        if (!supplied.empty() && supplies.empty() && !through && !net.leftOpen) {
             result.problems.push_back({"power_not_driven", "nothing supplies " + net.name + ": " + list(supplied) +
                 " need a supply output or a power symbol", first.at});
         }
-        if (!inputs.empty() && !driven && supplied.empty()) {
+        if (!inputs.empty() && !driven && supplied.empty() && !net.leftOpen) {
             result.problems.push_back({"input_not_driven", "nothing drives " + net.name + ": only inputs " + list(inputs), first.at});
         }
         if (!open.empty() && group.realPins.size() > 1) {
@@ -470,7 +658,9 @@ SchConnectivity flatNets(const Schematic& schematic) {
                 for (int l = 0; l < labelCount; ++l) {
                     if (findRoot(parent, labelAt(l)) != busRoot) continue;
                     const std::string& full = schematic.labels[l].net;
-                    const std::string own = full.substr(full.rfind('/') == std::string::npos ? (!full.empty() && full.front() == kTie ? 1 : 0) : full.rfind('/') + 1);
+                    // Without the path of its sheet; a slash inside the braces belongs to a name of the bus.
+                    const std::size_t slash = full.substr(0, full.find('{')).rfind('/');
+                    const std::string own = full.substr(slash == std::string::npos ? (!full.empty() && full.front() == kTie ? 1 : 0) : slash + 1);
                     for (const std::string& name : busMembers(own)) members.insert(name);
                     if (!busMembers(own).empty()) busName = own;
                 }
@@ -481,7 +671,9 @@ SchConnectivity flatNets(const Schematic& schematic) {
                     if (findRoot(parent, labelAt(l)) != wireRoot) continue;
                     const std::string& full = schematic.labels[l].net;
                     named = true;
-                    member = member || members.count(full.substr(full.rfind('/') == std::string::npos ? 0 : full.rfind('/') + 1)) > 0;
+                    // "path/RD", and a name with a slash of its own, "path//RD".
+                    member = member || members.count(full) > 0;
+                    for (std::size_t slash = full.find('/'); slash != std::string::npos && !member; slash = full.find('/', slash + 1)) member = members.count(full.substr(slash + 1)) > 0;
                 }
                 if (!member) {
                     result.problems.push_back({"bus_member", named ? "the wire enters the bus " + busName + " but its net name is not one of the bus"
@@ -516,6 +708,7 @@ SchConnectivity flatNets(const Schematic& schematic) {
             for (int p = 0; p < pinCount && !touches; ++p) {
                 touches = pins[p].at == end;
             }
+            touches = touches || std::find(schematic.noConnects.begin(), schematic.noConnects.end(), end) != schematic.noConnects.end();
             for (int other = 0; other < wireCount && !touches; ++other) {
                 touches = other != w && onSegment(end, schematic.wires[other].a, schematic.wires[other].b);
             }
@@ -557,11 +750,37 @@ SchConnectivity flatNets(const Schematic& schematic) {
 }
 
 // Puts one sheet and those below it into the flat drawing.
-void flattenInto(const Schematic& sheet, const std::string& path, Schematic& flat, int& counter, std::vector<SchProblem>& problems) {
+// The nets of two buses that are one line, one with one: rows by their place in the row whatever they are called,
+// groups by the names inside.
+std::vector<std::pair<std::string, std::string>> busPairs(const std::string& a, const std::string& b) {
+    std::vector<std::string> first = busMembers(a), second = busMembers(b);
+    std::vector<std::pair<std::string, std::string>> pairs;
+    const auto row = [](const std::string& name) { return groupBrace(name) == std::string::npos; };
+    if (row(a) && row(b)) {
+        // [7..0] is the same row as [0..7].
+        const auto upwards = [](const std::string& name, std::vector<std::string>& nets) {
+            const std::size_t open = name.find('['), dots = name.find("..", open);
+            if (std::atoi(name.c_str() + open + 1) > std::atoi(name.c_str() + dots + 2)) std::reverse(nets.begin(), nets.end());
+        };
+        upwards(a, first), upwards(b, second);
+        for (std::size_t i = 0; i < std::min(first.size(), second.size()); ++i) pairs.emplace_back(first[i], second[i]);
+        return pairs;
+    }
+    const auto inside = [](const std::string& name) { return name.substr(name.find('.') == std::string::npos ? 0 : name.find('.') + 1); };
+    for (const std::string& one : first) {
+        for (const std::string& other : second) {
+            if (inside(one) == inside(other)) pairs.emplace_back(one, other);
+        }
+    }
+    return pairs;
+}
+
+void flattenInto(const Schematic& sheet, const std::string& path, Schematic& flat, int& counter, std::vector<SchProblem>& problems, SameNames& same) {
     const Coord shift = counter * kSheetPitch;
     const auto moved = [&](Point p) { return Point{p.x + shift, p.y}; };
     for (SchSymbol symbol : sheet.symbols) {
         symbol.position = moved(symbol.position);
+        if (symbol.symbol.power && symbol.symbol.localPower && !path.empty()) symbol.value = path + "/" + symbol.value;
         flat.symbols.push_back(symbol);
     }
     for (SchWire wire : sheet.wires) {
@@ -588,6 +807,17 @@ void flattenInto(const Schematic& sheet, const std::string& path, Schematic& fla
             busPins.insert(member);
         }
     }
+    // A bus with a global name carries its nets to every sheet: a plain name of one of them on this sheet is global.
+    std::set<std::string> globalMembers;
+    for (const SchLabel& label : sheet.labels) {
+        if (!label.global) continue;
+        for (const std::string& member : busMembers(label.net)) globalMembers.insert(member);
+    }
+    const auto nameHere = [&](const std::string& net) {
+        if (globalMembers.count(net)) return net;
+        if (ownPins.count(net)) return std::string(1, kTie) + path + "/" + net;
+        return path.empty() ? net : path + "/" + net;
+    };
     std::set<std::string> used;
     for (SchLabel label : sheet.labels) {
         label.at = moved(label.at);
@@ -598,7 +828,8 @@ void flattenInto(const Schematic& sheet, const std::string& path, Schematic& fla
                                              : "the sheet " + path + " has no pin " + label.net + " for its hierarchical net name",
                                 label.at, path});
         }
-        if (label.global) {
+        if (label.global || (globalMembers.count(label.net) && !ownPins.count(label.net))) {
+            label.global = true;
             flat.labels.push_back(label);  // the same name on every sheet: it is not told apart by the sheet
         } else if (ownPins.count(label.net)) {
             used.insert(label.net);
@@ -620,21 +851,55 @@ void flattenInto(const Schematic& sheet, const std::string& path, Schematic& fla
         const std::string below = path.empty() ? sheet.boxes[i].name : path + "/" + sheet.boxes[i].name;
         for (const SheetPin& pin : sheet.boxes[i].pins) {
             flat.labels.push_back({std::string(1, kTie) + below + "/" + pin.name, moved(pin.at)});
-            // A bus on the pin: each of its nets goes in by its name, from where that name is on this sheet.
-            for (const std::string& member : busMembers(pin.name)) {
-                for (const SchLabel& label : sheet.labels) {
-                    if (label.net == member) {
-                        flat.labels.push_back({std::string(1, kTie) + below + "/" + member, moved(label.at)});
-                        break;
-                    }
-                }
+        }
+    }
+    // A bus on the pin of a sheet: each of its nets goes in from the net of the bus on this sheet. The bus is called
+    // by the net name on its line; a line without one by the first of the pins on it.
+    std::vector<int> line(sheet.wires.size());
+    std::iota(line.begin(), line.end(), 0);
+    for (std::size_t a = 0; a < sheet.wires.size() && count > 0; ++a) {
+        for (std::size_t b = a + 1; b < sheet.wires.size() && sheet.wires[a].bus; ++b) {
+            const SchWire &one = sheet.wires[a], &two = sheet.wires[b];
+            if (two.bus && (onSegment(one.a, two.a, two.b) || onSegment(one.b, two.a, two.b) || onSegment(two.a, one.a, one.b) || onSegment(two.b, one.a, one.b))) {
+                line[static_cast<std::size_t>(findRoot(line, static_cast<int>(a)))] = findRoot(line, static_cast<int>(b));
+            }
+        }
+    }
+    const auto lineAt = [&](Point at) {
+        for (std::size_t w = 0; w < sheet.wires.size(); ++w) {
+            if (sheet.wires[w].bus && onSegment(at, sheet.wires[w].a, sheet.wires[w].b)) return findRoot(line, static_cast<int>(w));
+        }
+        return -1;
+    };
+    std::map<int, std::string> nameOfLine;
+    for (std::size_t i = 0; i < count; ++i) {
+        for (const SheetPin& pin : sheet.boxes[i].pins) {
+            const int on = busMembers(pin.name).empty() ? -1 : lineAt(pin.at);
+            if (on < 0) continue;
+            const auto [place, added] = nameOfLine.try_emplace(on, pin.name);
+            if (!added && pin.name < place->second) place->second = pin.name;
+        }
+    }
+    std::set<int> labelled;
+    for (const SchLabel& label : sheet.labels) {
+        const int on = nameOfLine.empty() || busMembers(label.net).empty() ? -1 : lineAt(label.at);
+        if (on >= 0 && nameOfLine.count(on) && labelled.insert(on).second) nameOfLine[on] = label.net;
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::string below = path.empty() ? sheet.boxes[i].name : path + "/" + sheet.boxes[i].name;
+        for (const SheetPin& pin : sheet.boxes[i].pins) {
+            if (busMembers(pin.name).empty()) continue;
+            const int on = lineAt(pin.at);
+            for (const auto& [inner, outer] : busPairs(pin.name, on < 0 ? pin.name : nameOfLine[on])) {
+                same.pairs.emplace_back(std::string(1, kTie) + below + "/" + inner, nameHere(outer));
+                if (labelled.count(on)) same.given.insert(nameHere(outer));
             }
         }
     }
     for (std::size_t i = 0; i < count; ++i) {
         const std::string below = path.empty() ? sheet.boxes[i].name : path + "/" + sheet.boxes[i].name;
         ++counter;
-        flattenInto(sheet.children[i], below, flat, counter, problems);
+        flattenInto(sheet.children[i], below, flat, counter, problems, same);
     }
 }
 
@@ -896,27 +1161,32 @@ void repeatSheets(Schematic& root, const std::vector<int>& edited) {
 }
 
 std::vector<std::string> busMembers(const std::string& name) {
-    // A group bus, PREFIX{A B D[0..3]}: the signals named inside, each a net "PREFIX.A"; without a
-    // prefix the names stand as they are.
-    const std::size_t brace = name.find('{');
+    // A group bus, PREFIX{A B D[0..3]}: the signals named inside, with spaces or commas between them, each a net
+    // "PREFIX.A"; without a prefix the names stand as they are. A brace after ~ _ or ^ draws a line over a name or
+    // sets it lower or higher, ~{RESET}: it opens no group.
+    const auto marks = [&](std::size_t at) { return bracesALine(name, at); };
+    const std::size_t brace = groupBrace(name);
     if (brace != std::string::npos && name.size() > brace + 1 && name.back() == '}') {
         const std::string prefix = name.substr(0, brace);
         std::vector<std::string> members;
-        std::size_t at = brace + 1;
-        const std::size_t end = name.size() - 1;
-        while (at < end) {
-            while (at < end && name[at] == ' ') ++at;
-            std::size_t stop = at;
-            while (stop < end && name[stop] != ' ') ++stop;
-            if (stop > at) {
-                const std::string item = name.substr(at, stop - at);
-                const std::vector<std::string> row = busMembers(item);
-                for (const std::string& one : row.empty() ? std::vector<std::string>{item} : row) {
-                    members.push_back(prefix.empty() ? one : prefix + "." + one);
-                }
+        std::string item;
+        const auto take = [&] {
+            if (item.empty()) return;
+            const std::vector<std::string> row = busMembers(item);
+            for (const std::string& one : row.empty() ? std::vector<std::string>{item} : row) {
+                members.push_back(prefix.empty() ? one : prefix + "." + one);
             }
-            at = stop;
+            item.clear();
+        };
+        int inside = 0;
+        for (std::size_t i = brace + 1; i + 1 < name.size(); ++i) {
+            const char c = name[i];
+            if (c == '{' && marks(i)) ++inside;
+            if (c == '}' && inside > 0) --inside;
+            if (inside == 0 && (c == ' ' || c == ',')) take();
+            else item += c;
         }
+        take();
         return members;
     }
     const std::size_t open = name.find('['), dots = name.find("..", open == std::string::npos ? 0 : open), close = name.find(']', open == std::string::npos ? 0 : open);
@@ -1029,7 +1299,7 @@ std::string writeOutBusAliases(const std::string& name, const std::map<std::stri
     if (whole != aliases.end()) {
         return "{" + words(whole->second, 1) + "}";
     }
-    const std::size_t brace = name.find('{');
+    const std::size_t brace = groupBrace(name);
     if (brace == std::string::npos || name.back() != '}') {
         return name;
     }
@@ -1045,7 +1315,8 @@ Schematic flattenSchematic(const Schematic& schematic) {
     flat.frame = schematic.frame;
     int counter = 0;
     std::vector<SchProblem> ignored;
-    flattenInto(schematic, "", flat, counter, ignored);
+    SameNames same;
+    flattenInto(schematic, "", flat, counter, ignored, same);
     return flat;
 }
 
@@ -1055,6 +1326,7 @@ void globalNameProblems(const Schematic& schematic, std::vector<SchProblem>& pro
     const std::vector<std::vector<int>> paths = sheetPaths(schematic);
     std::map<std::string, int> globals;
     std::set<std::string> powers;
+    const auto bare = [](const std::string& name) { return name.rfind(kTopSheetNet, 0) == 0 ? name.substr(std::strlen(kTopSheetNet)) : name; };
     for (const std::vector<int>& path : paths) {
         const Schematic* sheet = schematic.sheetAt(path);
         if (!sheet) continue;
@@ -1062,7 +1334,7 @@ void globalNameProblems(const Schematic& schematic, std::vector<SchProblem>& pro
             if (label.global) ++globals[label.net];
         }
         for (const SchSymbol& symbol : sheet->symbols) {
-            if (symbol.symbol.power && !symbol.value.empty()) powers.insert(symbol.value);
+            if (symbol.symbol.power && !symbol.symbol.localPower && !symbol.value.empty()) powers.insert(symbol.value);
         }
     }
     for (const std::vector<int>& path : paths) {
@@ -1073,8 +1345,17 @@ void globalNameProblems(const Schematic& schematic, std::vector<SchProblem>& pro
             if (label.global && globals[label.net] == 1 && !powers.count(label.net)) {
                 problems.push_back({"global_label_single", "the global net name " + label.net + " is placed only once", label.at, name});
             }
-            if (!label.global && !label.hierarchical && globals.count(label.net) && paths.size() > 1) {
+            // On a drawing of one sheet a plain name joins the global one, unless it is written as one of its sheet ("top/GND").
+            if (label.global || label.hierarchical || (paths.size() < 2 && label.net == bare(label.net))) continue;
+            if (globals.count(bare(label.net)) || powers.count(bare(label.net))) {
                 problems.push_back({"label_local_global", "the net name " + label.net + " is plain here but global elsewhere", label.at, name});
+            }
+        }
+        std::set<std::string> told;
+        for (const SchSymbol& symbol : sheet->symbols) {
+            if (!symbol.symbol.power || !symbol.symbol.localPower || !told.insert(symbol.value).second) continue;
+            if (globals.count(symbol.value) || powers.count(symbol.value)) {
+                problems.push_back({"label_local_global", "the supply " + symbol.value + " is of its sheet only here but global elsewhere", symbol.position, name});
             }
         }
     }
@@ -1100,8 +1381,9 @@ SchConnectivity findSchematicNets(const Schematic& schematic) {
     Schematic flat;
     int counter = 0;
     std::vector<SchProblem> ownProblems;
-    flattenInto(schematic, "", flat, counter, ownProblems);
-    SchConnectivity result = flatNets(flat);
+    SameNames same;
+    flattenInto(schematic, "", flat, counter, ownProblems, same);
+    SchConnectivity result = flatNets(flat, same);
     // Each finding goes back to the sheet it is on.
     const std::vector<std::vector<int>> paths = sheetPaths(schematic);
     for (SchProblem& problem : result.problems) {
@@ -1143,6 +1425,8 @@ std::vector<SchNetOnSheet> netsOnSheet(const Schematic& root, const std::vector<
         SchNetOnSheet here;
         here.name = net.name;
         here.pins = net.pins;
+        here.leftOpen = net.leftOpen;
+        here.supplySymbols = net.supplySymbols;
         for (int wire : net.wires) {
             if (wire >= firstWire && wire < firstWire + static_cast<int>(sheet->wires.size())) here.wires.push_back(wire - firstWire);
         }
@@ -1522,6 +1806,8 @@ PinType pinTypeFromName(const std::string& name) {
     }
     // The names KiCad writes that differ from ours.
     if (name == "open_emitter") return PinType::OpenCollector;
+    if (name == "unconnected") return PinType::NoConnect;   // up to KiCad 6
+    if (name == "free") return PinType::Passive;            // not joined to anything in the part: it goes with everything
     return PinType::Unspecified;
 }
 
@@ -1664,6 +1950,16 @@ void collectOffGrid(const Schematic& sheet, const std::string& name, std::vector
             const Point at = pinPosition(symbol, pin);
             if (isOnGrid(at)) continue;
             found.push_back({"off_grid", "pin " + pin.number + " of " + symbol.reference + " is off the 1.27 mm grid: a wire drawn to it stops beside it", at, name});
+        }
+    }
+    // The end of a wire off the grid, unless it is on a pin that is: that one is told already.
+    std::set<std::pair<Coord, Coord>> told;
+    for (const SchSymbol& symbol : sheet.symbols) {
+        for (const SymbolPin& pin : symbol.symbol.pins) told.insert({pinPosition(symbol, pin).x, pinPosition(symbol, pin).y});
+    }
+    for (const SchWire& wire : sheet.wires) {
+        for (Point at : {wire.a, wire.b}) {
+            if (!isOnGrid(at) && told.insert({at.x, at.y}).second) found.push_back({"off_grid", "the end of a wire is off the 1.27 mm grid", at, name});
         }
     }
     for (std::size_t i = 0; i < sheet.children.size() && i < sheet.boxes.size(); ++i) {

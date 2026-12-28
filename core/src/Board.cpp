@@ -47,7 +47,7 @@ int Board::findFootprint(const std::string& reference) const {
 }
 
 Coord Board::clearanceAt(int a, int b, Point where, int layer) const {
-    Coord clearance = clearanceBetween(a, b);
+    Coord clearance = clearanceBetween(a, b, layer);
     for (const RuleArea& area : ruleAreas) {
         if (area.clearance > 0 && area.outline.size() >= 3 && (area.layer < 0 || layer < 0 || area.layer == layer) && insidePolygon(toVec(where), area.outline)) {
             clearance = area.clearance;
@@ -57,7 +57,7 @@ Coord Board::clearanceAt(int a, int b, Point where, int layer) const {
 }
 
 Coord Board::clearanceAround(int a, int b, const Shape& shape, int layer) const {
-    const Coord usual = clearanceBetween(a, b);
+    const Coord usual = clearanceBetween(a, b, layer);
     if (ruleAreas.empty()) return usual;
     const Vec2 low = shape.min(), high = shape.max();
     const Vec2 middle{(low.x + high.x) / 2, (low.y + high.y) / 2};
@@ -1141,18 +1141,27 @@ bool arePair(const Board& board, int a, int b) {
 }
 }  // namespace
 
-Coord Board::clearanceBetween(int a, int b) const {
-    if ((!rules.pairClearances.empty() || !rules.ruledClearances.empty()) && a > 0 && b > 0 && a < static_cast<int>(nets.size()) && b < static_cast<int>(nets.size())) {
+Coord Board::clearanceBetween(int a, int b, int layer) const {
+    Coord somewhere = 0;   // the widest of the rules for some layers, while no layer is said
+    if ((!rules.pairClearances.empty() || !rules.ruledClearances.empty()) && a >= 0 && b >= 0 && a < static_cast<int>(nets.size()) && b < static_cast<int>(nets.size())) {
+        const auto there = [&](const PairClearance& rule) {
+            if (rule.layer.empty()) return true;
+            if (rule.layer == "outer") return layer == 0 || layer == copperLayers - 1;
+            if (rule.layer == "inner") return layer > 0 && layer < copperLayers - 1;
+            return matchesPattern(layerName(layer), rule.layer);
+        };
         const auto fits = [&](const std::string& side, int net) {
             if (side.empty() || side[0] != '@') return matchesPattern(nets[static_cast<std::size_t>(net)].name, side);
             const NetClass* netClass = classOf(net);
             return netClass && matchesPattern(netClass->name, side.substr(1));
         };
         for (const std::vector<PairClearance>* list : {&rules.ruledClearances, &rules.pairClearances}) for (const PairClearance& rule : *list) {
-            if (rule.clearance > 0 && ((fits(rule.a, a) && fits(rule.b, b)) || (fits(rule.a, b) && fits(rule.b, a)))) return rule.clearance;
+            if (rule.clearance <= 0 || !((fits(rule.a, a) && fits(rule.b, b)) || (fits(rule.a, b) && fits(rule.b, a)))) continue;
+            if (layer < 0 && !rule.layer.empty()) { somewhere = std::max(somewhere, rule.clearance); continue; }
+            if (there(rule)) return std::max(rule.clearance, somewhere);
         }
     }
-    const Coord usual = std::max(clearanceOf(a), clearanceOf(b));
+    const Coord usual = std::max({clearanceOf(a), clearanceOf(b), somewhere});
     // The two tracks of one differential pair: the gap they are laid with goes before a wider clearance.
     const NetClass* netClass = rules.pairGap > 0 || !rules.classes.empty() ? classOf(a) : nullptr;
     const Coord gap = netClass && netClass->pairGap > 0 ? netClass->pairGap : rules.pairGap;

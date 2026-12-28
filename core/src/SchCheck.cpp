@@ -17,6 +17,34 @@ std::string lower(std::string text) {
     return text;
 }
 
+// A name as it is compared with others: without the plus and the spaces around it, 5K5V as 5.5KV, in small letters.
+std::string plainName(const std::string& given) {
+    std::string text = given;
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.erase(0, 1);
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.pop_back();
+    const auto digit = [&](std::size_t i) { return std::isdigit(static_cast<unsigned char>(text[i])) != 0; };
+    std::size_t end = text.size();
+    while (end > 0 && !digit(end - 1)) --end;
+    if (end > 0) {
+        const std::string unit = lower(text.substr(end));
+        static const std::set<std::string> units{"", "f", "hz", "w", "v", "a", "h", "s", "m"};
+        std::size_t start = end;
+        std::size_t infix = std::string::npos;
+        while (start > 0) {
+            const char c = text[start - 1];
+            if (digit(start - 1) || c == '.' || c == ',') { --start; continue; }
+            if (infix == std::string::npos && (start > 1 || unit.empty()) && std::string("pnumLRFkKMGT").find(c) != std::string::npos && units.count(unit)) {
+                infix = --start;
+                continue;
+            }
+            break;
+        }
+        if (infix != std::string::npos) text = text.substr(0, infix) + "." + text.substr(infix + 1, end - infix - 1) + text[infix] + text.substr(end);
+        if (start == 1 && text.front() == '+') text.erase(0, 1);
+    }
+    return lower(text);
+}
+
 bool onWire(Point p, const SchWire& wire) {
     return crossOf(wire.a, wire.b, p) == 0 && p.x >= std::min(wire.a.x, wire.b.x) && p.x <= std::max(wire.a.x, wire.b.x) && p.y >= std::min(wire.a.y, wire.b.y) && p.y <= std::max(wire.a.y, wire.b.y);
 }
@@ -68,9 +96,10 @@ std::vector<SchProblem> furtherSchematicProblems(const Schematic& root, const Sc
     std::map<std::string, std::pair<std::string, std::string>> everywhere;   // lower-case global names and supplies -> as written, what it is
     std::set<std::pair<std::string, std::string>> alike;
     const auto similar = [&](std::map<std::string, std::pair<std::string, std::string>>& known, const std::string& name, const char* what, Point at, const std::string& sheet) {
-        const auto [place, added] = known.try_emplace(lower(name), name, what);
+        const auto [place, added] = known.try_emplace(plainName(name), name, what);
         if (added || place->second.first == name || !alike.insert({place->second.first, name}).second) return;
-        found.push_back({"similar_names", "the " + std::string(what) + " " + name + " and the " + place->second.second + " " + place->second.first + " differ only in capital letters", at, sheet});
+        found.push_back({"similar_names", "the " + std::string(what) + " " + name + " and the " + place->second.second + " " + place->second.first +
+                             (lower(name) == lower(place->second.first) ? " differ only in capital letters" : " are written almost the same"), at, sheet});
     };
     for (const Sheet& sheet : sheets) {
         for (const SchSymbol& symbol : sheet.drawing->symbols) {
@@ -152,15 +181,21 @@ std::vector<SchProblem> furtherSchematicProblems(const Schematic& root, const Sc
         // Where four ways meet: easy to take for a crossing.
         std::map<std::pair<Coord, Coord>, int> ways;
         for (const SchWire& wire : drawing.wires) {
-            if (wire.bus) continue;
             ++ways[{wire.a.x, wire.a.y}], ++ways[{wire.b.x, wire.b.y}];
+        }
+        for (const SchSymbol& symbol : drawing.symbols) {
+            std::set<std::pair<Coord, Coord>> own;   // pins of one part on one spot are one way
+            for (const SymbolPin& pin : symbol.symbol.pins) {
+                const Point at = pinPosition(symbol, pin);
+                if (own.insert({at.x, at.y}).second) ++ways[{at.x, at.y}];
+            }
         }
         for (auto& [at, count] : ways) {
             for (const SchWire& wire : drawing.wires) {
                 const Point p{at.first, at.second};
-                if (!wire.bus && onWire(p, wire) && !(wire.a == p) && !(wire.b == p)) count += 2;
+                if (onWire(p, wire) && !(wire.a == p) && !(wire.b == p)) count += 2;
             }
-            if (count >= 4) found.push_back({"four_way", "four wires are joined at one point", {at.first, at.second}, sheet.name});
+            if (count >= 4) found.push_back({"four_way", "four wires or pins are joined at one point", {at.first, at.second}, sheet.name});
         }
         for (const SchText& text : drawing.texts) {
             const std::string filled = frameText(text.text, drawing.sheet, "x");
@@ -173,13 +208,9 @@ std::vector<SchProblem> furtherSchematicProblems(const Schematic& root, const Sc
         }
         // Names that lead to one pin only.
         for (const SchNetOnSheet& net : netsOnSheet(root, sheet.path, nets)) {
-            if (net.labels.empty() || net.pins.size() != 1) continue;
+            if (net.labels.empty() || net.pins.size() != 1 || net.leftOpen || net.supplySymbols > 0) continue;
             const SchLabel& label = drawing.labels[static_cast<std::size_t>(net.labels.front())];
-            const bool supply = std::any_of(net.symbolPins.begin(), net.symbolPins.end(), [&](const std::pair<int, int>& pin) { return drawing.symbols[static_cast<std::size_t>(pin.first)].symbol.power; });
-            const bool open = std::find(drawing.noConnects.begin(), drawing.noConnects.end(), label.at) != drawing.noConnects.end();
-            if (!supply && !open && !everywhere.count(lower(label.net))) {
-                found.push_back({"label_one_pin", "the net name " + label.net + " leads to one pin only: " + net.pins[0].first + "." + net.pins[0].second, label.at, sheet.name});
-            }
+            found.push_back({"label_one_pin", "the net name " + label.net + " leads to one pin only: " + net.pins[0].first + "." + net.pins[0].second, label.at, sheet.name});
         }
     }
 
@@ -196,7 +227,10 @@ std::vector<SchProblem> furtherSchematicProblems(const Schematic& root, const Sc
     for (const SchNet& net : nets.nets) {
         for (const auto& pin : net.pins) {
             const auto [known, added] = netOfPin.try_emplace(pin, net.name);
-            if (!added && known->second != net.name) {
+            // Two parts of one reference are another mistake: their pins are not one.
+            const auto part = parts.find(pin.first);
+            const bool one = part != parts.end() && (part->second.size() == 1 || part->second[0].symbol->symbol.units > 1);
+            if (!added && known->second != net.name && one) {
                 const auto [at, sheet] = placeOf(pin.first);
                 found.push_back({"pin_two_nets", "the pin " + pin.first + "." + pin.second + " is on two nets: " + known->second + " and " + net.name, at, sheet});
             }
@@ -241,19 +275,23 @@ std::vector<SchProblem> furtherSchematicProblems(const Schematic& root, const Sc
             }
             if (placed.symbol->unit > std::max(1, placed.symbol->symbol.units)) found.push_back({"unit_unknown", reference + " has a unit " + std::to_string(placed.symbol->unit) + " its symbol does not have", placed.symbol->position, placed.sheet->name});
         }
-        // A pin called GND beside others that are on the ground.
+        // A supply pin called GND that is not on the ground, though another supply pin of the part is.
         std::string ground;
-        const auto grounded = [](const std::string& name) { return lower(name).find("gnd") != std::string::npos; };
+        const auto grounded = [](const std::string& name) {
+            const std::string word = lower(name.substr(name.rfind('/') == std::string::npos ? 0 : name.rfind('/') + 1));
+            return word.find("gnd") != std::string::npos || word == "earth" || word.rfind("earth_", 0) == 0 || word == "vss" || word == "vssa";
+        };
+        const auto supplyPin = [](const SymbolPin& pin) { return pin.type == PinType::PowerIn || pin.type == PinType::PowerOut; };
         for (const Placed& placed : places) {
             for (const SymbolPin& pin : placed.symbol->symbol.pins) {
                 const auto on = netOfPin.find({reference, pin.number});
-                if (grounded(pin.name) && on != netOfPin.end() && grounded(on->second)) ground = on->second;
+                if (supplyPin(pin) && on != netOfPin.end() && grounded(on->second)) ground = on->second;
             }
         }
         for (const Placed& placed : places) {
             for (const SymbolPin& pin : placed.symbol->symbol.pins) {
                 const auto on = netOfPin.find({reference, pin.number});
-                if (!ground.empty() && grounded(pin.name) && on != netOfPin.end() && !grounded(on->second)) {
+                if (!ground.empty() && supplyPin(pin) && grounded(pin.name) && on != netOfPin.end() && !grounded(on->second)) {
                     found.push_back({"ground_pin", "the pin " + reference + "." + pin.number + " (" + pin.name + ") is on " + on->second + ", others of the part are on " + ground, pinPosition(*placed.symbol, pin), placed.sheet->name});
                 }
             }
@@ -346,19 +384,19 @@ const std::vector<SchCheckType>& schematicCheckTypes() {
         {"output_conflict", "Two outputs drive one net", Severity::Error},
         {"pin_conflict", "Pins are joined that do not go together", Severity::Warning},
         {"pin_unspecified", "A wired pin does not say what it does", Severity::Ignore},
-        {"no_connect_connected", "A pin that must stay open is wired", Severity::Warning},
+        {"no_connect_connected", "A pin or a net to be left open is wired", Severity::Warning},
         {"no_connect_open", "A mark for an open pin is on no pin", Severity::Warning},
         {"pin_two_nets", "One pin of a part is on two nets", Severity::Error},
         {"ground_pin", "A ground pin is not on the ground its part has", Severity::Warning},
         {"dangling_wire", "A wire ends on nothing", Severity::Warning},
-        {"four_way", "Four wires are joined at one point", Severity::Ignore},
-        {"off_grid", "A pin is off the grid", Severity::Warning},
-        {"loose_label", "A net name is on nothing", Severity::Error},
+        {"four_way", "Four wires or pins are joined at one point", Severity::Ignore},
+        {"off_grid", "A pin or the end of a wire is off the grid", Severity::Warning},
+        {"loose_label", "A net name leads to no pin", Severity::Error},
         {"label_one_pin", "A net name leads to one pin only", Severity::Warning},
         {"label_multiple_wires", "A net name lies where wires cross", Severity::Warning},
-        {"global_label_single", "A global net name is placed only once", Severity::Warning},
+        {"global_label_single", "A global net name is placed only once", Severity::Ignore},
         {"label_local_global", "A plain net name is spelled as a global one", Severity::Warning},
-        {"similar_names", "Two net names differ only in capital letters", Severity::Warning},
+        {"similar_names", "Two net names are written almost the same", Severity::Warning},
         {"two_names", "One net has several names", Severity::Warning},
         {"duplicate_reference", "Two parts have one reference", Severity::Error},
         {"not_annotated", "A part has no number", Severity::Error},

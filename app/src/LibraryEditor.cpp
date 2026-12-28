@@ -529,6 +529,17 @@ LibraryEditor::LibraryEditor(ctrleda::mcp::Session& session, QWidget* parent) : 
     m_maskBridges->setObjectName(QStringLiteral("maskBridges"));
     form->addRow(m_netTiesLabel, m_netTies);
     form->addRow(m_maskBridges);
+    m_jumpers = new QLineEdit(right);
+    m_jumpers->setObjectName(QStringLiteral("jumpers"));
+    m_jumpers->setPlaceholderText(QStringLiteral("1, 3; 2, 4"));
+    m_jumpers->setToolTip(tr("Pads or pins the part itself joins inside, as the two legs of one side of a button: a group with commas, the groups with semicolons. No track between them is asked for."));
+    m_sameJoined = new QCheckBox(tr("All of one name are joined inside"), right);
+    m_sameJoined->setObjectName(QStringLiteral("sameJoined"));
+    m_localPower = new QCheckBox(tr("Names the net of its own sheet only"), right);
+    m_localPower->setObjectName(QStringLiteral("localPower"));
+    form->addRow(tr("Joined inside"), m_jumpers);
+    form->addRow(m_sameJoined);
+    form->addRow(m_localPower);
     m_unitShownLabel = new QLabel(tr("Drawn"), right);
     m_unitShown = new QComboBox(right);
     m_unitShown->setObjectName(QStringLiteral("unitShown"));
@@ -653,12 +664,14 @@ LibraryEditor::LibraryEditor(ctrleda::mcp::Session& session, QWidget* parent) : 
             markChanged();
         }
     };
-    for (QLineEdit* field : {m_name, m_prefix, m_symbolFootprint, m_value, m_netTies}) {
+    for (QLineEdit* field : {m_name, m_prefix, m_symbolFootprint, m_value, m_netTies, m_jumpers}) {
         connect(field, &QLineEdit::textEdited, this, edited);
     }
     connect(m_rows, &QTableWidget::itemChanged, this, edited);
     connect(m_pinNames, &QCheckBox::clicked, this, edited);
     connect(m_maskBridges, &QCheckBox::clicked, this, edited);
+    connect(m_sameJoined, &QCheckBox::clicked, this, edited);
+    connect(m_localPower, &QCheckBox::clicked, this, edited);
     connect(m_pinNumbers, &QCheckBox::clicked, this, edited);
     connect(m_pinNameOffset, &QDoubleSpinBox::valueChanged, this, edited);
     connect(m_graphics, &QTableWidget::itemChanged, this, [this, edited] {
@@ -1180,6 +1193,9 @@ void LibraryEditor::loadPart() {
         m_name->setText(QString::fromStdString(m_footprint.name));
         m_netTies->setText(QString::fromStdString(ctrleda::core::netTiesText(m_footprint.netTies)));
         m_maskBridges->setChecked(m_footprint.maskBridges);
+        m_jumpers->setText(QString::fromStdString(ctrleda::core::netTiesText(m_footprint.jumpers)));
+        m_sameJoined->setChecked(m_footprint.sameNamesJoined);
+        m_localPower->hide();
         if (!m_footprint.model) m_modelSource.reset();   // a new part, or one without a model
         showPlacement();
         m_model->setText(m_footprint.model ? tr("%1, %2 mm tall").arg(QString::fromStdString(m_footprint.model->source)).arg(m_footprint.model->max[2], 0, 'f', 2)
@@ -1187,6 +1203,10 @@ void LibraryEditor::loadPart() {
     } else {
         m_name->setText(QString::fromStdString(m_symbol.name));
         m_prefix->setText(QString::fromStdString(m_symbol.prefix));
+        m_jumpers->setText(QString::fromStdString(ctrleda::core::netTiesText(m_symbol.jumpers)));
+        m_sameJoined->setChecked(m_symbol.sameNumbersJoined);
+        m_localPower->setChecked(m_symbol.localPower);
+        m_localPower->setVisible(m_symbol.power);
         m_pinNames->setChecked(!m_symbol.hidePinNames);
         m_pinNumbers->setChecked(!m_symbol.hidePinNumbers);
         {
@@ -1459,6 +1479,8 @@ void LibraryEditor::readTables() {
         m_footprint.fields = fields;
         m_footprint.netTies = ctrleda::core::netTiesFrom(m_netTies->text().toStdString());
         m_footprint.maskBridges = m_maskBridges->isChecked();
+        m_footprint.jumpers = ctrleda::core::netTiesFrom(m_jumpers->text().toStdString());
+        m_footprint.sameNamesJoined = m_sameJoined->isChecked();
         m_footprint.pads.resize(static_cast<std::size_t>(m_rows->rowCount()));
         for (int row = 0; row < m_rows->rowCount(); ++row) {
             Pad& pad = m_footprint.pads[row];
@@ -1573,6 +1595,9 @@ void LibraryEditor::readTables() {
     } else {
         m_symbol.name = m_name->text().trimmed().toStdString();
         m_symbol.prefix = m_prefix->text().trimmed().toStdString();
+        m_symbol.jumpers = ctrleda::core::netTiesFrom(m_jumpers->text().toStdString());
+        m_symbol.sameNumbersJoined = m_sameJoined->isChecked();
+        m_symbol.localPower = m_symbol.power && m_localPower->isChecked();
         m_symbol.hidePinNames = !m_pinNames->isChecked();
         m_symbol.hidePinNumbers = !m_pinNumbers->isChecked();
         m_symbol.pinNameOffset = fromMm(m_pinNameOffset->value());

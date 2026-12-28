@@ -587,12 +587,12 @@ Report check(const core::Board& board) {
             // clearance around it: that is how the pour and the routers use it.
             const auto ruled = [&] {
                 const int layer = a.layer >= 0 ? a.layer : b.layer;
-                const core::Coord usual = board.clearanceBetween(a.net, b.net);
+                const core::Coord usual = board.clearanceBetween(a.net, b.net, layer);
                 const core::Coord there = board.clearanceAt(a.net, b.net, between(a.shape, b.shape), layer);
                 if (there > usual) return there;
                 return std::min({there, board.clearanceAround(a.net, b.net, a.shape, layer), board.clearanceAround(a.net, b.net, b.shape, layer)});
             };
-            double clearance = static_cast<double>(board.ruleAreas.empty() ? board.clearanceBetween(a.net, b.net) : ruled());
+            double clearance = static_cast<double>(board.ruleAreas.empty() ? board.clearanceBetween(a.net, b.net, a.layer >= 0 ? a.layer : b.layer) : ruled());
             const core::RuleConstraint* cleared = nullptr;
             if (custom.has("clearance")) {
                 const core::RuleItem ra = ruleItem(board, a), rb = ruleItem(board, b);
@@ -882,7 +882,15 @@ Report check(const core::Board& board) {
             if (pad.type == core::PadType::ThroughHole) {
                 // Across each side of the pad: a slot is measured against the pad side it runs along.
                 const core::Coord holeX = pad.drill, holeY = core::padSlot(pad) ? pad.drillHeight : pad.drill;
-                const double ring = static_cast<double>(std::min(pad.width - holeX, pad.height - holeY)) / 2;
+                double ring = static_cast<double>(std::min(pad.width - holeX, pad.height - holeY)) / 2;
+                if (pad.shape == core::PadShape::Polygon && pad.outline.size() >= 3 && !core::padSlot(pad)) {
+                    // The hole need not be in the middle of such a pad: the nearest side counts.
+                    double nearest = 1e300;
+                    for (std::size_t i = 0; i < pad.outline.size(); ++i) {
+                        nearest = std::min(nearest, core::pointSegmentDistance({0, 0}, core::toVec(pad.outline[i]), core::toVec(pad.outline[(i + 1) % pad.outline.size()])));
+                    }
+                    ring = (core::insidePolygon({0, 0}, pad.outline) ? nearest : 0) - static_cast<double>(pad.drill) / 2;
+                }
                 const double least = custom.empty() ? static_cast<double>(rules.minAnnularRing) : limited("annular_width", asking, static_cast<double>(rules.minAnnularRing));
                 if (ring + kTolerance < least) {
                     add("annular_ring", "pad " + name + " has a ring of " + mm(ring) + ", minimum is " +
@@ -1550,7 +1558,8 @@ Report check(const core::Board& board) {
             const bool both = open[i] > kClosed && open[j] > kClosed;
             double least = static_cast<double>(both ? rules.maskBridge : rules.maskToCopper);
             const double strip = core::distance(a.shape, b.shape) - (open[i] > kClosed ? open[i] : 0) - (open[j] > kClosed ? open[j] : 0);
-            const auto near = [&](double limit) { return strip + kTolerance < limit || strip < -kTolerance; };
+            // Up to a thousandth of a millimetre into an opening is rounding of coordinates, no copper laid bare.
+            const auto near = [&](double limit) { return strip + kTolerance < limit || strip < -1'000; };
             const core::RuleConstraint* ruled = nullptr;
             if (both && slivers > 0 && near(std::max(slivers, least))) {
                 const core::RuleItem x = ruleItem(board, a), y = ruleItem(board, b);

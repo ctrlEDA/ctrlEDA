@@ -2680,6 +2680,8 @@ struct Server::Impl {
              {"side", {{"type", "string"}, {"enum", {"front", "back"}}}}, {"value", str("New value")},
              {"fields", {{"type", "object"}, {"description", "Fields to set; an empty text removes a field"}}},
              {"do_not_place", boolean("The part is not assembled")},
+             {"joined_inside", str("Pads the part itself joins inside, so no track between them is asked for: \"1, 3; 2, 4\" are two groups")},
+             {"same_names_joined", boolean("All pads that share a name are joined inside the part")},
              {"net_ties", str("Pads the copper of the footprint joins on purpose though their nets differ: \"1, 2; 3, 4\" are two groups")},
              {"mask_bridges", {{"type", "boolean"}, {"description", "The mask openings of its pads may run into each other"}}},
              {"mask_expansion", num("Mask opening larger than the pads of this part by this much, mm; a negative number goes back to the rules of the board")},
@@ -4976,6 +4978,8 @@ struct Server::Impl {
             {{"name", str("Name of the symbol, for example ESP32-C6-MINI-1")},
              {"prefix", str("Start of the references: U, J, Q... Default U.")},
              {"footprint", str("Footprint that parts with this symbol get")},
+             {"joined_inside", str("Pins the part itself joins inside: \"1, 3; 2, 4\" are two groups")},
+             {"same_numbers_joined", boolean("All pins that share a number are joined inside the part")},
              {"fields", {{"type", "object"}, {"description", "What is known about the part: category, manufacturer, mpn, datasheet..."}}},
              {"pins", {{"type", "array"}, {"description", "The pins, in the order they appear on their side from the top or from the left"},
                        {"items", {{"type", "object"},
@@ -5075,6 +5079,8 @@ struct Server::Impl {
                     }
                 }
                 symbol.footprint = text(args, "footprint", "");
+                if (args.contains("joined_inside")) symbol.jumpers = netTiesFrom(text(args, "joined_inside"));
+                if (args.contains("same_numbers_joined")) symbol.sameNumbersJoined = args["same_numbers_joined"].get<bool>();
                 if (args.contains("fields") && args["fields"].is_object()) {
                     for (const auto& [key, value] : args["fields"].items()) {
                         if (value.is_string() && !value.get<std::string>().empty()) {
@@ -7023,6 +7029,8 @@ struct Server::Impl {
         if (args.contains("locked")) footprint.locked = args["locked"].get<bool>();
         if (args.contains("silkscreen")) footprint.silk = silkShown(text(args, "silkscreen"));
         if (args.contains("net_ties")) footprint.netTies = netTiesFrom(text(args, "net_ties"));
+        if (args.contains("joined_inside")) footprint.jumpers = netTiesFrom(text(args, "joined_inside"));
+        if (args.contains("same_names_joined")) footprint.sameNamesJoined = args["same_names_joined"].get<bool>();
         if (args.contains("mask_bridges")) footprint.maskBridges = args["mask_bridges"].get<bool>();
         for (const auto& [key, slot] : {std::pair<const char*, std::optional<Coord>*>{"mask_expansion", &footprint.maskExpansion}, {"paste_shrink", &footprint.pasteShrink}}) {
             if (!args.contains(key)) continue;

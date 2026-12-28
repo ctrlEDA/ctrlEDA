@@ -836,10 +836,10 @@ std::vector<PairClearance> CustomRules::netClearances() const {
     std::vector<PairClearance> pairs;
     for (auto rule = m_rules.rbegin(); rule != m_rules.rend(); ++rule) {
         for (const RuleConstraint& c : rule->constraints) {
-            if (c.type != "clearance" || !c.min || *c.min <= 0 || !rule->layer.empty()) continue;
+            if (c.type != "clearance" || !c.min || *c.min <= 0) continue;
             std::string a, b;
             if (rule->test && !netSides(*rule->test, a, b)) continue;
-            pairs.push_back({a.empty() ? "*" : a, b.empty() ? "*" : b, toCoord(*c.min)});
+            pairs.push_back({a.empty() ? "*" : a, b.empty() ? "*" : b, toCoord(*c.min), rule->layer});
         }
     }
     return pairs;
@@ -863,6 +863,21 @@ const CustomRules& customRulesOf(const Board& board) {
         }
     }
     return read;
+}
+
+RuleItem ruleItem(const CopperItem& item) {
+    RuleItem asked;
+    switch (item.kind) {
+        case CopperItem::Kind::Pad: asked.kind = RuleItem::Kind::Pad; asked.padIndex = item.padIndex; break;
+        case CopperItem::Kind::Track: asked.kind = RuleItem::Kind::Track; break;
+        case CopperItem::Kind::Via: asked.kind = RuleItem::Kind::Via; break;
+        case CopperItem::Kind::Zone: asked.kind = RuleItem::Kind::Zone; break;
+    }
+    asked.index = item.index;
+    asked.net = item.net;
+    asked.layer = item.layer;
+    asked.shape = item.shape;
+    return asked;
 }
 
 RuleItem padItem(const Board& board, const Footprint& footprint, const Pad& pad) {

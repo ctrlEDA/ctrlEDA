@@ -174,6 +174,17 @@ private:
     std::size_t m_at = 0;
 };
 
+// (jumper_pad_groups ("1" "3") ("2" "4")): the pads, or pins, a part joins inside itself.
+std::vector<std::vector<std::string>> jumperGroups(const Node& node) {
+    std::vector<std::vector<std::string>> groups;
+    for (const Node& group : node.items) {
+        std::vector<std::string> names;
+        for (const Node& name : group.items) if (!name.isList) names.push_back(name.text);
+        if (names.size() > 1) groups.push_back(names);
+    }
+    return groups;
+}
+
 }  // namespace
 
 namespace {
@@ -791,6 +802,22 @@ void readFootprintCopper(const Node& root, Footprint& footprint, bool onBack, do
     }
 }
 
+// How far the copper of a pad stands from its place, along its own sides: (drill 1 (offset 0.5 0)).
+Point copperAside(const Node& pad) {
+    const Node* drill = pad.child("drill");
+    const Node* aside = drill ? drill->child("offset") : nullptr;
+    return aside ? Point{fromMm(aside->number(0)), -fromMm(aside->number(1))} : Point{};
+}
+
+// The place `at` of a pad moved by that, the pad being turned as it is in the footprint.
+Point shiftedPlace(const Node& pad, Point at, double placedAt) {
+    const Point shift = copperAside(pad);
+    const Node* place = pad.child("at");
+    const double turn = ((place ? place->number(2) : 0) - placedAt) * 3.14159265358979323846 / 180;
+    return {at.x + toCoord(static_cast<double>(shift.x) * std::cos(turn) - static_cast<double>(shift.y) * std::sin(turn)),
+            at.y + toCoord(static_cast<double>(shift.x) * std::sin(turn) + static_cast<double>(shift.y) * std::cos(turn))};
+}
+
 // `onBack`: a footprint placed on the back of a board; its own side is then the B layers.
 // `placedAt`: in a board file, the angle of the footprint there (its pads' angles are those on the board).
 Footprint footprintFromNode(const Node& root, bool onBack, double placedAt) {
@@ -933,6 +960,25 @@ Footprint footprintFromNode(const Node& root, bool onBack, double placedAt) {
                 pad.shape = anchor && anchor->value(0) == "circle" ? PadShape::Circle : PadShape::Rect;
             }
         }
+        // (drill 1 (offset 0.5 0)): the copper stands beside the hole, measured along the sides of the pad. Without a
+        // hole the pad is simply there; with one it is the polygon of its corners around the hole.
+        if (const Point shift = copperAside(item); shift.x != 0 || shift.y != 0) {
+            if (pad.drill > 0) {
+                Pad bare = pad;
+                bare.offset = {};
+                std::vector<Point> corners = padOutlineInFootprint(bare, 0, 0);
+                for (Point& p : corners) p = {p.x + shift.x, p.y + shift.y};
+                if (corners.size() >= 3) {
+                    pad.shape = PadShape::Polygon;
+                    pad.outline = std::move(corners);
+                    Coord left = 0, right = 0, low = 0, high = 0;
+                    for (Point p : pad.outline) left = std::min(left, p.x), right = std::max(right, p.x), low = std::min(low, p.y), high = std::max(high, p.y);
+                    pad.width = right - left, pad.height = high - low;
+                }
+            } else {
+                pad.offset = shiftedPlace(item, pad.offset, placedAt);
+            }
+        }
         // A pad without copper - KiCad has them on F.Paste or F.Mask alone, for the windows of a stencil
         // split under a large pad or an opening in the mask - is no pad: it becomes that opening, drawn
         // on its layer, as the maker meant it. Kept as a pad it would be copper.
@@ -985,6 +1031,8 @@ Footprint footprintFromNode(const Node& root, bool onBack, double placedAt) {
                 for (const std::vector<std::string>& group : netTiesFrom(item.items[i].text)) footprint.netTies.push_back(group);
             }
         }
+        if (item.head() == "duplicate_pad_numbers_are_jumpers") footprint.sameNamesJoined = item.value(0) == "yes";
+        if (item.head() == "jumper_pad_groups") footprint.jumpers = jumperGroups(item);
         if (item.head() == "attr") {
             footprint.maskBridges = std::any_of(item.items.begin(), item.items.end(), [](const Node& n) { return !n.isList && n.text == "allow_soldermask_bridges"; });
         }
@@ -1656,6 +1704,9 @@ std::vector<SymbolDef> symbolsFromNode(const Node& root) {
         SymbolDef symbol;
         symbol.name = item.value(0);
         symbol.power = item.child("power") != nullptr;
+        symbol.localPower = symbol.power && item.child("power")->value(0) == "local";
+        if (const Node* same = item.child("duplicate_pin_numbers_are_jumpers")) symbol.sameNumbersJoined = same->value(0) == "yes";
+        if (const Node* groups = item.child("jumper_pin_groups")) symbol.jumpers = jumperGroups(*groups);
         // (pin_names hide), (pin_names (offset 0) hide), (pin_names (hide yes)); the same for the numbers.
         const auto hidden = [&](const char* what) {
             const Node* node = item.child(what);
@@ -1739,6 +1790,8 @@ std::vector<SymbolDef> symbolsFromNode(const Node& root) {
             symbols[index].pins = symbols[found->second].pins;
             symbols[index].graphics = symbols[found->second].graphics;
             symbols[index].units = symbols[found->second].units;
+            symbols[index].jumpers = symbols[found->second].jumpers;
+            symbols[index].sameNumbersJoined = symbols[found->second].sameNumbersJoined;
             if (symbols[index].footprint.empty()) {
                 symbols[index].footprint = symbols[found->second].footprint;
             }
@@ -1899,6 +1952,9 @@ struct SchReader {
         if (report) ++report->sheets;
         const std::string uuid = root.child("uuid") ? root.child("uuid")->value(0) : std::string();
         const std::string here = instance.empty() ? "/" + uuid : instance;
+        if (const Node* all = instance.empty() ? root.child("symbol_instances") : nullptr) {
+            for (const Node& path : all->items) if (path.head() == "path") instancesOfAll[path.value(0)] = path;
+        }
 
         // The paper: KiCad's page starts at its upper left corner.
         bool noPaper = !root.child("paper");
@@ -2166,8 +2222,10 @@ struct SchReader {
             if (item.head() != "sheet" || !item.child("at") || !item.child("size")) continue;
             SchSheetBox box;
             std::string file;
+            std::map<std::string, std::string> own;   // the variables of this box: its fields, its page
             for (const Node& property : item.items) {
                 if (property.head() != "property") continue;
+                own[property.value(0)] = property.value(1);
                 if (property.value(0) == "Sheetname" || property.value(0) == "Sheet name") box.name = property.value(1);
                 if (property.value(0) == "Sheetfile" || property.value(0) == "Sheet file") file = property.value(1);
             }
@@ -2191,6 +2249,18 @@ struct SchReader {
                 box.name = wanted + " " + std::to_string(n);
             }
             const std::string below = here + "/" + (item.child("uuid") ? item.child("uuid")->value(0) : std::string());
+            own["SHEETNAME"] = box.name;
+            own["SHEETFILE"] = file;
+            own["SHEETPATH"] = (sheetPath.empty() ? "/" : sheetPath) + box.name + "/";
+            if (const Node* instances = item.child("instances")) {
+                for (const Node& project : instances->items) {
+                    if (project.head() != "project") continue;
+                    for (const Node& use : project.items) {
+                        if (use.head() == "path" && (use.value(0) == here || use.value(0) == below) && use.child("page")) own["#"] = use.child("page")->value(0);
+                    }
+                }
+            }
+            for (SheetPin& pin : box.pins) fillNames(pin.name, own);
             const int index = schematic.addSheet(box);
             if (file.empty()) {
                 note("A sheet box without a file was left empty.");
@@ -2207,15 +2277,21 @@ struct SchReader {
             const std::filesystem::path whole = std::filesystem::weakly_canonical(inside, gone);
             if (std::find(open.begin(), open.end(), whole) != open.end()) throw std::runtime_error("The sheet " + inside.string() + " lies in itself");
             open.push_back(whole);
-            schematic.children[static_cast<std::size_t>(index)] = read(inside, below, depth + 1);
+            const std::string outside = sheetPath;
+            sheetPath = own["SHEETPATH"];
+            Schematic& child = schematic.children[static_cast<std::size_t>(index)];
+            child = read(inside, below, depth + 1);
+            sheetPath = outside;
             open.pop_back();
+            for (SchLabel& label : child.labels) fillNames(label.net, own);
+            for (SchSymbol& symbol : child.symbols) fillNames(symbol.value, own);
             schematic.children[static_cast<std::size_t>(index)].frame = frame;
             // One file used by more boxes of this sheet is one drawing: the later boxes repeat the first.
             // The parts are paired by their order in the file; each use keeps its own references.
             const auto first = usedFiles.find(file);
             if (first == usedFiles.end()) {
                 usedFiles[file] = index;
-            } else {
+            } else if (sameNames(schematic.children[static_cast<std::size_t>(first->second)], child)) {
                 schematic.boxes[static_cast<std::size_t>(index)].copyOf = schematic.boxes[static_cast<std::size_t>(first->second)].name;
             }
         }
@@ -2233,6 +2309,23 @@ struct SchReader {
         }
         SchSymbol part;
         part.unit = item.child("unit") ? std::max(1, static_cast<int>(item.child("unit")->number(0))) : 1;
+        // A sheet used more than once gives each use its own references. KiCad 7 and later write them with the part, by
+        // the path of the sheet; KiCad 6 wrote them all at the end of the top sheet, by the path of the part.
+        const Node* mine = nullptr;
+        if (const Node* instances = item.child("instances")) {
+            for (const Node& project : instances->items) {
+                if (project.head() != "project") continue;
+                for (const Node& path : project.items) {
+                    if (path.head() == "path" && path.value(0) == here && path.child("reference")) mine = &path;
+                }
+            }
+        }
+        if (!mine && item.child("uuid")) {
+            const std::size_t second = here.find('/', 1);
+            const auto listed = instancesOfAll.find((second == std::string::npos ? std::string() : here.substr(second)) + "/" + item.child("uuid")->value(0));
+            if (listed != instancesOfAll.end()) mine = &listed->second;
+        }
+        if (mine && mine->child("unit") && mine->child("unit")->number(0) >= 1) part.unit = static_cast<int>(mine->child("unit")->number(0));
         part.symbol = symbolUnit(found->second, std::min(part.unit, std::max(1, found->second.units)));
         part.symbol.name = afterColon(part.symbol.name);
         const Node& at = *item.child("at");
@@ -2272,17 +2365,9 @@ struct SchReader {
                 part.fields[symbolFieldName(key)] = content;
             }
         }
-        // A sheet used more than once gives each use its own references.
-        if (const Node* instances = item.child("instances")) {
-            for (const Node& project : instances->items) {
-                if (project.head() != "project") continue;
-                for (const Node& path : project.items) {
-                    if (path.head() == "path" && path.value(0) == here && path.child("reference")) {
-                        part.reference = path.child("reference")->value(0);
-                    }
-                }
-            }
-        }
+        if (mine && mine->child("reference")) part.reference = mine->child("reference")->value(0);
+        if (mine && mine->child("value") && !mine->child("value")->value(0).empty()) part.value = mine->child("value")->value(0);
+        if (mine && mine->child("footprint") && !mine->child("footprint")->value(0).empty()) part.footprint = afterColon(mine->child("footprint")->value(0));
         // A power symbol names a net by its supply input pin. One without such a pin (PWR_FLAG,
         // which only tells the check that the net is supplied) is a mark, not a name: were it
         // taken for a name, every net with such a flag would become one net.
@@ -2355,6 +2440,28 @@ struct SchReader {
             }
         }
     }
+    // ${name} in a net name, a value or the pin of a sheet, by the fields of the box the sheet is drawn as.
+    static void fillNames(std::string& text, const std::map<std::string, std::string>& own) {
+        for (std::size_t at = 0; (at = text.find("${", at)) != std::string::npos;) {
+            const std::size_t end = text.find('}', at);
+            if (end == std::string::npos) return;
+            const auto value = own.find(text.substr(at + 2, end - at - 2));
+            if (value == own.end()) { at = end; continue; }
+            text.replace(at, end + 1 - at, value->second);
+            at += value->second.size();
+        }
+    }
+    // Two uses of one file are one drawing only while their net names and supplies are the same (a name made of a
+    // field of the box may differ).
+    static bool sameNames(const Schematic& a, const Schematic& b) {
+        if (a.labels.size() != b.labels.size() || a.symbols.size() != b.symbols.size() || a.children.size() != b.children.size()) return false;
+        for (std::size_t i = 0; i < a.labels.size(); ++i) if (a.labels[i].net != b.labels[i].net) return false;
+        for (std::size_t i = 0; i < a.symbols.size(); ++i) if (a.symbols[i].symbol.power && a.symbols[i].value != b.symbols[i].value) return false;
+        for (std::size_t i = 0; i < a.children.size(); ++i) if (!sameNames(a.children[i], b.children[i])) return false;
+        return true;
+    }
+    std::map<std::string, Node> instancesOfAll;   // of KiCad 6: "/<sheet>/<part>" -> its (path ...)
+    std::string sheetPath;   // of the sheet being read, by the names of the boxes
     bool implicit = false;
     bool legacyRead = false;
     LegacyLibrary legacy;
@@ -2369,6 +2476,18 @@ static Schematic readKicadSchematic(const std::string& path, KicadProjectReport*
     Schematic schematic = reader.read(std::filesystem::path(path), std::string(), 0);
     if (reader.implicit) {
         reader.note("Hidden supply pins (VCC, GND of logic chips) are joined to the net of their name, as KiCad does, by power symbols that are not shown.");
+    }
+    // A plain net name of the top sheet spelled as a name known on every sheet is another net in KiCad ("/GND" beside
+    // "GND"); here the two would be one, so its name says it is of the top sheet.
+    std::set<std::string> everywhere;
+    const std::function<void(const Schematic&)> collect = [&](const Schematic& sheet) {
+        for (const SchLabel& label : sheet.labels) if (label.global) everywhere.insert(label.net);
+        for (const SchSymbol& symbol : sheet.symbols) if (symbol.symbol.power && !symbol.symbol.localPower) everywhere.insert(symbol.value);
+        for (const Schematic& child : sheet.children) collect(child);
+    };
+    collect(schematic);
+    for (SchLabel& label : schematic.labels) {
+        if (!label.global && !label.hierarchical && everywhere.count(label.net)) label.net = kTopSheetNet + label.net;
     }
     repeatSheets(schematic);  // one file used by more boxes: one drawing, the parts paired
     return schematic;
@@ -2881,6 +3000,10 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
         if ((kind == "footprint" || kind == "module") && item.child("at")) {
             const bool back = item.child("layer") && item.child("layer")->value(0) == "B.Cu";
             Footprint part = footprintFromNode(item, back, item.child("at")->number(2));
+            for (const Node& pad : item.items) {
+                const Node* stack = pad.head() == "pad" ? pad.child("padstack") : nullptr;
+                if (stack && pad.value(1) != "smd") note("Pads with another shape on the inner layers or on the back came over with the shape of the front on every layer.");
+            }
             part.name = afterColon(item.value(0));
             const Node& at = *item.child("at");
             part.position = place(raw(at));
@@ -2904,7 +3027,9 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
                 // footprintFromNode leaves out the pads it cannot keep, in the same order.
                 Pad& pad = part.pads[next];
                 const Node* padAt = padNode.child("at");
-                if (pad.name != padNode.value(0) || !padAt || pad.offset.x != fromMm(padAt->number(0)) || pad.offset.y != -fromMm(padAt->number(1))) {
+                Point written = padAt ? Point{fromMm(padAt->number(0)), -fromMm(padAt->number(1))} : Point{};
+                if (padAt && pad.drill <= 0) written = shiftedPlace(padNode, written, item.child("at")->number(2));   // its copper is beside its place
+                if (pad.name != padNode.value(0) || !padAt || !(pad.offset == written)) {
                     continue;
                 }
                 ++next;
@@ -2912,6 +3037,7 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
                 if (const Node* type = padNode.child("pintype"); type && type->value(0).rfind("free", 0) == 0) freePads.emplace_back(board.footprints.size(), next - 1);
                 const double onBoard = padAt->number(2);
                 pad.rotation = back ? part.rotation - onBoard : onBoard - part.rotation;
+                if (back) for (Point& p : pad.outline) p.x = -p.x;
                 if (back) pad.offset.x = -pad.offset.x;  // the file has it as it lies on the board; here a part on the back is mirrored left to right when placed
             }
             if (back) {
@@ -3183,7 +3309,7 @@ void readKicadProjectRules(const std::string& text, Board& board, KicadProjectRe
     if (limits.contains("min_resolved_spokes") && limits["min_resolved_spokes"].is_number()) rules.minSpokes = std::clamp(limits["min_resolved_spokes"].get<int>(), 0, 4);
     // The same of the electrical check of the schematic.
     static const std::pair<const char*, const char*> drawn[] = {
-        {"pin_not_connected", "unconnected_pin"}, {"pin_not_driven", "input_not_driven"}, {"power_pin_not_driven", "power_not_driven"}, {"pin_to_pin", "pin_conflict"},
+        {"pin_not_connected", "unconnected_pin"}, {"pin_not_driven", "input_not_driven"}, {"power_pin_not_driven", "power_not_driven"}, {"pin_to_pin", "pin_conflict"}, {"pin_to_pin", "pin_unspecified"},
         {"no_connect_connected", "no_connect_connected"}, {"no_connect_dangling", "no_connect_open"}, {"different_unit_net", "pin_two_nets"}, {"ground_pin_not_ground", "ground_pin"},
         {"wire_dangling", "dangling_wire"}, {"unconnected_wire_endpoint", "dangling_wire"}, {"four_way_junction", "four_way"}, {"endpoint_off_grid", "off_grid"},
         {"label_dangling", "loose_label"}, {"isolated_pin_label", "label_one_pin"}, {"label_multiple_wires", "label_multiple_wires"}, {"single_global_label", "global_label_single"},
@@ -3320,8 +3446,10 @@ Board importKicadProject(const std::string& path, KicadProjectReport* report) {
             if (board.teardrops) addTeardrops(board);
             fillZones(board);
         }
-    } else if (report) {
-        report->notes.push_back("The project has no board file; the board is empty.");
+    } else {
+        if (report) report->notes.push_back("The project has no board file; the board is empty.");
+        // Its rules and what its checks weigh all the same.
+        if (fs::exists(base.string() + ".kicad_pro")) readKicadProjectRules(readFile(base.string() + ".kicad_pro"), board, report, KicadPlaces{});
     }
     if (fs::exists(schematic)) {
         board.schematic = importKicadSchematic(schematic.string(), report);

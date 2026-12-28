@@ -243,6 +243,10 @@ struct Footprint {
     // Pads joined by the copper of the footprint itself on purpose, though their nets are two: a net tie, a shunt
     // printed on the board. Each entry is a group of pad names; copper of the part between them is no short.
     std::vector<std::vector<std::string>> netTies;
+    // Pads the part itself joins inside (the two legs of one side of a button, a wire bridge): one conductor, no track
+    // between them is asked for. By groups of names, or all pads that share a name.
+    std::vector<std::vector<std::string>> jumpers;
+    bool sameNamesJoined = false;
     // The openings of the mask over its pads may run into each other, as at a connector with a very fine pitch.
     bool maskBridges = false;
     // The silkscreen it has in the library stays with it; this says what of it is on the board.
@@ -432,6 +436,7 @@ struct NetClass {
 struct PairClearance {
     std::string a, b;
     Coord clearance = 0;
+    std::string layer;   // of a rule with conditions: "outer", "inner", a layer name with *; empty = every layer
     bool operator==(const PairClearance&) const = default;
 };
 // Such rules as text, one on a line: "HV_* : * = 2.5" (mm; a comma or a unit mm may be written; '#' starts a
@@ -683,7 +688,9 @@ public:
     const NetClass* classOf(int net) const;
     // The gap copper of this net keeps from other copper; between two nets the larger one counts.
     Coord clearanceOf(int net) const;
-    Coord clearanceBetween(int a, int b) const;
+    // On a copper layer: rules for some layers only count there. Without one (-1) such a rule counts when it asks for
+    // more than the others, so what is laid by it is right on every layer.
+    Coord clearanceBetween(int a, int b, int layer = -1) const;
     // The widest clearance any rule of the board asks for: nothing further apart needs measuring.
     Coord widestClearance() const;
     // The diameter and drill of a new via of a net at a place: of the area with rules of its own there, else those of the net.

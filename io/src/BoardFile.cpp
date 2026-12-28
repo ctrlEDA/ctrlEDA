@@ -280,6 +280,8 @@ json footprintJson(const Footprint& footprint, const Board* board, ModelTable* t
     if (footprint.pasteShrink) result["paste_shrink"] = *footprint.pasteShrink;
     if (!footprint.netTies.empty()) result["net_ties"] = footprint.netTies;
     if (footprint.maskBridges) result["mask_bridges"] = true;
+    if (!footprint.jumpers.empty()) result["jumpers"] = footprint.jumpers;
+    if (footprint.sameNamesJoined) result["same_names_joined"] = true;
     if (footprint.silk != SilkShown::All) result["silkscreen"] = footprint.silk == SilkShown::None ? "none" : "no_texts";
     if (!footprint.fields.empty()) result["fields"] = footprint.fields;
     if (!footprint.schematicFields.empty()) result["schematic_fields"] = footprint.schematicFields;
@@ -339,6 +341,8 @@ Footprint footprintFrom(const json& j, Board* board, const ModelTable* table = n
     if (j.contains("paste_shrink")) footprint.pasteShrink = j["paste_shrink"].get<Coord>();
     if (j.contains("net_ties")) footprint.netTies = j["net_ties"].get<std::vector<std::vector<std::string>>>();
     footprint.maskBridges = j.value("mask_bridges", false);
+    if (j.contains("jumpers")) footprint.jumpers = j["jumpers"].get<std::vector<std::vector<std::string>>>();
+    footprint.sameNamesJoined = j.value("same_names_joined", false);
     if (j.contains("fields")) footprint.fields = j["fields"].get<std::map<std::string, std::string>>();
     if (j.contains("schematic_fields")) footprint.schematicFields = j["schematic_fields"].get<std::set<std::string>>();
     if (j.contains("model")) {
@@ -491,6 +495,9 @@ json symbolDefJson(const SymbolDef& symbol) {
     if (!symbol.value.empty()) result["value"] = symbol.value;
     if (!symbol.fields.empty()) result["fields"] = symbol.fields;
     if (symbol.power) result["power"] = true;
+    if (symbol.localPower) result["power_of_sheet"] = true;
+    if (!symbol.jumpers.empty()) result["jumpers"] = symbol.jumpers;
+    if (symbol.sameNumbersJoined) result["same_numbers_joined"] = true;
     if (symbol.units > 1) result["units"] = symbol.units;
     if (symbol.hidePinNames) result["hide_pin_names"] = true;
     if (symbol.hidePinNumbers) result["hide_pin_numbers"] = true;
@@ -504,6 +511,9 @@ SymbolDef symbolDefFrom(const json& j) {
     symbol.prefix = j.value("prefix", "U");
     symbol.footprint = j.value("footprint", "");
     symbol.power = j.value("power", false);
+    symbol.localPower = j.value("power_of_sheet", false);
+    if (j.contains("jumpers")) symbol.jumpers = j["jumpers"].get<std::vector<std::vector<std::string>>>();
+    symbol.sameNumbersJoined = j.value("same_numbers_joined", false);
     symbol.value = j.value("value", "");
     symbol.units = std::max(1, j.value("units", 1));
     symbol.hidePinNames = j.value("hide_pin_names", false);

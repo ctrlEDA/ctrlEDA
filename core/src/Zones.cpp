@@ -149,7 +149,7 @@ void fillZone(Board& board, std::size_t index, bool keepLoosePieces, const std::
     // What it keeps away from, each grown by its distance. Copper drawn as it is (solid) stops only at its own outline.
     // Only what comes near the zone counts: its box, widened by the widest distance kept.
     const Clipper2Lib::Rect64 zoneBox = Clipper2Lib::GetBounds(region);
-    Coord widest = std::max({board.widestClearance(), board.rules.holeClearance, board.rules.edgeClearance, zone.edgeClearance, zone.thermalGap});
+    Coord widest = std::max({board.widestClearance(), toCoord(customRulesOf(board).widest("clearance")), board.rules.holeClearance, board.rules.edgeClearance, zone.edgeClearance, zone.thermalGap});
     for (const NetClass& rules : board.rules.classes) widest = std::max(widest, rules.coplanarGap);
     for (const CopperItem& item : copper) widest = std::max(widest, ownClearance(board, item).value_or(0));
     const double reachOut = 1e6 + 2 * static_cast<double>(widest) + 10 * radius;
@@ -162,6 +162,17 @@ void fillZone(Board& board, std::size_t index, bool keepLoosePieces, const std::
         return near({static_cast<double>(b.left), static_cast<double>(b.top)}, {static_cast<double>(b.right), static_cast<double>(b.bottom)});
     };
     const auto joinOf = [&](const CopperItem& item) { return padJoinOf(board, index, item); };
+    // The clearance a rule with conditions asks between this pour and a piece of copper. (Rules that name only nets
+    // are in the clearances of the board already; the others are asked for each piece.)
+    const CustomRules& custom = customRulesOf(board);
+    const auto ruled = [&](const CopperItem& item, Coord otherwise) {
+        if (!custom.has("clearance")) return otherwise;
+        CopperItem own = item;
+        own.kind = CopperItem::Kind::Zone, own.index = static_cast<int>(index), own.net = zone.net, own.layer = zone.layer, own.padIndex = -1;
+        const RuleItem a = ruleItem(own), b = ruleItem(item);
+        const RuleConstraint* rule = custom.find(board, "clearance", a, &b, zone.layer);
+        return rule && rule->min ? toCoord(*rule->min) : otherwise;
+    };
     Grower away;
     if (!zone.solid) {
         for (const Shape& hole : mechanicalHoles(board)) {
@@ -179,7 +190,10 @@ void fillZone(Board& board, std::size_t index, bool keepLoosePieces, const std::
             const Zone& before = board.zones[other];
             if (other == index || before.layer != zone.layer || before.net == zone.net || before.fill.empty()) continue;
             const auto stroke = [&](const std::pair<Point, Point>& line) { return Shape::capsule(toVec(line.first), toVec(line.second), static_cast<double>(before.minWidth) / 2); };
-            Coord gap = std::max(zone.clearance, board.clearanceBetween(zone.net, before.net));
+            CopperItem all;
+            all.kind = CopperItem::Kind::Zone, all.index = static_cast<int>(other), all.net = before.net, all.layer = before.layer;
+            all.shape = stroke(before.fill.front());
+            Coord gap = std::max(zone.clearance, ruled(all, board.clearanceBetween(zone.net, before.net, zone.layer)));
             if (!board.ruleAreas.empty()) {
                 gap = zone.clearance;
                 for (const auto& line : before.fill) gap = std::max(gap, board.clearanceAround(zone.net, before.net, stroke(line), zone.layer));
@@ -196,7 +210,7 @@ void fillZone(Board& board, std::size_t index, bool keepLoosePieces, const std::
             if (!item.onLayer(zone.layer) || item.kind == CopperItem::Kind::Zone || !near(item.shape.min(), item.shape.max())) continue;
             if (item.net != zone.net || zone.thieving) {
                 // An area with a wider clearance around this copper is kept; a tighter one is used for copper wholly inside it.
-                const Coord rules = board.clearanceAround(zone.net, item.net, item.shape, zone.layer);
+                const Coord rules = ruled(item, board.clearanceAround(zone.net, item.net, item.shape, zone.layer));
                 // Beside a track of a coplanar waveguide the pour stands exactly at its gap, whatever its own clearance is.
                 const bool outer = zone.layer == 0 || zone.layer == board.copperLayers - 1;
                 const Coord coplanar = outer && item.kind == CopperItem::Kind::Track ? coplanarGapOf(board, item.net) : 0;
@@ -267,8 +281,38 @@ void fillZone(Board& board, std::size_t index, bool keepLoosePieces, const std::
                     openings.push_back({out(u, v), out(u + gap, v), out(u + gap, v + gap), out(u, v + gap)});
                 }
             }
-            const Paths64 cut = Clipper2Lib::Intersect(openings, inner, Clipper2Lib::FillRule::NonZero);
-            free = Clipper2Lib::Difference(free, cut, Clipper2Lib::FillRule::NonZero);
+            Paths64 cut = Clipper2Lib::Intersect(openings, inner, Clipper2Lib::FillRule::NonZero);
+            // Crumbs of openings at the edges stay copper.
+            std::erase_if(cut, [&](const Path64& opening) { return std::abs(Clipper2Lib::Area(opening)) < 0.15 * gap * gap; });
+            // Copper of the net that lies wholly in an opening would hang on nothing: that opening is left out, and so is
+            // one around copper of another net. A pad on spokes gets a ring its spokes end in.
+            Grower whole, relief;
+            for (const CopperItem& item : copper) {
+                if (item.net != zone.net || !item.onLayer(zone.layer) || !near(item.shape.min(), item.shape.max())) continue;
+                if (item.kind == CopperItem::Kind::Via) whole.add(item.shape, 0);
+                if (item.kind != CopperItem::Kind::Pad) continue;
+                const PadJoin join = joinOf(item);
+                if (join.how == Zone::PadConnection::Thermal) {
+                    const double ring = static_cast<double>(join.gap) + std::max(static_cast<double>(join.spoke), 2 * radius + 2'000);
+                    whole.add(item.shape, ring), relief.add(item.shape, ring);
+                } else if (join.how != Zone::PadConnection::None) {
+                    whole.add(item.shape, 0);
+                }
+            }
+            Paths64 enclosed = whole.result();
+            enclosed.insert(enclosed.end(), kept.begin(), kept.end());
+            std::vector<Clipper2Lib::Rect64> boxes;
+            for (const Path64& ring : enclosed) boxes.push_back(Clipper2Lib::GetBounds(ring));
+            std::erase_if(cut, [&](const Path64& opening) {
+                const Clipper2Lib::Rect64 around = Clipper2Lib::GetBounds(opening);
+                for (std::size_t i = 0; i < enclosed.size(); ++i) {
+                    if (enclosed[i].size() < 3 || !around.Contains(boxes[i])) continue;
+                    if (Clipper2Lib::Difference({enclosed[i]}, {opening}, Clipper2Lib::FillRule::NonZero).empty()) return true;
+                }
+                return false;
+            });
+            const Paths64 rings = Clipper2Lib::Intersect(relief.result(), free, Clipper2Lib::FillRule::NonZero);
+            free = Clipper2Lib::Difference(free, Clipper2Lib::Difference(cut, rings, Clipper2Lib::FillRule::NonZero), Clipper2Lib::FillRule::NonZero);
         }
     }
 

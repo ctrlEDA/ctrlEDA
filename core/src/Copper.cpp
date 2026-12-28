@@ -234,6 +234,25 @@ Connectivity findConnectivity(const Board& board, int onlyNet) {
             }
         }
     }
+    // Pads a part joins inside itself.
+    std::map<std::pair<int, std::string>, int> firstOf;   // footprint and group -> an item of it
+    for (int i = 0; i < count; ++i) {
+        const CopperItem& item = result.items[i];
+        if (item.kind != CopperItem::Kind::Pad || item.net <= 0 || (onlyNet >= 0 && item.net != onlyNet)) continue;
+        const Footprint& part = board.footprints[item.index];
+        if (part.jumpers.empty() && !part.sameNamesJoined) continue;
+        const std::string& name = part.pads[item.padIndex].name;
+        if (name.empty()) continue;
+        std::vector<std::string> groups;
+        if (part.sameNamesJoined) groups.push_back("=" + name);
+        for (std::size_t g = 0; g < part.jumpers.size(); ++g) {
+            if (std::find(part.jumpers[g].begin(), part.jumpers[g].end(), name) != part.jumpers[g].end()) groups.push_back("#" + std::to_string(g));
+        }
+        for (const std::string& group : groups) {
+            const auto [place, added] = firstOf.try_emplace({item.index, group + ":" + std::to_string(item.net)}, i);
+            if (!added) parent[findRoot(parent, i)] = findRoot(parent, place->second);
+        }
+    }
     result.group.resize(count);
     for (int i = 0; i < count; ++i) {
         result.group[i] = findRoot(parent, i);

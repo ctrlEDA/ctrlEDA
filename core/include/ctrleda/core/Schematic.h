@@ -81,6 +81,10 @@ struct SymbolDef {
     // and any other parameter. New parts start with a copy.
     std::map<std::string, std::string> fields;
     bool power = false;           // a power symbol: its value is the name of the net it joins
+    bool localPower = false;      // ... on its own sheet only, as a plain net name
+    // Pins the part itself joins inside: by groups of numbers, or all pins that share a number.
+    std::vector<std::vector<std::string>> jumpers;
+    bool sameNumbersJoined = false;
     // A part drawn as several units (the four gates of a 7400, the two halves of a dual op-amp):
     // how many. Each is placed on its own; all carry the same reference.
     int units = 1;
@@ -157,6 +161,10 @@ std::pair<Point, Point> noteRoom(const SchText& note);
 // at the wire it names, an output away from it, a bidirectional or tri-state one both ways, a passive one
 // has square ends. As in KiCad.
 enum class LabelShape { Input, Output, Bidirectional, TriState, Passive };
+
+// "top/GND": the net GND of the uppermost sheet alone, where another net is called GND on every sheet. (The nets of a
+// sheet inside are told apart by the path of their sheet in the same way.)
+inline constexpr const char* kTopSheetNet = "top/";
 
 struct SchLabel {
     std::string net;
@@ -412,6 +420,8 @@ struct SchNet {
     // of its wires, and the places of its pins (of power symbols too) and net names.
     std::vector<int> wires;
     std::vector<Point> places;
+    bool leftOpen = false;  // a mark for an open pin is on it
+    int supplySymbols = 0;  // how many power symbols are on it
 };
 
 // A net as it lies on one sheet: which wires, net names and pins (symbol, pin) of that sheet are of it.
@@ -420,6 +430,8 @@ struct SchNetOnSheet {
     std::vector<std::pair<std::string, std::string>> pins;     // on all sheets: reference, pin number
     std::vector<int> wires, labels;
     std::vector<std::pair<int, int>> symbolPins;
+    bool leftOpen = false;  // as of the whole net
+    int supplySymbols = 0;
 };
 
 struct SchProblem {

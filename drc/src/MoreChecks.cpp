@@ -177,18 +177,7 @@ private:
 
 RuleItem ruleItem(const Board& board, const CopperItem& item) {
     (void)board;
-    RuleItem asked;
-    switch (item.kind) {
-        case CopperItem::Kind::Pad: asked.kind = RuleItem::Kind::Pad; asked.padIndex = item.padIndex; break;
-        case CopperItem::Kind::Track: asked.kind = RuleItem::Kind::Track; break;
-        case CopperItem::Kind::Via: asked.kind = RuleItem::Kind::Via; break;
-        case CopperItem::Kind::Zone: asked.kind = RuleItem::Kind::Zone; break;
-    }
-    asked.index = item.index;
-    asked.net = item.net;
-    asked.layer = item.layer;
-    asked.shape = item.shape;
-    return asked;
+    return core::ruleItem(item);
 }
 
 void moreChecks(const Board& board, const std::vector<CopperItem>& items, const CustomRules& custom, const Add& add) {
@@ -877,6 +866,30 @@ void moreChecks(const Board& board, const std::vector<CopperItem>& items, const 
         const SchConnectivity nets = findSchematicNets(board.schematic);
         std::map<std::pair<std::string, std::string>, std::string> netOf;
         for (const SchNet& net : nets.nets) for (const auto& pin : net.pins) netOf[pin] = net.name;
+        // A board from another program may call its nets otherwise than the schematic (GND and /GND, Net-(R1-Pad1) and
+        // Net-(R1-1)). Two nets that go to the same pads are one whatever their names, unless the board has a net of
+        // the name the schematic gives; and a net of one pad alone is as good as none.
+        std::map<std::string, std::map<std::string, int>> onBoard, inDrawing;   // by the name on the one side, those on the other
+        std::map<int, int> padsOn;
+        const auto boardNet = [&](const Pad& pad) { return pad.net > 0 ? board.nets[static_cast<std::size_t>(pad.net)].name : std::string(); };
+        for (const auto& [reference, index] : byReference) {
+            std::set<std::string> told;
+            for (const Pad& pad : board.footprints[static_cast<std::size_t>(index)].pads) {
+                if (pad.name.empty() || pad.net <= 0 || !told.insert(pad.name).second) continue;
+                ++padsOn[pad.net];
+                const auto wanted = netOf.find({reference, pad.name});
+                if (wanted != netOf.end()) ++onBoard[wanted->second][boardNet(pad)], ++inDrawing[boardNet(pad)][wanted->second];
+            }
+        }
+        const auto mostOf = [](const std::map<std::string, int>& counts) {
+            return std::max_element(counts.begin(), counts.end(), [](const auto& a, const auto& b) { return a.second < b.second; })->first;
+        };
+        const auto sameNet = [&](const Pad& pad, const std::string& is, const std::string& should) {
+            if (is == should) return true;
+            if (should.empty()) return padsOn[pad.net] < 2;
+            if (is.empty() || board.findNet(should) >= 0) return false;
+            return mostOf(onBoard.at(should)) == is && mostOf(inDrawing.at(is)) == should;
+        };
         std::set<std::string> drawn;
         for (const SchSymbol& symbol : flattenSchematic(board.schematic).symbols) {
             if (symbol.symbol.power || symbol.reference.empty() || symbol.reference[0] == '#') continue;
@@ -894,9 +907,9 @@ void moreChecks(const Board& board, const std::vector<CopperItem>& items, const 
             for (const Pad& pad : footprint.pads) {
                 if (pad.name.empty() || !told.insert(pad.name).second) continue;
                 const auto wanted = netOf.find({reference, pad.name});
-                const std::string is = pad.net > 0 ? board.nets[static_cast<std::size_t>(pad.net)].name : std::string();
+                const std::string is = boardNet(pad);
                 const std::string should = wanted == netOf.end() ? std::string() : wanted->second;
-                if (is != should) {
+                if (!sameNet(pad, is, should)) {
                     add("net_conflict", "pad " + reference + "." + pad.name + " is on " + (is.empty() ? "no net" : is) + ", in the schematic on " + (should.empty() ? "no net" : should), padPosition(footprint, pad), -1, 0, 0);
                 }
             }
