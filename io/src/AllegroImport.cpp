@@ -882,57 +882,9 @@ private:
         for (auto& [name, one] : classes) m_board.rules.classes.push_back(std::move(one));
         // Allegro leaves the room of the clearance round the pins of a pour, and joins them by lines of the usual width.
         for (Zone& zone : m_board.zones) if (!zone.solid) zone.thermalGap = std::max(r.clearance, fromMm(0.1)), zone.spokeWidth = std::clamp(r.trackWidth, fromMm(0.1), fromMm(0.5));
-        // What the maker can do is not in the file: at least what the board has.
-        for (const Track& track : m_board.tracks) if (!track.drawing) r.minTrackWidth = std::min(r.minTrackWidth, track.width);
-        std::map<std::pair<Coord, Coord>, int> usualVia;
-        for (const Via& one : m_board.vias) {
-            r.minViaDrill = std::min(r.minViaDrill, one.drill), r.minViaDiameter = std::min(r.minViaDiameter, one.diameter);
-            r.minAnnularRing = std::min(r.minAnnularRing, (one.diameter - one.drill) / 2), r.minHole = std::min(r.minHole, one.drill);
-            ++usualVia[{one.diameter, one.drill}];
-        }
-        if (!usualVia.empty()) {
-            const auto most = std::max_element(usualVia.begin(), usualVia.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
-            r.viaDiameter = most->first.first, r.viaDrill = most->first.second;
-        }
+        m_to.limits();
     }
 };
-
-// A pad stands in a pour of its net, and no line of its thermal relief comes to the copper there: Allegro turned them or
-// joined the pad whole, which the pour does not say in a place that is known. Such a pad is joined whole.
-void joinWhole(Board& board) {
-    if (std::none_of(board.zones.begin(), board.zones.end(), [](const Zone& zone) { return !zone.solid; })) return;
-    const Connectivity copper = findConnectivity(board);
-    // Conductors with more of a pour than the ends of lines that come to nothing, which lie close round their pad.
-    std::map<int, std::vector<std::size_t>> padsOf;
-    for (std::size_t i = 0; i < copper.items.size(); ++i) if (copper.items[i].kind == CopperItem::Kind::Pad && copper.items[i].net > 0) padsOf[copper.group[i]].push_back(i);
-    std::set<int> poured;
-    for (std::size_t i = 0; i < copper.items.size(); ++i) {
-        const CopperItem& item = copper.items[i];
-        if (item.kind != CopperItem::Kind::Zone || poured.count(copper.group[i])) continue;
-        const Vec2 low = item.shape.min(), high = item.shape.max();
-        const double round = static_cast<double>(board.zones[static_cast<std::size_t>(item.index)].thermalGap) + 0.2e6;
-        const std::vector<std::size_t>& pads = padsOf[copper.group[i]];
-        const bool end = std::any_of(pads.begin(), pads.end(), [&](std::size_t p) {
-            const Vec2 from = copper.items[p].shape.min(), to = copper.items[p].shape.max();
-            return low.x >= from.x - round && low.y >= from.y - round && high.x <= to.x + round && high.y <= to.y + round;
-        });
-        if (!end) poured.insert(copper.group[i]);
-    }
-    std::map<std::pair<int, int>, std::vector<const Zone*>> pours;   // by net and layer
-    for (const Zone& zone : board.zones) if (!zone.solid) pours[{zone.net, zone.layer}].push_back(&zone);
-    for (std::size_t i = 0; i < copper.items.size(); ++i) {
-        const CopperItem& item = copper.items[i];
-        if (item.kind != CopperItem::Kind::Pad || item.wall || item.net <= 0 || poured.count(copper.group[i])) continue;
-        Footprint& part = board.footprints[static_cast<std::size_t>(item.index)];
-        Pad& pad = part.pads[static_cast<std::size_t>(item.padIndex)];
-        const Vec2 centre = toVec(padPosition(part, pad));
-        for (int layer = 0; layer < board.copperLayers && !pad.pour; ++layer) {
-            const auto here = pours.find({item.net, layer});
-            if (here == pours.end() || !item.onLayer(layer)) continue;
-            for (const Zone* zone : here->second) if (insidePolygon(centre, zone->outline)) { pad.pour = PadConnection::Solid; break; }
-        }
-    }
-}
 
 }  // namespace
 
@@ -949,7 +901,7 @@ void importAllegroBoard(const std::string& bytes, Board& board, KicadProjectRepo
         TextBoard into(made, told);
         Allegro(file, into).read();
         into.finish();
-        joinWhole(made);
+        into.joinWhole();
     });
 }
 

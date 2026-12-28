@@ -29,6 +29,7 @@
 #include "TransistorLoss.h"
 #include "ctrleda/io/AllegroImport.h"
 #include "ctrleda/io/OrcadSchematic.h"
+#include "ctrleda/io/Diptrace.h"
 #include "ctrleda/io/EagleImport.h"
 #include "ctrleda/io/TextBoards.h"
 #include "ctrleda/io/EasyEdaImport.h"
@@ -908,6 +909,12 @@ void MainWindow::buildActions() {
     add(fromAllegro, nullptr, "import", QT_TR_NOOP("Import a Project of Allegro or OrCAD..."), {}, [this] {
         if (!confirmDiscard()) return;
         const QString path = QFileDialog::getOpenFileName(this, tr("Import a Project of Allegro or OrCAD"), startFolder(), tr("Boards of Allegro and schematics of OrCAD Capture (*.brd *.dsn)"));
+        if (!path.isEmpty()) importKicadProject(path);
+    });
+    QMenu* fromDiptrace = import->addMenu(QStringLiteral("DipTrace"));
+    add(fromDiptrace, nullptr, "import", QT_TR_NOOP("Import a Project of DipTrace..."), {}, [this] {
+        if (!confirmDiscard()) return;
+        const QString path = QFileDialog::getOpenFileName(this, tr("Import a Project of DipTrace"), startFolder(), tr("Boards and schematics of DipTrace (*.dip *.dch)"));
         if (!path.isEmpty()) importKicadProject(path);
     });
     file->addSeparator();
@@ -4841,7 +4848,7 @@ void MainWindow::open() {
     }
     // A project of another program opens here as well; its ending says whose it is.
     const QString path = QFileDialog::getOpenFileName(this, tr("Open Board"), startFolder(),
-                                                      tr("Boards and projects") + QStringLiteral(" (*.ctrlboard *.kicad_pro *.kicad_sch *.kicad_pcb *.pro *.sch *.brd *.dsn *.PrjPcb *.SchDoc *.PcbDoc *.epro *.epro2 *.asc *.pcb *.txt);;") +
+                                                      tr("Boards and projects") + QStringLiteral(" (*.ctrlboard *.kicad_pro *.kicad_sch *.kicad_pcb *.pro *.sch *.brd *.dsn *.dip *.dch *.PrjPcb *.SchDoc *.PcbDoc *.epro *.epro2 *.asc *.pcb *.txt);;") +
                                                           tr("ctrlEDA boards (*.ctrlboard)"));
     if (path.isEmpty()) return;
     keepFolder(path);
@@ -4963,6 +4970,15 @@ QStringList MainWindow::boardsNearby() {
 
 // ---- projects of other programs ---------------------------------------------------
 
+// A board or a schematic of DipTrace.
+static bool isDiptraceFile(const QString& path) {
+    QFile look(path);
+    const QString ending = QFileInfo(path).suffix().toLower();
+    if ((ending != QStringLiteral("dip") && ending != QStringLiteral("dch")) || !look.open(QIODevice::ReadOnly)) return false;
+    const std::string head = look.read(64).toStdString();
+    return io::isDiptraceBoard(head) || io::isDiptraceSchematic(head);
+}
+
 // A board of Allegro, or a schematic of OrCAD Capture: EAGLE gives its boards the same ending, and .dsn is also what
 // autorouters read.
 static bool isCadenceFile(const QString& path) {
@@ -5010,6 +5026,10 @@ QString MainWindow::foreignProject(const QString& path) {
     }
     if ((ending == QStringLiteral("sch") || ending == QStringLiteral("brd")) && startsWithText("<eagle")) {
         return QFileInfo::exists(base + QStringLiteral(".brd")) ? base + QStringLiteral(".brd") : path;
+    }
+    if (isDiptraceFile(path)) {
+        for (const char* known : {".dip", ".DIP"}) if (isDiptraceFile(base + QLatin1String(known))) return base + QLatin1String(known);
+        return path;
     }
     if (isCadenceFile(path)) {
         // The board and the schematic of one name are one project: it goes by its board.
@@ -5069,6 +5089,7 @@ static core::Board readForeign(const QString& path, io::KicadProjectReport* repo
     }
     if (ending == QStringLiteral("prjpcb") || ending == QStringLiteral("schdoc") || ending == QStringLiteral("pcbdoc")) return io::importAltiumProject(path.toStdString(), report);
     if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb") || ending == QStringLiteral("txt") || (ending == QStringLiteral("sch") && isTextBoardFile(path))) return io::importTextBoard(path.toStdString(), report);
+    if (isDiptraceFile(path)) return io::importDiptraceProject(path.toStdString(), report);
     if (isCadenceFile(path)) return io::importCadenceProject(path.toStdString(), report);
     if (ending == QStringLiteral("sch") || ending == QStringLiteral("brd")) {
         // KiCad 5 and EAGLE both call a schematic .sch.
@@ -6231,7 +6252,7 @@ void MainWindow::showWelcome() {
 
 void MainWindow::importBoard() {
     const QString path = QFileDialog::getOpenFileName(this, tr("Import a Board"), startFolder(),
-                                                      tr("Boards and projects of other programs") + QStringLiteral(" (*.kicad_pro *.kicad_pcb *.kicad_sch *.pro *.sch *.brd *.dsn *.PrjPcb *.PcbDoc *.SchDoc *.prjpcb *.pcbdoc *.schdoc *.epro *.epro2 *.json *.zip *.asc *.pcb *.txt)"));
+                                                      tr("Boards and projects of other programs") + QStringLiteral(" (*.kicad_pro *.kicad_pcb *.kicad_sch *.pro *.sch *.brd *.dsn *.dip *.dch *.PrjPcb *.PcbDoc *.SchDoc *.prjpcb *.pcbdoc *.schdoc *.epro *.epro2 *.json *.zip *.asc *.pcb *.txt)"));
     if (path.isEmpty()) return;
     keepFolder(path);
     if (foreignProject(path).isEmpty()) {
@@ -6281,7 +6302,7 @@ static QString droppedFile(const QMimeData* data) {
     static const QStringList known = {QStringLiteral("ctrlboard"), QStringLiteral("kicad_pro"), QStringLiteral("kicad_sch"), QStringLiteral("kicad_pcb"),
                                       QStringLiteral("pro"),       QStringLiteral("sch"),       QStringLiteral("brd"),       QStringLiteral("prjpcb"),
                                       QStringLiteral("schdoc"),    QStringLiteral("pcbdoc"),    QStringLiteral("epro"),      QStringLiteral("epro2")};
-    if (known.contains(ending) || isCadDrawing(path) || isCadenceFile(path)) return path;
+    if (known.contains(ending) || isCadDrawing(path) || isCadenceFile(path) || isDiptraceFile(path)) return path;
     if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb") || ending == QStringLiteral("txt") || (ending == QStringLiteral("sch") && isTextBoardFile(path))) {
         if (!isTextBoardFile(path)) return {};
         return path;
@@ -6832,6 +6853,7 @@ bool MainWindow::importKicadProject(const QString& path) {
     try {
         board = readForeign(path, &report, &kicad, which);
         if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb") || ending == QStringLiteral("txt") || (ending == QStringLiteral("sch") && isTextBoardFile(path))) title = tr("Import a Project of PADS, P-CAD or gEDA");
+        else if (isDiptraceFile(path)) title = tr("Import a Project of DipTrace");
         else if (isCadenceFile(path)) title = tr("Import a Project of Allegro or OrCAD");
         else if (!kicad && !altium && !easyEda) title = tr("Import EAGLE Project");
     } catch (const std::exception& error) {
