@@ -1,5 +1,6 @@
 add_library(ctrleda_drc STATIC
   src/Drc.cpp
+  src/MoreChecks.cpp
 )
 add_library(ctrleda::drc ALIAS ctrleda_drc)
 

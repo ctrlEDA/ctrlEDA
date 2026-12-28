@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "ctrleda/core/Barcode.h"
 #include "ctrleda/core/BasicLibrary.h"
 #include "ctrleda/core/Board.h"
 #include "ctrleda/core/BoardShape.h"
@@ -138,6 +139,7 @@ public:
         core::repeatSheets(board.schematic, editedSheet);
         takeEdges();
         core::refreshLayerDimensions(board);
+        core::refreshBarcodes(board);
         refreshTeardrops();
         resolveModels();
         if (onChange) {

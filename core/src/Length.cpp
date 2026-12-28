@@ -7,6 +7,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <map>
+#include <set>
 
 namespace ctrleda::core {
 
@@ -18,6 +19,54 @@ double netLength(const Board& board, int net) {
         }
     }
     return length;
+}
+
+double delayPerMm(const Board& board, int layer, Coord width) {
+    constexpr double kPerMm = 1000.0 / 299.792458;  // ps for a millimetre in air
+    const TrackSurround around = trackSurround(board, layer);
+    const double epsilon = around.epsilon > 0 ? around.epsilon : 4.5;
+    if (around.stripline) return kPerMm * std::sqrt(epsilon);
+    // A microstrip: part of its field is in the air over it.
+    const double h = static_cast<double>(around.height > 0 ? around.height : board.thickness), w = std::max(1.0, static_cast<double>(width));
+    double effective = (epsilon + 1) / 2 + (epsilon - 1) / 2 / std::sqrt(1 + 12 * h / w);
+    if (w < h) effective += (epsilon - 1) / 2 * 0.04 * (1 - w / h) * (1 - w / h);
+    return kPerMm * std::sqrt(effective);
+}
+
+double netDelay(const Board& board, int net) {
+    std::map<std::pair<int, Coord>, double> per;
+    double delay = 0;
+    for (const Track& track : board.tracks) {
+        if (track.net != net || track.teardrop) continue;
+        const auto [known, added] = per.try_emplace({track.layer, track.width}, 0.0);
+        if (added) known->second = delayPerMm(board, track.layer, track.width);
+        delay += trackLength(track) / 1e6 * known->second;
+    }
+    // Vias: from the highest to the lowest layer a track of the net meets them on.
+    const std::vector<Board::StackLayer> stack = stackupOf(board);
+    std::vector<double> depth;   // of the middle of each copper layer
+    double down = 0, weighed = 0, dielectric = 0;
+    for (const Board::StackLayer& layer : stack) {
+        const double t = static_cast<double>(layer.thickness);
+        if (layer.copper) depth.push_back(down + t / 2);
+        else weighed += layer.epsilon * t, dielectric += t;
+        down += t;
+    }
+    const double through = 1000.0 / 299.792458 * std::sqrt(dielectric > 0 ? weighed / dielectric : 4.5);
+    for (const Via& via : board.vias) {
+        if (via.net != net) continue;
+        int high = -1, low = -1;
+        for (const Track& track : board.tracks) {
+            if (track.net != net || track.teardrop || !viaOnLayer(board, via, track.layer)) continue;
+            const double reach = static_cast<double>(via.diameter) / 2;
+            const auto near = [&](Point p) { return std::hypot(static_cast<double>(p.x - via.position.x), static_cast<double>(p.y - via.position.y)) <= reach; };
+            if (!near(track.a) && !near(track.b)) continue;
+            high = high < 0 ? track.layer : std::min(high, track.layer);
+            low = std::max(low, track.layer);
+        }
+        if (high >= 0 && low > high && low < static_cast<int>(depth.size())) delay += (depth[static_cast<std::size_t>(low)] - depth[static_cast<std::size_t>(high)]) / 1e6 * through;
+    }
+    return delay;
 }
 
 std::vector<DiffPair> findDiffPairs(const Board& board) {
@@ -63,35 +112,107 @@ std::vector<DiffPair> findDiffPairs(const Board& board) {
     return pairs;
 }
 
-std::vector<int> lengthGroupNets(const Board& board, const Board::LengthGroup& group) {
-    std::vector<int> nets;
-    for (std::size_t net = 1; net < board.nets.size(); ++net) {
-        for (const std::string& pattern : group.nets) {
-            if (matchesPattern(board.nets[net].name, pattern)) {
-                nets.push_back(static_cast<int>(net));
-                break;
-            }
+std::vector<int> signalThrough(const Board& board, int net) {
+    std::vector<int> way{net};
+    std::set<int> poured;
+    for (const Zone& zone : board.zones) poured.insert(zone.net);
+    std::map<int, int> pads;
+    for (const Footprint& footprint : board.footprints) for (const Pad& pad : footprint.pads) if (pad.net > 0) ++pads[pad.net];
+    for (std::size_t at = 0; at < way.size() && way.size() < 8; ++at) {
+        for (const Footprint& footprint : board.footprints) {
+            if (footprint.pads.size() != 2 || footprint.pads[0].net <= 0 || footprint.pads[1].net <= 0) continue;
+            const std::string prefix = footprint.reference.substr(0, footprint.reference.find_first_of("0123456789?"));
+            if (prefix != "R" && prefix != "L" && prefix != "FB" && prefix != "C") continue;
+            const int one = footprint.pads[0].net, two = footprint.pads[1].net;
+            const int next = one == way[at] ? two : two == way[at] ? one : 0;
+            if (next <= 0 || poured.count(next) || pads[next] > 4 || std::find(way.begin(), way.end(), next) != way.end()) continue;
+            way.push_back(next);
         }
     }
+    return way;
+}
+
+std::vector<std::vector<int>> lengthGroupSignals(const Board& board, const Board::LengthGroup& group) {
+    std::vector<std::vector<int>> ways;
+    std::set<int> taken;
+    // Those written out first, so that a pattern beside them does not take one of their nets.
+    for (const std::string& pattern : group.nets) {
+        if (pattern.find('>') == std::string::npos) continue;
+        std::vector<int> way;
+        std::size_t from = 0;
+        while (from <= pattern.size()) {
+            const std::size_t to = std::min(pattern.find('>', from), pattern.size());
+            const int net = board.findNet(pattern.substr(from, to - from));
+            if (net > 0 && taken.insert(net).second) way.push_back(net);
+            from = to + 1;
+        }
+        if (!way.empty()) ways.push_back(way);
+    }
+    for (std::size_t net = 1; net < board.nets.size(); ++net) {
+        if (taken.count(static_cast<int>(net))) continue;
+        for (const std::string& pattern : group.nets) {
+            if (pattern.find('>') != std::string::npos || !matchesPattern(board.nets[net].name, pattern)) continue;
+            std::vector<int> way{static_cast<int>(net)};
+            taken.insert(static_cast<int>(net));
+            if (group.throughParts) {
+                for (int next : signalThrough(board, static_cast<int>(net))) if (taken.insert(next).second) way.push_back(next);
+            }
+            ways.push_back(way);
+            break;
+        }
+    }
+    return ways;
+}
+
+std::vector<int> lengthGroupNets(const Board& board, const Board::LengthGroup& group) {
+    std::vector<int> nets;
+    for (const std::vector<int>& way : lengthGroupSignals(board, group)) nets.insert(nets.end(), way.begin(), way.end());
+    std::sort(nets.begin(), nets.end());
     return nets;
 }
 
 LengthGroupState lengthGroupState(const Board& board, const Board::LengthGroup& group) {
     LengthGroupState state;
-    for (int net : lengthGroupNets(board, group)) {
-        const double length = netLength(board, net);
-        if (length > 0) state.nets.push_back({net, length, true});
+    for (const std::vector<int>& way : lengthGroupSignals(board, group)) {
+        LengthGroupState::Net signal;
+        signal.net = way.front();
+        signal.nets = way;
+        for (int net : way) {
+            signal.length += netLength(board, net);
+            if (group.byDelay) signal.delay += netDelay(board, net);
+        }
+        if (signal.length > 0) state.nets.push_back(signal);
     }
     if (state.nets.empty()) return state;
-    state.reference = static_cast<double>(group.target);
-    if (group.target <= 0) {
-        for (const LengthGroupState::Net& net : state.nets) state.reference = std::max(state.reference, net.length);
+    const auto measured = [&](const LengthGroupState::Net& net) { return group.byDelay ? net.delay : net.length; };
+    state.reference = group.byDelay ? group.delayTarget : static_cast<double>(group.target);
+    if (state.reference <= 0) {
+        for (const LengthGroupState::Net& net : state.nets) state.reference = std::max(state.reference, measured(net));
     }
     for (LengthGroupState::Net& net : state.nets) {
-        net.fits = std::abs(net.length - state.reference) <= static_cast<double>(group.tolerance) + 1.0;  // a nanometre of rounding
+        // A nanometre of rounding, or a thousandth of a picosecond.
+        net.fits = std::abs(measured(net) - state.reference) <= (group.byDelay ? group.delayTolerance + 0.001 : static_cast<double>(group.tolerance) + 1.0);
         state.off += net.fits ? 0 : 1;
     }
     return state;
+}
+
+double lengthGroupTarget(const Board& board, const Board::LengthGroup& group, int net) {
+    const LengthGroupState state = lengthGroupState(board, group);
+    if (state.reference <= 0) return 0;
+    for (const LengthGroupState::Net& signal : state.nets) {
+        if (std::find(signal.nets.begin(), signal.nets.end(), net) == signal.nets.end()) continue;
+        const double own = netLength(board, net);
+        if (!group.byDelay) return std::max(0.0, own + state.reference - signal.length);
+        // What is missing, as length on the layer most of the net runs on.
+        const Track* longest = nullptr;
+        for (const Track& track : board.tracks) {
+            if (track.net == net && !track.teardrop && (!longest || trackLength(track) > trackLength(*longest))) longest = &track;
+        }
+        if (!longest) return 0;
+        return std::max(0.0, own + (state.reference - signal.delay) / delayPerMm(board, longest->layer, longest->width) * 1e6);
+    }
+    return state.reference > 0 && !group.byDelay ? state.reference : 0;
 }
 
 namespace {

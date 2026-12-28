@@ -62,6 +62,7 @@ LineWidthsDialog::LineWidthsDialog(const DrawingStyle& style, const DrawingStyle
     row("pinWidth", tr("Pins"), 0, 3, tr("as the outlines"));
     row("powerWidth", tr("Power symbols"), 0, 3, tr("as the wires"));
     row("junctionSize", tr("Dot where wires join"), 0.2, 5);
+    row("hopSize", tr("Arc over a wire that is only crossed"), 0, 5, tr("none"));
     column->addLayout(form);
     auto* hint = new QLabel(tr("These hold for every sheet, also in print and PDF. To draw one wire otherwise, select it and press E."), this);
     hint->setObjectName(QStringLiteral("settingsHint"));

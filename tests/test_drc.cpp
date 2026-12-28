@@ -1,3 +1,5 @@
+#include <cmath>
+#include "ctrleda/core/CustomRules.h"
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
@@ -137,7 +139,7 @@ TEST_CASE("A class of nets has rules of its own") {
 TEST_CASE("What the manufacturer cannot drill is reported") {
     Board board;
     board.setRectangularOutline(fromMm(30), fromMm(20));
-    board.rules.severity["dangling_track"] = Severity::Ignore;
+    board.rules.severity["dangling_track"] = board.rules.severity["dangling_via"] = Severity::Ignore;
     const int net = board.addNet("A");
     board.vias.push_back({net, {fromMm(5), fromMm(5)}, fromMm(0.6), fromMm(0.3)});     // fine
     REQUIRE(drc::check(board).clean());
@@ -631,7 +633,7 @@ TEST_CASE("Parts in each other's room, silkscreen over pads and loose track ends
     REQUIRE(count(report, "dangling_track") == 1);
     board.tracks[0].b = {fromMm(9.2), fromMm(7)};
     REQUIRE(count(drc::check(board), "dangling_track") == 0);
-    REQUIRE(drc::checkTypes().size() == 37);
+    REQUIRE(drc::checkTypes().size() == 64);
 }
 
 TEST_CASE("A pad beside a hole of its own footprint is the footprint's matter") {
@@ -1209,4 +1211,181 @@ TEST_CASE("The switch example around the RTL8367RB: its schematic has no problem
         pair = std::any_of(net.pins.begin(), net.pins.end(), [](const auto& pin) { return pin.first == "J1" && pin.second == "1"; });
     }
     CHECK(pair);
+}
+
+namespace {
+
+// Two pads of two nets on the front, `gap` mm of board between their edges.
+Board twoPads(double gap) {
+    Board board;
+    board.setRectangularOutline(fromMm(60), fromMm(40));
+    for (int i = 0; i < 2; ++i) {
+        Footprint part;
+        part.reference = i == 0 ? "J1" : "J2";
+        part.position = {fromMm(20 + i * (2 + gap)), fromMm(20)};
+        Pad pad;
+        pad.name = "1";
+        pad.width = pad.height = fromMm(2);
+        pad.net = board.addNet(i == 0 ? "LINE" : "SELV");
+        part.pads.push_back(pad);
+        board.footprints.push_back(part);
+    }
+    NetClass high;
+    high.name = "HV";
+    high.patterns = {"LINE"};
+    board.rules.classes.push_back(high);
+    return board;
+}
+
+}  // namespace
+
+TEST_CASE("Rules with conditions are read as KiCad writes them, and a mistake is told with its line", "[drc][rules]") {
+    const CustomRules rules(R"((version 1)
+# of the mains
+(rule "mains"
+   (layer outer)
+   (severity warning)
+   (condition "A.NetClass == 'HV' && B.NetClass != 'HV'")
+   (constraint clearance (min 3mm))
+   (constraint creepage (min 0.25in)))
+(rule tracks (constraint track_width (min 6mil) (opt 0.2 mm) (max 1mm)))
+)");
+    REQUIRE(rules.rules().size() == 2);
+    CHECK(rules.rules()[0].layer == "outer");
+    CHECK(rules.rules()[0].severity == Severity::Warning);
+    CHECK(rules.widest("creepage") == 0.25 * 25.4e6);
+    CHECK(*rules.rules()[1].constraints[0].min == 6 * 25400);
+    CHECK(*rules.rules()[1].constraints[0].opt == 200000);
+    // Written out and read again it is the same.
+    const CustomRules again(customRuleText(rules.rules()[0]) + customRuleText(rules.rules()[1]));
+    CHECK(again.rules()[0].condition == rules.rules()[0].condition);
+    CHECK(*again.rules()[1].constraints[0].min == 6 * 25400);
+    for (const char* wrong : {"(rule \"a\"\n (constraint clearence (min 1mm)))", "(rule \"a\"\n (condition \"A.NetClass = 'x'\"))", "(rule \"a\"\n (constraint clearance (min 1parsec)))",
+                              "(rule \"a\"\n (condition \"A.fly()\"))", "(rule \"a\"\n (constraint clearance (min 1mm))", "(rule \"a\"\n (condition \"(A.NetClass == 'x'\"))"}) {
+        INFO(wrong);
+        std::string said;
+        try { (void)CustomRules(wrong); } catch (const std::exception& error) { said = error.what(); }
+        CHECK(said.rfind("line ", 0) == 0);
+    }
+}
+
+TEST_CASE("A rule with a condition stands in place of the clearance of the board; the router keeps it too", "[drc][rules]") {
+    Board board = twoPads(1.0);
+    REQUIRE(count(drc::check(board), "clearance") == 0);
+    setCustomRules(board.rules, "(rule \"mains\" (condition \"A.NetClass == 'HV' && B.NetName == 'SELV'\") (constraint clearance (min 1.5mm)))");
+    CHECK(count(drc::check(board), "clearance") == 1);
+    CHECK(board.clearanceBetween(1, 2) == fromMm(1.5));
+    // The last rule that fits has the say, a tighter one as well.
+    setCustomRules(board.rules, board.rules.customRules + "\n(rule \"near\" (condition \"A.memberOfFootprint('J1') && B.memberOfFootprint('J2')\") (constraint clearance (min 0.5mm)))");
+    CHECK(count(drc::check(board), "clearance") == 0);
+    const Board loaded = io::readBoard(io::writeBoard(board));
+    CHECK(loaded.rules == board.rules);
+}
+
+TEST_CASE("Creepage is measured along the surface, around a slot", "[drc][rules]") {
+    Board board = twoPads(4.0);   // pads from 19 to 21 and 25 to 27 across, 19 to 21 up
+    const auto rule = [&](double mm) { setCustomRules(board.rules, "(rule \"mains\" (condition \"A.NetClass == 'HV'\") (constraint creepage (min " + std::to_string(mm) + "mm)))"); };
+    rule(5);
+    REQUIRE(count(drc::check(board), "creepage") == 1);
+    rule(3.9);
+    REQUIRE(count(drc::check(board), "creepage") == 0);
+    // A slot of 1 x 10 mm between them: the way goes round its end. From the corner (21, 21) to (22.5, 25), along it, to (25, 21).
+    board.cutouts.push_back({{fromMm(22.5), fromMm(15)}, {fromMm(23.5), fromMm(15)}, {fromMm(23.5), fromMm(25)}, {fromMm(22.5), fromMm(25)}});
+    const double way = 2 * std::hypot(1.5, 4.0) + 1.0;
+    rule(way - 0.01);
+    CHECK(count(drc::check(board), "creepage") == 0);
+    rule(way + 0.05);
+    const drc::Report report = drc::check(board);
+    REQUIRE(count(report, "creepage") == 1);
+    for (const drc::Violation& v : report.violations) if (v.type == "creepage") CHECK(std::abs(v.actualMm - way) < 0.01);
+}
+
+TEST_CASE("Rules forbid, count and measure: what must not be there, vias of a net, angles, sizes of texts", "[drc][rules]") {
+    Board board = twoPads(10);
+    const int net = 1;
+    board.tracks.push_back({net, 0, {fromMm(20), fromMm(20)}, {fromMm(20), fromMm(30)}, fromMm(0.3)});
+    board.tracks.push_back({net, 0, {fromMm(20), fromMm(30)}, {fromMm(21), fromMm(22)}, fromMm(0.3)});
+    board.vias.push_back({net, {fromMm(20), fromMm(30)}, fromMm(0.8), fromMm(0.4)});
+    board.vias.push_back({net, {fromMm(20), fromMm(26)}, fromMm(0.8), fromMm(0.4)});
+    RuleArea area;
+    area.name = "antenna";
+    area.outline = {{fromMm(15), fromMm(28)}, {fromMm(25), fromMm(28)}, {fromMm(25), fromMm(35)}, {fromMm(15), fromMm(35)}};
+    board.ruleAreas.push_back(area);
+    const auto found = [&](const std::string& rule, const char* type) {
+        setCustomRules(board.rules, rule);
+        return count(drc::check(board), type);
+    };
+    CHECK(found("(rule a (condition \"A.insideArea('antenna')\") (constraint disallow via))", "disallowed") == 1);
+    CHECK(found("(rule a (condition \"A.insideArea('antenna')\") (constraint disallow track via))", "disallowed") == 3);
+    CHECK(found("(rule a (condition \"A.enclosedByArea('antenna')\") (constraint disallow track via))", "disallowed") == 1);
+    CHECK(found("(rule a (constraint via_count (max 1)))", "via_count") == 1);
+    CHECK(found("(rule a (constraint via_count (max 2)))", "via_count") == 0);
+    CHECK(found("(rule a (constraint track_angle (min 90deg)))", "track_angle") == 1);
+    CHECK(found("(rule a (constraint track_segment_length (max 9mm)))", "track_segment") == 1);
+    CHECK(found("(rule a (condition \"A.NetName == 'LINE'\") (constraint length (max 10mm)))", "length") == 1);
+    CHECK(found("(rule a (condition \"A.Type == 'Footprint'\") (constraint assertion \"A.Orientation == 90 deg\"))", "assertion") == 2);
+    CHECK(found("(rule a (condition \"A.Type == 'Track'\") (constraint track_width (max 0.25mm)))", "track_width") == 2);
+    CHECK(found("(rule a (condition \"A.Type == 'Via'\") (constraint hole_size (min 0.5mm)))", "via_drill") == 2);
+}
+
+TEST_CASE("Pours are checked for spokes, narrow places and nets; texts and vias too", "[drc][rules]") {
+    Board board;
+    board.setRectangularOutline(fromMm(40), fromMm(40));
+    const int gnd = board.addNet("GND");
+    Footprint part;
+    part.reference = "J1";
+    part.position = {fromMm(10), fromMm(10)};
+    Pad pad;
+    pad.name = "1";
+    pad.type = PadType::ThroughHole;
+    pad.width = pad.height = fromMm(2);
+    pad.drill = fromMm(1);
+    pad.net = gnd;
+    part.pads.push_back(pad);
+    board.footprints.push_back(part);
+    Zone zone;
+    zone.net = gnd;
+    // Two squares of 10 mm joined by a bridge of 0.4 mm.
+    zone.outline = {{fromMm(5), fromMm(5)}, {fromMm(15), fromMm(5)}, {fromMm(15), fromMm(9.8)}, {fromMm(20), fromMm(9.8)}, {fromMm(20), fromMm(5)}, {fromMm(30), fromMm(5)},
+                    {fromMm(30), fromMm(15)}, {fromMm(20), fromMm(15)}, {fromMm(20), fromMm(10.2)}, {fromMm(15), fromMm(10.2)}, {fromMm(15), fromMm(15)}, {fromMm(5), fromMm(15)}};
+    zone.padConnection = Zone::PadConnection::Thermal;
+    zone.keepIslands = true;
+    board.zones.push_back(zone);
+    fillZones(board);
+    CHECK(count(drc::check(board), "starved_thermal") == 0);
+    CHECK(count(drc::check(board), "connection_width") == 0);
+    board.rules.minConnection = fromMm(0.5);
+    CHECK(count(drc::check(board), "connection_width") == 1);
+    board.rules.minConnection = fromMm(0.3);
+    CHECK(count(drc::check(board), "connection_width") == 0);
+    // Slots on three sides of the pad cut three of its spokes.
+    const auto slot = [&](double x, double y, double w, double h) {
+        board.cutouts.push_back({{fromMm(x), fromMm(y)}, {fromMm(x + w), fromMm(y)}, {fromMm(x + w), fromMm(y + h)}, {fromMm(x), fromMm(y + h)}});
+    };
+    slot(11.6, 8, 0.5, 4), slot(7.9, 8, 0.5, 4), slot(8, 11.6, 4, 0.5);
+    fillZones(board);
+    CHECK(count(drc::check(board), "starved_thermal") == 1);
+    setCustomRules(board.rules, "(rule one (condition \"A.memberOfFootprint('J1')\") (constraint min_resolved_spokes (min 1)))");
+    CHECK(count(drc::check(board), "starved_thermal") == 0);
+    // Joined solid by a rule: no gap around the pad any more.
+    board.cutouts.clear();
+    setCustomRules(board.rules, "(rule solid (condition \"A.memberOfFootprint('J1')\") (constraint zone_connection solid))");
+    fillZones(board);
+    CHECK(onPour(board.zones[0], {fromMm(11.1), fromMm(11.1)}));
+    setCustomRules(board.rules, "");
+    fillZones(board);
+    CHECK_FALSE(onPour(board.zones[0], {fromMm(11.1), fromMm(11.1)}));
+
+    board.vias.push_back({gnd, {fromMm(35), fromMm(35)}, fromMm(0.6), fromMm(0.3)});
+    CHECK(count(drc::check(board), "dangling_via") == 1);
+    FootprintGraphic text;
+    text.kind = FootprintGraphic::Kind::Text;
+    text.text = "v${VERSION}";
+    text.a = {fromMm(20), fromMm(30)};
+    text.size = fromMm(0.5);
+    board.drawings.push_back(text);
+    CHECK(count(drc::check(board), "text_height") == 1);
+    CHECK(count(drc::check(board), "unresolved_variable") == 1);
+    board.zones[0].net = 0;
+    CHECK(count(drc::check(board), "zone_no_net") == 1);
 }

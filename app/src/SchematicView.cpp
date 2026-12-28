@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <set>
 #include <cmath>
 
 #include <cstdio>
@@ -1211,6 +1212,57 @@ void SchematicView::copySelected() {
     } catch (const std::exception&) {
     }
     emit hint(tr("Copied. Ctrl+V puts the copy at the cursor."));
+}
+
+Schematic SchematicView::selectedPiece() const {
+    const Schematic& from = m_session.board.schematic.sheetAt(m_path) ? *m_session.board.schematic.sheetAt(m_path) : m_session.board.schematic;
+    if (m_selected.empty()) return from;
+    Schematic piece;
+    piece.sheet = from.sheet;
+    std::set<int> symbols;
+    for (const Selection& item : m_selected) {
+        const auto index = static_cast<std::size_t>(item.index);
+        switch (item.kind) {
+            case Selection::Kind::Symbol: case Selection::Kind::Reference: case Selection::Kind::Value:
+                if (symbols.insert(item.index).second) piece.symbols.push_back(from.symbols[index]);
+                break;
+            case Selection::Kind::Wire: piece.wires.push_back(from.wires[index]); break;
+            case Selection::Kind::Label: piece.labels.push_back(from.labels[index]); break;
+            case Selection::Kind::Text: piece.texts.push_back(from.texts[index]); break;
+            case Selection::Kind::Drawing: piece.drawings.push_back(from.drawings[index]); break;
+            case Selection::Kind::NoConnect: piece.noConnects.push_back(from.noConnects[index]); break;
+            case Selection::Kind::Image: piece.images.push_back(from.images[index]); break;
+            case Selection::Kind::Table: piece.tables.push_back(from.tables[index]); break;
+            case Selection::Kind::Sheet:
+                if (index < std::min(from.boxes.size(), from.children.size())) {
+                    piece.boxes.push_back(from.boxes[index]);
+                    piece.boxes.back().copyOf.clear();
+                    piece.children.push_back(from.children[index]);
+                }
+                break;
+            default: break;
+        }
+    }
+    return piece;
+}
+
+void SchematicView::floatNew(const Schematic& was) {
+    const Schematic& now = sheet();
+    m_selected.clear();
+    const auto add = [&](Selection::Kind kind, std::size_t from, std::size_t to) {
+        for (std::size_t i = from; i < to; ++i) m_selected.push_back({kind, static_cast<int>(i)});
+    };
+    add(Selection::Kind::Symbol, was.symbols.size(), now.symbols.size());
+    add(Selection::Kind::Wire, was.wires.size(), now.wires.size());
+    add(Selection::Kind::Label, was.labels.size(), now.labels.size());
+    add(Selection::Kind::Text, was.texts.size(), now.texts.size());
+    add(Selection::Kind::Drawing, was.drawings.size(), now.drawings.size());
+    add(Selection::Kind::Image, was.images.size(), now.images.size());
+    add(Selection::Kind::Table, was.tables.size(), now.tables.size());
+    add(Selection::Kind::Sheet, was.boxes.size(), now.boxes.size());
+    add(Selection::Kind::NoConnect, was.noConnects.size(), now.noConnects.size());
+    emit selectionChanged();
+    startFloating(false);
 }
 
 // What another window of the program (or this one) put on the clipboard of the system.

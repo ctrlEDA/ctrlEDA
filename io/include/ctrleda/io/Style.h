@@ -74,6 +74,7 @@ struct DrawingStyle {
     double pinWidth = 0;          // lines of the pins; 0 = as the outlines
     double powerWidth = 0;        // power symbols; 0 = as the wires, so that both are one line
     double junctionSize = 1.1;    // across the dot where wires join
+    double hopSize = 0;           // across the arc a wire makes over one it only crosses; 0 = none
     double referenceSize = 1.8;
     double valueSize = 1.8;       // as large as the references
     double pinNameSize = 1.2;

@@ -163,6 +163,7 @@ const ColourName kColourNames[] = {
     {"pinWidth", QT_TRANSLATE_NOOP("SettingsDialog", "Width of the pins"), 0},
     {"powerWidth", QT_TRANSLATE_NOOP("SettingsDialog", "Width of the power symbols"), 0},
     {"junctionSize", QT_TRANSLATE_NOOP("SettingsDialog", "Dot where wires join"), 0},
+    {"hopSize", QT_TRANSLATE_NOOP("SettingsDialog", "Arc over a wire that is only crossed"), 0},
     {"referenceSize", QT_TRANSLATE_NOOP("SettingsDialog", "Size of the references"), 0},
     {"valueSize", QT_TRANSLATE_NOOP("SettingsDialog", "Size of the values"), 0},
     {"pinNameSize", QT_TRANSLATE_NOOP("SettingsDialog", "Size of the pin names"), 0},

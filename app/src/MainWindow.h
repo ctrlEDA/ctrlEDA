@@ -173,6 +173,11 @@ private:
     void importNetlist();
     void importSymbols();
     void updateBoardFromSchematic();
+    QString pickedReference() const;
+    void showReference(const QString& reference);
+    void insertReusableBlock();
+    void mergeBoard();
+    bool mergeTexts(const std::string& base, const std::string& theirs, const QString& other);
     struct PickRow;
     void fillPicker(QTreeWidget* list, QLabel* note, const QString& typed, const std::vector<PickRow>& rows);
     bool finishesOnF(const char* name);

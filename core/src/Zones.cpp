@@ -13,6 +13,7 @@
 #include <numeric>
 
 #include "ctrleda/core/Copper.h"
+#include "ctrleda/core/CustomRules.h"
 #include "clipper2/clipper.h"
 
 namespace ctrleda::core {
@@ -150,6 +151,7 @@ void fillZone(Board& board, std::size_t index, bool keepLoosePieces, const std::
         const Clipper2Lib::Rect64 b = Clipper2Lib::GetBounds(path);
         return near({static_cast<double>(b.left), static_cast<double>(b.top)}, {static_cast<double>(b.right), static_cast<double>(b.bottom)});
     };
+    const auto joinOf = [&](const CopperItem& item) { return padJoinOf(board, index, item); };
     Grower away;
     if (!zone.solid) {
         for (const Shape& hole : mechanicalHoles(board)) {
@@ -182,29 +184,31 @@ void fillZone(Board& board, std::size_t index, bool keepLoosePieces, const std::
         }
         for (const CopperItem& item : copper) {
             if (!item.onLayer(zone.layer) || item.kind == CopperItem::Kind::Zone || !near(item.shape.min(), item.shape.max())) continue;
-            if (item.net != zone.net) {
+            if (item.net != zone.net || zone.thieving) {
                 // An area with a wider clearance around this copper is kept; a tighter one is used for copper wholly inside it.
                 const Coord rules = board.clearanceAround(zone.net, item.net, item.shape, zone.layer);
                 // Beside a track of a coplanar waveguide the pour stands exactly at its gap, whatever its own clearance is.
                 const bool outer = zone.layer == 0 || zone.layer == board.copperLayers - 1;
                 const Coord coplanar = outer && item.kind == CopperItem::Kind::Track ? coplanarGapOf(board, item.net) : 0;
                 away.add(item.shape, static_cast<double>(std::max(coplanar > 0 ? coplanar : zone.clearance, rules)));
-            } else if (item.kind == CopperItem::Kind::Pad && zone.padConnection == Zone::PadConnection::None) {
+            } else if (item.kind == CopperItem::Kind::Pad && joinOf(item).how == Zone::PadConnection::None) {
                 away.add(item.shape, static_cast<double>(board.rules.clearance));
             }
         }
     }
     Paths64 kept = away.result();
     // Thermal relief: around each pad of the net a gap, crossed by four spokes through the middle of the pad.
-    if (!zone.solid && zone.padConnection == Zone::PadConnection::Thermal) {
+    if (!zone.solid && (zone.padConnection == Zone::PadConnection::Thermal || customRulesOf(board).has("zone_connection"))) {
         for (const CopperItem& item : copper) {
             if (item.net != zone.net || !item.onLayer(zone.layer) || item.kind != CopperItem::Kind::Pad) continue;
+            const PadJoin join = joinOf(item);
+            if (join.how != Zone::PadConnection::Thermal) continue;
             Grower ring;
-            ring.add(item.shape, static_cast<double>(zone.thermalGap));
+            ring.add(item.shape, static_cast<double>(join.gap));
             const Vec2 low = item.shape.min(), high = item.shape.max();
             const Vec2 middle{(low.x + high.x) / 2, (low.y + high.y) / 2};
-            const double reach = std::max(high.x - low.x, high.y - low.y) / 2 + static_cast<double>(zone.thermalGap) + 2 * radius + kMargin;
-            const double half = std::max(static_cast<double>(zone.spokeWidth) / 2, radius + 1'000);
+            const double reach = std::max(high.x - low.x, high.y - low.y) / 2 + static_cast<double>(join.gap) + 2 * radius + kMargin;
+            const double half = std::max(static_cast<double>(join.spoke) / 2, radius + 1'000);
             const Paths64 spokes{
                 {at({middle.x - reach, middle.y - half}), at({middle.x + reach, middle.y - half}), at({middle.x + reach, middle.y + half}), at({middle.x - reach, middle.y + half})},
                 {at({middle.x - half, middle.y - reach}), at({middle.x + half, middle.y - reach}), at({middle.x + half, middle.y + reach}), at({middle.x - half, middle.y + reach})}};
@@ -213,6 +217,23 @@ void fillZone(Board& board, std::size_t index, bool keepLoosePieces, const std::
         }
     }
     Paths64 free = Clipper2Lib::Difference(region, kept, Clipper2Lib::FillRule::NonZero);
+    // Dots that join nothing: each wholly on free copper.
+    if (zone.thieving) {
+        const double step = 2 * radius + static_cast<double>(std::max<Coord>(zone.hatchGap, 50'000));
+        const Paths64 room = inset(free, radius);
+        if (room.empty()) return;
+        const Clipper2Lib::Rect64 box = Clipper2Lib::GetBounds(room);
+        for (double y = std::ceil(static_cast<double>(box.top) / step) * step; y <= static_cast<double>(box.bottom); y += step) {
+            for (double x = std::ceil(static_cast<double>(box.left) / step) * step; x <= static_cast<double>(box.right); x += step) {
+                if (!insidePiece({x, y}, room)) continue;
+                const Point middle{toCoord(x), toCoord(y)};
+                zone.fill.push_back({middle, middle});
+                std::vector<Point>& ring = zone.filled.emplace_back();
+                for (int k = 0; k < 24; ++k) ring.push_back({toCoord(x + radius * std::cos(k * 3.14159265358979323846 / 12)), toCoord(y + radius * std::sin(k * 3.14159265358979323846 / 12))});
+            }
+        }
+        return;
+    }
     // Hatched: square openings on a grid, kept one stroke inside the edges so the border stays whole.
     if (zone.hatched && !zone.solid && zone.hatchGap > 0 && zone.hatchWidth > 0) {
         const double width = static_cast<double>(std::max(zone.hatchWidth, zone.minWidth)), gap = static_cast<double>(zone.hatchGap);
@@ -493,6 +514,97 @@ std::vector<std::vector<Point>> zoneSurfaces(const Zone& zone, Coord strip) {
         }
     }
     return strips;
+}
+
+PadJoin padJoinOf(const Board& board, std::size_t index, const CopperItem& pad) {
+    const Zone& zone = board.zones[index];
+    PadJoin join{zone.padConnection, zone.thermalGap, zone.spokeWidth};
+    if (board.rules.customRules.empty()) return join;
+    const CustomRules& custom = customRulesOf(board);
+    if (!custom.has("zone_connection") && !custom.has("thermal_relief_gap") && !custom.has("thermal_spoke_width")) return join;
+    RuleItem a{RuleItem::Kind::Pad, pad.index, pad.padIndex, pad.net, pad.layer, pad.shape};
+    RuleItem b{RuleItem::Kind::Zone, static_cast<int>(index), -1, zone.net, zone.layer, Shape::circle({(pad.shape.min().x + pad.shape.max().x) / 2, (pad.shape.min().y + pad.shape.max().y) / 2}, 0)};
+    if (const RuleConstraint* rule = custom.find(board, "zone_connection", a, &b, zone.layer); rule && !rule->items.empty()) {
+        const std::string& how = rule->items.front();
+        if (how == "solid") join.how = Zone::PadConnection::Solid;
+        else if (how == "none") join.how = Zone::PadConnection::None;
+        else if (how == "thermal_reliefs" || how == "thermal_relief") join.how = Zone::PadConnection::Thermal;
+        else if (how == "thermal_reliefs_pth" || how == "pth_thermal_reliefs") join.how = board.footprints[static_cast<std::size_t>(pad.index)].pads[static_cast<std::size_t>(pad.padIndex)].drill > 0 ? Zone::PadConnection::Thermal : Zone::PadConnection::Solid;
+    }
+    if (const RuleConstraint* rule = custom.find(board, "thermal_relief_gap", a, &b, zone.layer); rule && rule->min) join.gap = toCoord(*rule->min);
+    if (const RuleConstraint* rule = custom.find(board, "thermal_spoke_width", a, &b, zone.layer); rule && (rule->opt || rule->min)) join.spoke = toCoord(rule->opt ? *rule->opt : *rule->min);
+    return join;
+}
+
+bool onPour(const Zone& zone, Point point) {
+    bool in = false;
+    for (const std::vector<Point>& ring : zone.filled) in ^= insidePolygon(toVec(point), ring);
+    return in;
+}
+
+std::vector<Neck> narrowPlaces(const Zone& zone, Coord least, const std::vector<Point>& pads) {
+    std::vector<Neck> necks;
+    if (least <= 0 || zone.filled.empty()) return necks;
+    Paths64 all;
+    for (const std::vector<Point>& ring : zone.filled) all.push_back(pathOf(ring));
+    Clipper2Lib::PolyTree64 whole;
+    Clipper2Lib::Clipper64 clipper;
+    clipper.AddSubject(all);
+    clipper.Execute(Clipper2Lib::ClipType::Union, Clipper2Lib::FillRule::EvenOdd, whole);
+    const double radius = static_cast<double>(least) / 2;
+    const std::function<void(const Clipper2Lib::PolyPath64&)> walk = [&](const Clipper2Lib::PolyPath64& node) {
+        for (std::size_t i = 0; i < node.Count(); ++i) {
+            const Clipper2Lib::PolyPath64& piece = *node[i];
+            walk(piece);
+            if (piece.IsHole()) continue;
+            Paths64 rings{piece.Polygon()};
+            for (std::size_t h = 0; h < piece.Count(); ++h) rings.push_back(piece[h]->Polygon());
+            // Shrunk by half the width asked for, it falls apart where it is narrower; crumbs do not count.
+            const Paths64 shrunk = Clipper2Lib::InflatePaths(rings, -(radius - 500), Clipper2Lib::JoinType::Round, Clipper2Lib::EndType::Polygon, 2.0, kArc);
+            std::vector<Path64> parts;
+            for (const Path64& path : shrunk) {
+                if (Clipper2Lib::Area(path) <= radius * radius) continue;
+                const bool pad = std::any_of(pads.begin(), pads.end(), [&](Point p) { return Clipper2Lib::PointInPolygon(at(toVec(p)), path) == Clipper2Lib::PointInPolygonResult::IsInside; });
+                // The copper of the pad itself; the pour around it has the pad in it as well, but is larger.
+                if (pad && std::any_of(shrunk.begin(), shrunk.end(), [&](const Path64& other) {
+                        return &other != &path && Clipper2Lib::Area(other) < 0 && Clipper2Lib::PointInPolygon(path.front(), other) == Clipper2Lib::PointInPolygonResult::IsInside; })) continue;
+                parts.push_back(path);
+            }
+            // From one part to the nearest other: the narrow place lies between the two.
+            std::vector<bool> joined(parts.size(), false);
+            if (!parts.empty()) joined[0] = true;
+            for (std::size_t step = 1; step < parts.size(); ++step) {
+                double best = 1e300;
+                Vec2 from{}, to{};
+                std::size_t next = 0;
+                for (std::size_t a = 0; a < parts.size(); ++a) {
+                    if (!joined[a]) continue;
+                    for (std::size_t b = 0; b < parts.size(); ++b) {
+                        if (joined[b]) continue;
+                        for (const Point64& p : parts[a]) {
+                            for (const Point64& q : parts[b]) {
+                                const double d = std::hypot(static_cast<double>(p.x - q.x), static_cast<double>(p.y - q.y));
+                                if (d < best) best = d, next = b, from = {static_cast<double>(p.x), static_cast<double>(p.y)}, to = {static_cast<double>(q.x), static_cast<double>(q.y)};
+                            }
+                        }
+                    }
+                }
+                joined[next] = true;
+                const Vec2 middle{(from.x + to.x) / 2, (from.y + to.y) / 2};
+                // How wide the copper is there: twice the way to the nearest edge.
+                double edge = 1e300;
+                for (const Path64& ring : rings) {
+                    for (std::size_t e = 0; e < ring.size(); ++e) {
+                        const Point64 &p = ring[e], &q = ring[(e + 1) % ring.size()];
+                        edge = std::min(edge, pointSegmentDistance(middle, {static_cast<double>(p.x), static_cast<double>(p.y)}, {static_cast<double>(q.x), static_cast<double>(q.y)}));
+                    }
+                }
+                necks.push_back({{toCoord(middle.x), toCoord(middle.y)}, std::min(2 * edge, static_cast<double>(least))});
+            }
+        }
+    };
+    walk(whole);
+    return necks;
 }
 
 }  // namespace ctrleda::core

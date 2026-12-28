@@ -292,7 +292,7 @@ const std::vector<StyleSetting>& styleSettings() {
         {"reference", &S::reference}, {"value", &S::value}, {"power", &S::power}, {"label", &S::label}, {"labelText", &S::labelText},
         {"netName", &S::netName}, {"hierLabel", &S::hierLabel}, {"noConnect", &S::noConnect}, {"sheet", &S::sheet}, {"text", &S::text}, {"notes", &S::notes},
         {"wireWidth", nullptr, &S::wireWidth}, {"busWidth", nullptr, &S::busWidth}, {"symbolWidth", nullptr, &S::symbolWidth},
-        {"pinWidth", nullptr, &S::pinWidth}, {"powerWidth", nullptr, &S::powerWidth}, {"junctionSize", nullptr, &S::junctionSize},
+        {"pinWidth", nullptr, &S::pinWidth}, {"powerWidth", nullptr, &S::powerWidth}, {"junctionSize", nullptr, &S::junctionSize}, {"hopSize", nullptr, &S::hopSize},
         {"referenceSize", nullptr, &S::referenceSize}, {"valueSize", nullptr, &S::valueSize}, {"pinNameSize", nullptr, &S::pinNameSize},
         {"pinNumberSize", nullptr, &S::pinNumberSize}, {"labelSize", nullptr, &S::labelSize},
         // Board.

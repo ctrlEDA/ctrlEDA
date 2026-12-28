@@ -42,6 +42,12 @@
 #include "ctrleda/core/OutlineFont.h"
 #include "ctrleda/io/Stl.h"
 #include "ctrleda/io/View3d.h"
+#include "ctrleda/core/Barcode.h"
+#include "ctrleda/core/PartsTable.h"
+#include "ctrleda/core/PinSwap.h"
+#include "ctrleda/core/Stitch.h"
+#include "ctrleda/io/Blocks.h"
+#include "ctrleda/io/Merge.h"
 #include "ctrleda/core/Zones.h"
 #include "ctrleda/drc/Drc.h"
 #include "ctrleda/io/BoardFile.h"
@@ -54,6 +60,8 @@
 #include "ctrleda/core/PowerLoss.h"
 #include "ctrleda/io/Outputs.h"
 #include "ctrleda/io/SheetLayout.h"
+#include "ctrleda/core/CustomRules.h"
+#include "ctrleda/core/SchCheck.h"
 #include "ctrleda/io/Simulation.h"
 #include "ctrleda/io/EagleImport.h"
 #include "ctrleda/io/EasyEdaImport.h"
@@ -106,6 +114,12 @@ struct Tool {
     bool edits = false;                 // changes the board: an undo step is recorded
     std::function<json(const json&)> call;
 };
+
+std::string constraintNames() {
+    std::string names;
+    for (const ConstraintType& type : constraintTypes()) names += (names.empty() ? "" : ", ") + std::string(type.type);
+    return names;
+}
 
 json num(const std::string& description) { return {{"type", "number"}, {"description", description}}; }
 json choice(const std::string& description, const std::vector<std::string>& values) {
@@ -1240,7 +1254,9 @@ struct Server::Impl {
                       {"micro_via_diameter", toMm(r.microViaDiameter)}, {"micro_via_drill", toMm(r.microViaDrill)}, {"vias_covered", r.viasCovered},
                       {"mask_expansion", toMm(r.maskExpansion)}, {"paste_shrink", toMm(r.pasteShrink)}, {"mask_bridge", toMm(r.maskBridge)},
                       {"stencil_thickness", toMm(r.stencilThickness)}, {"paste_area_ratio", r.pasteAreaRatio}, {"paste_aspect_ratio", r.pasteAspectRatio},
+                      {"min_connection", toMm(r.minConnection)}, {"min_spokes", r.minSpokes}, {"min_text_height", toMm(r.minTextHeight)}, {"min_text_pen", toMm(r.minTextPen)},
                       {"excluded", r.excluded.size()}};
+        if (!r.customRules.empty()) rules["custom_rules"] = r.customRules;
         if (!r.pairClearances.empty()) {
             rules["pair_clearances"] = json::array();
             for (const PairClearance& rule : r.pairClearances) rules["pair_clearances"].push_back({{"a", rule.a}, {"b", rule.b}, {"clearance", toMm(rule.clearance)}});
@@ -1273,6 +1289,7 @@ struct Server::Impl {
         for (const drc::CheckType& known : drc::checkTypes()) {
             checks[known.type] = severityName(drc::severityOf(board, known.type));
         }
+        for (const SchCheckType& known : schematicCheckTypes()) checks[known.type] = severityName(schematicSeverityOf(board.rules, known.type));
         rules["checks"] = checks;
         return rules;
     }
@@ -1786,6 +1803,13 @@ struct Server::Impl {
                             {"description", "The blind and buried vias the maker drills, each as its first and last copper layer, e.g. [[\"F.Cu\", \"In1.Cu\"], [\"In1.Cu\", \"In2.Cu\"]]. "
                                             "The autorouter uses them besides through vias; the rule check reports a via that joins other layers. [] = any (the autorouter lays through vias only)."}}},
              {"layer_use", {{"type", "object"}, {"description", "What each copper layer is for when autorouting, by layer name: 'any', 'horizontal' (tracks left-right; the other way costs double), 'vertical', 'power' (signals only when there is no other way) or 'plane' (no tracks at all, only vias pass; for a layer with a pour of GND or a supply, so that no signal cuts it). Example: {\"F.Cu\": \"horizontal\", \"B.Cu\": \"vertical\", \"In1.Cu\": \"power\"}"}}},
+             {"custom_rules", str("Rules with conditions in the language of KiCad's custom rules (.kicad_dru), in place of all there are; an empty text takes them away. The last rule that fits has the say. "
+                                  "Example: (rule \"mains\" (condition \"A.NetClass == 'HV' && B.NetClass != 'HV'\") (constraint creepage (min 6mm)) (constraint clearance (min 3mm))). Constraints: " + constraintNames())},
+             {"custom_rules_file", str("Path of a .kicad_dru file to take the rules from")},
+             {"min_connection", num("Narrowest place poured copper may have between two of its parts; 0 = not checked")},
+             {"min_spokes", num("How many spokes at least join a pad with thermal relief to the pour. Default 2")},
+             {"min_text_height", num("Least height of a text on the silkscreen; 0 = not checked. Default 0.8")},
+             {"min_text_pen", num("Thinnest stroke of a text on the silkscreen; 0 = not checked. Default 0.08")},
              {"checks", {{"type", "object"}, {"description", "Kind of finding to error, warning or ignore, for example {\"silk_over_pad\": \"ignore\"}"}}}},
             {}, true, [this](const json& args) {
                 Rules r = board.rules;
@@ -1830,6 +1854,17 @@ struct Server::Impl {
                 set("paste_shrink", r.pasteShrink, true);
                 set("mask_bridge", r.maskBridge, true);
                 set("stencil_thickness", r.stencilThickness, true);
+                set("min_connection", r.minConnection, true);
+                set("min_text_height", r.minTextHeight, true);
+                set("min_text_pen", r.minTextPen, true);
+                if (args.contains("min_spokes")) r.minSpokes = std::clamp(whole(args, "min_spokes", 2), 0, 4);
+                if (args.contains("custom_rules") || args.contains("custom_rules_file")) {
+                    try {
+                        setCustomRules(r, args.contains("custom_rules_file") ? io::readTextFile(text(args, "custom_rules_file")) : text(args, "custom_rules"));
+                    } catch (const std::exception& error) {
+                        throw ToolError(std::string("The rules cannot be read: ") + error.what());
+                    }
+                }
                 for (const auto& [key, value] : {std::pair<const char*, double*>{"paste_area_ratio", &r.pasteAreaRatio}, std::pair<const char*, double*>{"paste_aspect_ratio", &r.pasteAspectRatio}}) {
                     if (!args.contains(key)) continue;
                     if (number(args, key) <= 0 || number(args, key) > 10) throw ParamError(std::string("'") + key + "' must be more than 0 and 10 at most");
@@ -1878,13 +1913,15 @@ struct Server::Impl {
                         throw ParamError("'checks' must be an object");
                     }
                     for (const auto& [type, weight] : args["checks"].items()) {
-                        const auto& known = drc::checkTypes();
-                        const auto found = std::find_if(known.begin(), known.end(), [&](const drc::CheckType& c) { return type == c.type; });
+                        // A check of the board or one of the schematic: each has its usual weight.
+                        std::optional<Severity> usual;
+                        for (const drc::CheckType& c : drc::checkTypes()) if (type == c.type) usual = c.severity;
+                        for (const auto& c : schematicCheckTypes()) if (type == c.type) usual = c.severity;
                         const std::string name = weight.is_string() ? weight.get<std::string>() : std::string();
-                        if (found == known.end() || (name != "error" && name != "warning" && name != "ignore")) {
+                        if (!usual || (name != "error" && name != "warning" && name != "ignore")) {
                             throw ToolError("'" + type + "' is not a kind of finding, or its weight is not error, warning or ignore");
                         }
-                        if (parseSeverity(name) == found->severity) {
+                        if (parseSeverity(name) == *usual) {
                             r.severity.erase(type);
                         } else {
                             r.severity[type] = parseSeverity(name);
@@ -3020,13 +3057,13 @@ struct Server::Impl {
                 return json{{"tracks_added", board.tracks.size() - before}, {"tracks_pushed", pushed}};
             }});
 
-        add("net_lengths", {"How long the tracks of each net are, and the differential pairs found by the names of the nets "
+        add("net_lengths", {"How long the tracks of each net are and how long a signal takes along them (ps, by the build of the board), and the differential pairs found by the names of the nets "
                             "(X_P / X_N, X+ / X-, XDP / XDM) with the difference in length of their two halves.",
             json::object(), {}, false, [this](const json&) {
                 json nets = json::array();
                 for (std::size_t net = 1; net < board.nets.size(); ++net) {
                     const double length = netLength(board, static_cast<int>(net));
-                    if (length > 0) nets.push_back({{"net", board.nets[net].name}, {"length", toMm(length)}});
+                    if (length > 0) nets.push_back({{"net", board.nets[net].name}, {"length", toMm(length)}, {"delay_ps", std::round(netDelay(board, static_cast<int>(net)) * 100) / 100}});
                 }
                 json pairs = json::array();
                 for (const DiffPair& pair : findDiffPairs(board)) {
@@ -3105,7 +3142,19 @@ struct Server::Impl {
                 if (args.contains("group")) {
                     const int index = board.findLengthGroup(text(args, "group"));
                     if (index < 0) throw ToolError("There is no length group '" + text(args, "group") + "'. length_group_list lists them.");
-                    const Board::LengthGroup& group = board.lengthGroups[static_cast<std::size_t>(index)];
+                    const Board::LengthGroup group = board.lengthGroups[static_cast<std::size_t>(index)];
+                    if (group.byDelay || group.throughParts || std::any_of(group.nets.begin(), group.nets.end(), [](const std::string& name) { return name.find('>') != std::string::npos; })) {
+                        const route::GroupMatch matched = route::matchGroup(board, group, args.contains("amplitude") ? length(args, "amplitude") : fromMm(1.5), cornersOf(text(args, "corners", "round")));
+                        json list = json::array();
+                        for (const route::GroupMatch::Signal& signal : matched.members) {
+                            json names = json::array();
+                            for (int net : signal.nets) names.push_back(board.nets[static_cast<std::size_t>(net)].name);
+                            json entry = {{"nets", names}, {"before", signal.before}, {"after", signal.after}, {"bumps", signal.bumps}};
+                            if (!signal.done) entry["failed"] = signal.reason;
+                            list.push_back(entry);
+                        }
+                        return json{{"target", matched.target}, {"unit", group.byDelay ? "ps" : "mm"}, {"tuned", matched.tuned}, {"failed", matched.failed}, {"signals", list}};
+                    }
                     nets = lengthGroupNets(board, group);
                     groupTolerance = group.tolerance;
                     groupTarget = group.target;
@@ -3132,7 +3181,10 @@ struct Server::Impl {
                                  "it that is off (length_group) and nets_match_length tunes it by its name. A group of the same name is "
                                  "replaced; empty 'nets' removes it.",
             {{"name", str("Name of the group, for example DDR_DATA")},
-             {"nets", strings("Names of its nets; a pattern such as DATA* takes every net that fits")},
+             {"nets", strings("Names of its nets; a pattern such as DATA* takes every net that fits; \"D0>D0_R\" is one signal through a part between two nets")},
+             {"by_delay", boolean("Measure the time the signal takes (ps, by the layers it runs on and its vias) instead of the length. Default false.")},
+             {"delay_tolerance", num("With by_delay: how far off a signal may be, in ps. Default 1.")}, {"delay_target", num("With by_delay: the time all should take, in ps. Default 0: that of the slowest.")},
+             {"through_parts", boolean("A signal goes on through resistors, coils and capacitors in series: the nets on both sides count as one. Default false.")},
              {"tolerance", num("How far from the length a net may be, in mm. Default 0.1.")},
              {"target", num("The length all should have, in mm. Default 0: that of the longest routed net of the group.")}},
             {"name"}, true, [this](const json& args) {
@@ -3155,6 +3207,10 @@ struct Server::Impl {
                 group.nets = nets;
                 group.tolerance = args.contains("tolerance") ? length(args, "tolerance") : fromMm(0.1);
                 group.target = args.contains("target") ? length(args, "target") : 0;
+                group.byDelay = args.value("by_delay", false);
+                if (args.contains("delay_tolerance")) group.delayTolerance = std::max(0.0, number(args, "delay_tolerance"));
+                if (args.contains("delay_target")) group.delayTarget = std::max(0.0, number(args, "delay_target"));
+                group.throughParts = args.value("through_parts", false);
                 if (lengthGroupNets(board, group).empty()) throw ToolError("No net of the board fits " + json(nets).dump());
                 if (index >= 0) board.lengthGroups[static_cast<std::size_t>(index)] = group;
                 else board.lengthGroups.push_back(group);
@@ -3166,15 +3222,24 @@ struct Server::Impl {
             for (const Board::LengthGroup& group : board.lengthGroups) {
                 const LengthGroupState state = lengthGroupState(board, group);
                 json nets = json::array();
-                for (int net : lengthGroupNets(board, group)) {
-                    json entry = {{"net", board.nets[static_cast<std::size_t>(net)].name}, {"length", 0.0}, {"routed", false}};
+                for (const std::vector<int>& way : lengthGroupSignals(board, group)) {
+                    json entry = {{"net", board.nets[static_cast<std::size_t>(way.front())].name}, {"length", 0.0}, {"routed", false}};
                     for (const LengthGroupState::Net& routed : state.nets) {
-                        if (routed.net == net) entry = {{"net", board.nets[static_cast<std::size_t>(net)].name}, {"length", toMm(routed.length)}, {"routed", true}, {"fits", routed.fits}};
+                        if (routed.net != way.front()) continue;
+                        entry["length"] = toMm(routed.length), entry["routed"] = true, entry["fits"] = routed.fits;
+                        if (group.byDelay) entry["delay_ps"] = routed.delay;
+                    }
+                    if (way.size() > 1) {
+                        entry["through"] = json::array();
+                        for (int net : way) entry["through"].push_back(board.nets[static_cast<std::size_t>(net)].name);
                     }
                     nets.push_back(entry);
                 }
-                groups.push_back({{"name", group.name}, {"patterns", group.nets}, {"tolerance", toMm(group.tolerance)}, {"target", toMm(group.target)},
-                                  {"held_to", toMm(state.reference)}, {"off", state.off}, {"nets", nets}});
+                json entry = {{"name", group.name}, {"patterns", group.nets}, {"off", state.off}, {"nets", nets}};
+                if (group.byDelay) entry["by_delay"] = true, entry["delay_tolerance"] = group.delayTolerance, entry["delay_target"] = group.delayTarget, entry["held_to_ps"] = state.reference;
+                else entry["tolerance"] = toMm(group.tolerance), entry["target"] = toMm(group.target), entry["held_to"] = toMm(state.reference);
+                if (group.throughParts) entry["through_parts"] = true;
+                groups.push_back(entry);
             }
             return json{{"groups", groups}};
         }});
@@ -3357,10 +3422,25 @@ struct Server::Impl {
             {{"net", str("Name of the net")}, {"x", num("X in mm")}, {"y", num("Y in mm")},
              {"from_layer", str("First copper layer it joins, for example F.Cu. With to_layer; leave both out for a via through the board.")},
              {"to_layer", str("Last copper layer it joins, for example In1.Cu")},
+             {"stacked", boolean("With from_layer and to_layer: micro vias one on another, one for each pair of neighbouring layers, in the micro via size of the rules")},
+             {"back_drill", num("Diameter in mm of a second drilling that takes the stub away (back drill); wider than the hole")},
+             {"back_drill_from", {{"type", "string"}, {"enum", {"back", "front"}}, {"description", "Side the second drill comes from. Default back."}}},
+             {"back_drill_to", str("The last copper layer the back drill takes away, for example In3.Cu when the signal leaves on In2.Cu")},
              {"locked", boolean("Lock it: it stays when the board is unrouted. Default false.")}},
             {"net", "x", "y"}, true, [this](const json& args) {
                 const int net = netOf(text(args, "net"));
                 const Point at{fromMm(number(args, "x")), fromMm(number(args, "y"))};
+                if (args.value("stacked", false)) {
+                    if (!args.contains("from_layer") || !args.contains("to_layer")) throw ToolError("A stack needs from_layer and to_layer");
+                    try {
+                        std::vector<Via> stack = microViaStack(board, net, at, layerOf(text(args, "from_layer")), layerOf(text(args, "to_layer")));
+                        for (Via& via : stack) via.locked = args.value("locked", false);
+                        board.vias.insert(board.vias.end(), stack.begin(), stack.end());
+                        return json{{"vias", board.vias.size()}, {"stacked", stack.size()}};
+                    } catch (const std::invalid_argument& error) {
+                        throw ToolError(std::string("This stack cannot be: ") + error.what());
+                    }
+                }
                 const auto [viaDiameter, viaDrill] = board.viaSizeAt(net, at);
                 Via via{net, at, viaDiameter, viaDrill, args.value("locked", false)};
                 if (args.contains("from_layer") != args.contains("to_layer")) throw ToolError("Give both from_layer and to_layer, or neither");
@@ -3372,6 +3452,13 @@ struct Server::Impl {
                     }
                 }
                 sizeIfMicro(board, via);
+                if (args.contains("back_drill")) {
+                    if (!args.contains("back_drill_to")) throw ToolError("back_drill needs back_drill_to, the last copper layer it takes away");
+                    via.backDrill = length(args, "back_drill");
+                    via.backDrillFromBack = args.value("back_drill_from", std::string("back")) != "front";
+                    via.backDrillTo = layerOf(text(args, "back_drill_to"));
+                    if (via.backDrill <= via.drill) throw ToolError("A back drill is wider than the hole of the via");
+                }
                 board.vias.push_back(via);
                 if (!viaIsThrough(board, via)) {
                     return json{{"vias", board.vias.size()}, {"layers", {board.layerName(viaFirstLayer(board, via)), board.layerName(viaLastLayer(board, via))}}};
@@ -3394,6 +3481,7 @@ struct Server::Impl {
             {"priority", integer("Pours on one layer that overlap: the higher number is poured first and keeps its copper. Default 0.")},
             {"keep_islands", boolean("Keep pieces joined to nothing of the net (a logo, a shield). Default false.")},
             {"hatched", boolean("A grid of strokes instead of solid copper")},
+            {"thieving", boolean("Separate dots that join nothing, for even plating: min_width is the size of a dot, hatch_gap the way between two")},
             {"hatch_width", num("Width of the hatch strokes in mm. Default 0.5.")},
             {"hatch_gap", num("Openings between the hatch strokes in mm. Default 0.5.")},
             {"hatch_angle", num("Degrees the hatch grid is turned, e.g. 45. Default 0.")},
@@ -3415,6 +3503,7 @@ struct Server::Impl {
                 zone.priority = static_cast<int>(priority);
             }
             if (args.contains("keep_islands")) zone.keepIslands = args["keep_islands"].get<bool>();
+            if (args.contains("thieving")) zone.thieving = args["thieving"].get<bool>();
             if (args.contains("hatched")) zone.hatched = args["hatched"].get<bool>();
             if (args.contains("hatch_width")) zone.hatchWidth = std::max<Coord>(fromMm(0.05), length(args, "hatch_width"));
             if (args.contains("hatch_gap")) zone.hatchGap = std::max<Coord>(fromMm(0.05), length(args, "hatch_gap"));
@@ -3472,6 +3561,78 @@ struct Server::Impl {
                 board.zones[static_cast<std::size_t>(index)] = zone;
                 fillZones(board);
                 return summary()["zones"];
+            }});
+
+        add("vias_stitch", {"Vias that join the pours of a net on several layers all over the board (stitching), or rows of vias beside the tracks of "
+                            "other nets (a guard). They keep every clearance and stand only where the pours of the net lie on two layers. A stitching "
+                            "has a name and is kept with the board: called again with that name its vias are laid anew. Pour the net on two layers first.",
+            {{"name", str("Name of the stitching. Default: the net.")}, {"net", str("Net of the vias, for example GND")},
+             {"pitch", num("Way between two vias in mm. Default 5. A twentieth of the shortest wavelength is usual.")},
+             {"pattern", {{"type", "string"}, {"enum", {"grid", "staggered", "random"}}, {"description", "Default staggered"}}},
+             {"diameter", num("Diameter of a via in mm. Default: as the vias of the net.")}, {"drill", num("Drill in mm. Default: as the vias of the net.")},
+             {"area", {{"type", "array"}, {"description", "Corners [x, y] in mm of the area. Default the whole board."}, {"items", {{"type", "array"}, {"items", {{"type", "number"}}}}}}},
+             {"guard", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Nets (or patterns such as CLK*) whose tracks get a row of vias on both sides, instead of vias all over"}}},
+             {"gap", num("Of a guard: gap in mm between a via and the track. Default the clearance.")},
+             {"remove", boolean("Take the stitching of that name away")}, {"again", boolean("Lay all stitchings of the board anew")}},
+            {}, true, [this](const json& args) {
+                const auto list = [this] {
+                    json all = json::array();
+                    for (const Board::Stitching& how : board.stitchings) {
+                        all.push_back({{"name", how.name}, {"net", how.net}, {"pitch", toMm(how.pitch)},
+                                       {"vias", std::count_if(board.vias.begin(), board.vias.end(), [&](const Via& via) { return via.stitching == how.name; })}});
+                    }
+                    return json{{"stitchings", all}};
+                };
+                fillZones(board);
+                if (args.value("again", false)) {
+                    stitchAll(board);
+                    fillZones(board);
+                    return list();
+                }
+                const std::string name = args.contains("name") ? text(args, "name") : args.contains("net") ? text(args, "net") : std::string{};
+                if (name.empty()) return list();
+                const auto old = std::find_if(board.stitchings.begin(), board.stitchings.end(), [&](const Board::Stitching& how) { return how.name == name; });
+                if (args.value("remove", false)) {
+                    if (old == board.stitchings.end()) throw ToolError("There is no stitching called " + name);
+                    removeStitching(board, name);
+                    board.stitchings.erase(old);
+                    fillZones(board);
+                    return list();
+                }
+                Board::Stitching how = old != board.stitchings.end() ? *old : Board::Stitching{};
+                how.name = name;
+                if (args.contains("net")) how.net = text(args, "net");
+                if (how.net.empty() || board.findNet(how.net) <= 0) throw ToolError("The stitching needs the name of a net of the board");
+                if (args.contains("pitch")) how.pitch = std::max(fromMm(0.3), length(args, "pitch"));
+                if (args.contains("diameter")) how.diameter = length(args, "diameter");
+                if (args.contains("drill")) how.drill = length(args, "drill");
+                if (args.contains("gap")) how.gap = length(args, "gap");
+                if (args.contains("pattern")) {
+                    const std::string pattern = text(args, "pattern");
+                    if (pattern != "grid" && pattern != "staggered" && pattern != "random") throw ParamError("'pattern' must be grid, staggered or random");
+                    how.pattern = pattern == "grid" ? Board::Stitching::Pattern::Grid : pattern == "random" ? Board::Stitching::Pattern::Random : Board::Stitching::Pattern::Staggered;
+                }
+                if (args.contains("guard")) {
+                    how.guarded.clear();
+                    for (const json& net : args["guard"]) if (net.is_string()) how.guarded.push_back(net.get<std::string>());
+                }
+                if (args.contains("area")) {
+                    how.area.clear();
+                    for (const json& p : args["area"]) {
+                        if (!p.is_array() || p.size() != 2 || !p[0].is_number() || !p[1].is_number()) throw ParamError("Every point must be [x, y]");
+                        how.area.push_back({fromMm(p[0].get<double>()), fromMm(p[1].get<double>())});
+                    }
+                }
+                if (how.diameter > 0 && how.drill > 0 && how.drill >= how.diameter) throw ToolError("The drill must be smaller than the via");
+                if (stitch(board, how) == 0) {
+                    std::set<int> layers;
+                    for (const Zone& zone : board.zones) if (zone.net == board.findNet(how.net) && !zone.filled.empty()) layers.insert(zone.layer);
+                    if (layers.size() < 2) throw ToolError("Vias of " + how.net + " have nothing to join: pour it on two copper layers first (zone_add)");
+                }
+                if (old != board.stitchings.end()) *old = how;
+                else board.stitchings.push_back(how);
+                fillZones(board);
+                return list();
             }});
 
         add("zone_remove", {"Remove a zone of poured copper, by its index in board_info.",
@@ -3915,7 +4076,7 @@ struct Server::Impl {
 
         add("drc_exclude", {"Mark a finding of the rule check as looked at and in order: it is not reported again. A finding is "
                             "known by its kind and its place. 'clear' forgets every exclusion.",
-            {{"type", str("Kind of the finding, as drc_check gives it")},
+            {{"type", str("Kind of the finding, as drc_check or sch_info gives it")},
              {"x", num("X of the finding in mm, as drc_check gives it in 'at'")}, {"y", num("Y of the finding")},
              {"clear", boolean("Forget every exclusion: all findings are reported again")}},
             {}, true, [this](const json& args) {
@@ -3925,6 +4086,11 @@ struct Server::Impl {
                 }
                 const std::string type = text(args, "type");
                 const Point at = {fromMm(number(args, "x")), fromMm(number(args, "y"))};
+                for (const SchProblem& problem : checkSchematicOf(board, library.empty() ? SchLibrary{} : SchLibrary{&symbols, &library}, io::outsideFrames(board.schematic))) {
+                    if (problem.type != type || std::abs(problem.at.x - at.x) > 10'000 || std::abs(problem.at.y - at.y) > 10'000) continue;
+                    board.rules.excluded.push_back({type, problem.at, problem.sheet});
+                    return json{{"excluded", board.rules.excluded.size()}};
+                }
                 const drc::Report report = drc::check(board);
                 const bool found = std::any_of(report.violations.begin(), report.violations.end(), [&](const drc::Violation& v) {
                     return v.type == type && std::abs(v.at.x - at.x) <= 10'000 && std::abs(v.at.y - at.y) <= 10'000;
@@ -4279,6 +4445,68 @@ struct Server::Impl {
                 if (logo.hasText) result["note"] = "Letters in the SVG were left out: they must be turned into curves first";
                 return result;
             }});
+
+        add("barcode_add", {"Put a code a machine reads on the board: QR, Data Matrix, Code 128 or Code 39, with a serial number, a web address, the "
+                            "name and revision of the board. It is one group and follows the variables in its text. With 'index' an existing one is changed "
+                            "(only what is given). Cells under 0.2 mm on silkscreen are hard to print and read.",
+            {{"index", integer("Which to change, as barcode_list gives it. Leave out to add one.")}, {"text", str("What it says; ${NAME}, ${REVISION}, ${DATE}, ${TITLE}, ${COMPANY} are filled in")},
+             {"kind", choice("Default qr", {"qr", "datamatrix", "code128", "code39"})}, {"width", num("Width over all in mm. Default 10.")}, {"height", num("Height of the bars in mm. Default 5.")},
+             {"error_level", choice("QR: how much of it may be lost and it still reads. Default M (15 %).", {"L", "M", "Q", "H"})},
+             {"inverted", boolean("Print the ground with a quiet zone and leave the code out. Default false.")}, {"show_text", boolean("Write the text under it. Default false.")},
+             {"text_size", num("Height of that text in mm. Default 1.")}, {"layer", str("F.SilkS (default), B.SilkS, F.Mask, ...")},
+             {"x", num("Its middle in mm. Default the middle of the board.")}, {"y", num("Its middle in mm")}, {"rotation", num("Degrees, counter-clockwise")}},
+            {}, true, [this](const json& args) {
+                Barcode code;
+                int index = -1;
+                if (args.contains("index")) {
+                    index = static_cast<int>(number(args, "index"));
+                    if (index < 0 || index >= static_cast<int>(board.barcodes.size())) throw ToolError("There is no code with that index. barcode_list lists them.");
+                    code = board.barcodes[static_cast<std::size_t>(index)];
+                } else if (!args.contains("text")) throw ParamError("'text' is needed");
+                if (args.contains("text")) code.text = text(args, "text");
+                if (args.contains("kind") && !barcodeKindNamed(text(args, "kind"), code.kind)) throw ParamError("'kind' must be qr, datamatrix, code128 or code39");
+                if (args.contains("width")) code.width = length(args, "width");
+                if (args.contains("height")) code.height = length(args, "height");
+                if (args.contains("error_level")) {
+                    const std::size_t at = std::string("LMQH").find(text(args, "error_level"));
+                    if (at == std::string::npos) throw ParamError("'error_level' must be L, M, Q or H");
+                    code.errorLevel = static_cast<int>(at);
+                }
+                if (args.contains("inverted")) code.inverted = args["inverted"].get<bool>();
+                if (args.contains("show_text")) code.showText = args["show_text"].get<bool>();
+                if (args.contains("text_size")) code.textSize = length(args, "text_size");
+                if (args.contains("layer") && !parseDrawLayer(text(args, "layer"), code.layer, code.back)) throw ToolError("No such drawing layer: " + text(args, "layer"));
+                if (code.layer == DrawLayer::Edge) throw ToolError("A code cannot be the edge of the board");
+                const OutlineSize size = outlineSize(board.outline);
+                Point centre = index >= 0 ? barcodeCentre(board, index) : Point{(size.low.x + size.high.x) / 2, (size.low.y + size.high.y) / 2};
+                double degrees = index >= 0 ? barcodeAngle(board, index) : 0;
+                if (args.contains("x")) centre.x = position(args, "x");
+                if (args.contains("y")) centre.y = position(args, "y");
+                if (args.contains("rotation")) degrees = number(args, "rotation");
+                try {
+                    const int made = addBarcode(board, code, centre, degrees);
+                    if (index >= 0) {
+                        const int old = board.barcodes[static_cast<std::size_t>(index)].group;
+                        std::erase_if(board.drawings, [&](const FootprintGraphic& drawing) { return drawing.group == old; });
+                        board.barcodes[static_cast<std::size_t>(index)] = board.barcodes[static_cast<std::size_t>(made)];
+                        board.barcodes.pop_back();
+                    } else index = made;
+                } catch (const std::invalid_argument& error) {
+                    throw ToolError(error.what());
+                }
+                const Barcode& now = board.barcodes[static_cast<std::size_t>(index)];
+                const std::size_t cells = barcodeCells(now.kind, now.drawn, now.errorLevel)[0].size();
+                return json{{"index", index}, {"group", now.group}, {"says", now.drawn}, {"cells_across", cells}, {"cell", std::round(toMm(now.width) / static_cast<double>(cells) * 1000) / 1000}};
+            }});
+
+        add("barcode_list", {"The codes on the board with what they say.", json::object(), {}, false, [this](const json&) {
+            json list = json::array();
+            for (std::size_t i = 0; i < board.barcodes.size(); ++i) {
+                const Barcode& code = board.barcodes[i];
+                list.push_back({{"index", i}, {"kind", barcodeKindName(code.kind)}, {"text", code.text}, {"says", code.drawn}, {"width", toMm(code.width)}, {"group", code.group}, {"at", mmPoint(barcodeCentre(board, static_cast<int>(i)))}});
+            }
+            return json{{"barcodes", list}};
+        }});
 
         add("export_pins", {"What is on which pin of the microcontroller, from the schematic: a header for its firmware (board.h) or a table (json). Pins "
                             "take the names of their nets; the comments say what is on them. Without 'path' the text comes back.",
@@ -4915,6 +5143,194 @@ struct Server::Impl {
                 }
                 applySymbolFields(symbol, args);
                 return symbolJson(symbol);
+            }});
+
+        add("parts_table", {"All parts of the design in one table, and changes to many of them at once: give a value, a footprint, a manufacturer part "
+                            "number or any field to every part that fits. Without 'set' it only lists. After changes run sch_to_board to take them to the board.",
+            {{"references", strings("Only these parts, for example [\"R1\", \"R2\"]; patterns such as C* work too")},
+             {"where", {{"type", "object"}, {"description", "Only parts whose value, footprint, symbol, sheet or a field has this text, '*' standing for any run of letters: {\"value\": \"100n\", \"footprint\": \"C_0402*\"}. An empty text: parts without it."}}},
+             {"set", {{"type", "object"}, {"description", "What to change on all of them: value, footprint, do_not_place (true or false), and any field by its name. An empty text takes a field away."}}},
+             {"group", boolean("List parts that are the same in one row, with a quantity. Default false.")}},
+            {}, true, [this](const json& args) {
+                std::vector<std::string> wanted;
+                if (args.contains("references")) for (const json& entry : args["references"]) if (entry.is_string()) wanted.push_back(entry.get<std::string>());
+                const auto fits = [&](const PartRow& row) {
+                    if (!wanted.empty() && std::none_of(wanted.begin(), wanted.end(), [&](const std::string& one) { return matchesPattern(row.reference, one); })) return false;
+                    if (!args.contains("where")) return true;
+                    if (!args["where"].is_object()) throw ParamError("'where' must be an object of texts");
+                    for (const auto& [key, value] : args["where"].items()) {
+                        if (!value.is_string()) throw ParamError("'where' must be an object of texts");
+                        const auto field = row.fields.find(key);
+                        const std::string has = key == "value" ? row.value : key == "footprint" ? row.footprint : key == "symbol" ? row.symbol : key == "sheet" ? row.sheet : field != row.fields.end() ? field->second : std::string{};
+                        const std::string asked = value.get<std::string>();
+                        if (asked.empty() ? !has.empty() : !matchesPattern(has, asked)) return false;
+                    }
+                    return true;
+                };
+                std::vector<PartRow> rows = partRows(board);
+                std::erase_if(rows, [&](const PartRow& row) { return !fits(row); });
+                int changed = 0;
+                if (args.contains("set")) {
+                    if (!args["set"].is_object()) throw ParamError("'set' must be an object");
+                    PartChange change;
+                    for (const auto& [key, value] : args["set"].items()) {
+                        if (key == "do_not_place" && value.is_boolean()) change.doNotPlace = value.get<bool>();
+                        else if (!value.is_string()) throw ParamError("'" + key + "' in 'set' must be a text");
+                        else if (key == "value") change.value = value.get<std::string>();
+                        else if (key == "footprint") change.footprint = value.get<std::string>();
+                        else change.fields[key] = value.get<std::string>();
+                    }
+                    std::vector<PartChange> changes;
+                    std::set<std::string> references;
+                    for (const PartRow& row : rows) {
+                        change.reference = row.reference;
+                        changes.push_back(change);
+                        references.insert(row.reference);
+                    }
+                    changed = changeParts(board, changes);
+                    rows = partRows(board);
+                    std::erase_if(rows, [&](const PartRow& row) { return !references.count(row.reference); });
+                }
+                json list = json::array();
+                const bool group = args.value("group", false);
+                std::map<std::string, std::size_t> at;
+                std::vector<std::vector<std::string>> members;
+                for (const PartRow& row : rows) {
+                    json entry = {{"value", row.value}, {"footprint", row.footprint}};
+                    if (row.doNotPlace) entry["do_not_place"] = true;
+                    if (!row.fields.empty()) entry["fields"] = row.fields;
+                    if (group) {
+                        const auto [there, fresh] = at.emplace(entry.dump(), list.size());
+                        if (fresh) list.push_back(entry), members.push_back({});
+                        members[there->second].push_back(row.reference);
+                        continue;
+                    }
+                    entry["reference"] = row.reference;
+                    if (!row.symbol.empty()) entry["symbol"] = row.symbol;
+                    if (!row.sheet.empty()) entry["sheet"] = row.sheet;
+                    if (row.onBoardOnly) entry["on_board_only"] = true;
+                    list.push_back(entry);
+                }
+                for (std::size_t i = 0; i < members.size(); ++i) list[i]["references"] = shortReferences(members[i]), list[i]["quantity"] = members[i].size();
+                json result = {{"parts", list}};
+                if (args.contains("set")) result["changed"] = changed;
+                return result;
+            }});
+
+        add("pins_swap", {"Two pins of a part, or two alike units of it (gates), change places, in the schematic and on the board: to route without crossings. "
+                          "Only swap what does the same: the inputs of a gate, the ends of a resistor, GPIO pins whose program you can change. "
+                          "Tracks stay as they are; run drc_check afterwards. Without pins or units it lists the pins with their nets.",
+            {{"reference", str("Reference of the part")}, {"pins", strings("The numbers of two pins")},
+             {"units", {{"type", "array"}, {"items", {{"type", "integer"}}}, {"description", "The numbers of two units, from 1"}}}},
+            {"reference"}, true, [this](const json& args) {
+                const std::string reference = text(args, "reference");
+                try {
+                    if (args.contains("pins")) {
+                        const json& pins = args["pins"];
+                        if (!pins.is_array() || pins.size() != 2 || !pins[0].is_string() || !pins[1].is_string()) throw ParamError("'pins' must be the numbers of two pins");
+                        swapPinsOf(board, reference, pins[0].get<std::string>(), pins[1].get<std::string>());
+                    }
+                    if (args.contains("units")) {
+                        const json& units = args["units"];
+                        if (!units.is_array() || units.size() != 2 || !units[0].is_number_integer() || !units[1].is_number_integer()) throw ParamError("'units' must be the numbers of two units");
+                        swapUnitsOf(board, reference, units[0].get<int>(), units[1].get<int>());
+                    }
+                } catch (const std::invalid_argument& error) {
+                    throw ToolError(error.what());
+                }
+                json list = json::array();
+                for (const SwapPin& pin : swapPins(board.schematic, reference)) list.push_back({{"number", pin.number}, {"name", pin.name}, {"net", pin.net}, {"unit", pin.unit}, {"type", pinTypeName(pin.type)}});
+                if (list.empty()) throw ToolError("The schematic has no part " + reference);
+                if (!board.zones.empty()) fillZones(board);
+                return json{{"reference", reference}, {"pins", list}};
+            }});
+
+        add("board_merge", {"Put another version of this board into it: what was changed there since the common version is taken over part by part, for two "
+                            "people or two branches of git that worked on one board. What both changed differently is told; 'take_theirs' settles it.",
+            {{"base", str("File of the common version (.ctrlboard), as with 'git show <merge-base>:board.ctrlboard > file'")}, {"theirs", str("File of the other version")},
+             {"take_theirs", strings("The 'path' of the conflicts to settle with the other version; the rest keep what this board has. \"*\" for all.")}},
+            {"base", "theirs"}, true, [this](const json& args) {
+                const std::string base = io::readTextFile(text(args, "base")), theirs = io::readTextFile(text(args, "theirs")), ours = io::writeBoard(board);
+                io::MergeResult merged = io::mergeBoards(base, ours, theirs);
+                std::map<std::string, bool> choices;
+                if (args.contains("take_theirs")) {
+                    for (const json& entry : args["take_theirs"]) {
+                        if (!entry.is_string()) throw ParamError("'take_theirs' must be a list of texts");
+                        if (entry == "*") for (const io::MergeConflict& conflict : merged.conflicts) choices[conflict.path] = true;
+                        else choices[entry.get<std::string>()] = true;
+                    }
+                    merged = io::mergeBoards(base, ours, theirs, choices);
+                }
+                board = io::readBoard(merged.text);
+                json conflicts = json::array();
+                for (const io::MergeConflict& conflict : merged.conflicts) {
+                    conflicts.push_back({{"path", conflict.path}, {"what", conflict.what}, {"base", conflict.base}, {"ours", conflict.ours}, {"theirs", conflict.theirs}, {"taken", conflict.tookTheirs ? "theirs" : "ours"}});
+                }
+                return json{{"changes_taken_over", merged.fromTheirs}, {"renamed", merged.renamed}, {"conflicts", conflicts}};
+            }});
+
+        add("block_save", {"Keep a piece of the design as a reusable block: the current sheet (or what lies in an area of it) and, when its parts are on the "
+                           "board, how they are placed and routed there with their tracks, vias and pours. block_insert puts it into any design.",
+            {{"path", str("File to write (.ctrlblock)")}, {"name", str("Name of the block")}, {"description", str("What it is, for people")}, {"keywords", str("Words to find it by")},
+             {"area", {{"type", "array"}, {"items", {{"type", "number"}}}, {"description", "x1, y1, x2, y2 in mm on the sheet. Default the whole sheet."}}},
+             {"layout", boolean("Take along the placement and tracks from the board. Default true.")}},
+            {"path", "name"}, false, [this](const json& args) {
+                Schematic piece = sch();
+                if (args.contains("area")) {
+                    const json& area = args["area"];
+                    if (!area.is_array() || area.size() != 4 || std::any_of(area.begin(), area.end(), [](const json& v) { return !v.is_number(); })) throw ParamError("'area' must be [x1, y1, x2, y2]");
+                    piece = io::cutPiece(sch(), {fromMm(area[0].get<double>()), fromMm(area[1].get<double>())}, {fromMm(area[2].get<double>()), fromMm(area[3].get<double>())});
+                }
+                if (piece.symbols.empty() && piece.boxes.empty()) throw ToolError("There is no part there to make a block of");
+                io::DesignBlock block = io::makeBlock(board, piece, text(args, "name"), args.value("layout", true));
+                if (args.contains("description")) block.description = text(args, "description");
+                if (args.contains("keywords")) block.keywords = text(args, "keywords");
+                io::saveBlock(block, text(args, "path"));
+                return json{{"path", text(args, "path")}, {"parts", partRows(block.board).size()}, {"footprints", block.board.footprints.size()},
+                            {"tracks", block.board.tracks.size()}, {"vias", block.board.vias.size()}, {"zones", block.board.zones.size()}};
+            }});
+
+        add("block_list", {"The reusable blocks (.ctrlblock) in a folder and below it, with what is in each.",
+            {{"folder", str("The folder")}}, {"folder"}, false, [](const json& args) {
+                json list = json::array();
+                const std::string folder = text(args, "folder");
+                std::error_code failed;
+                for (const auto& entry : std::filesystem::recursive_directory_iterator(std::filesystem::path(std::u8string(folder.begin(), folder.end())), std::filesystem::directory_options::skip_permission_denied, failed)) {
+                    if (entry.path().extension() != ".ctrlblock") continue;
+                    const std::u8string name = entry.path().generic_u8string();
+                    const std::string path(name.begin(), name.end());
+                    try {
+                        const io::DesignBlock block = io::loadBlock(path);
+                        list.push_back({{"path", path}, {"name", block.name}, {"description", block.description}, {"parts", partRows(block.board).size()}, {"layout", block.hasLayout()}});
+                    } catch (const std::exception& error) {
+                        list.push_back({{"path", path}, {"error", error.what()}});
+                    }
+                }
+                if (failed) throw ToolError("Cannot read the folder " + folder);
+                return json{{"blocks", list}};
+            }});
+
+        add("block_insert", {"Put a reusable block into the design: its piece of the schematic onto the current sheet or onto a sheet of its own, its parts onto the "
+                             "board, placed and routed as they were. The parts get free references.",
+            {{"path", str("The block (.ctrlblock)")}, {"x", num("X in mm of its upper left corner on the sheet")}, {"y", num("Y in mm of its upper left corner on the sheet")},
+             {"as_sheet", boolean("On a sheet of its own; its hierarchical net names become pins of the box. Default false.")}, {"sheet_name", str("Name of that sheet")},
+             {"layout", boolean("Place and route as in the block. Default true.")},
+             {"board_x", num("X in mm of the lower left corner of its piece of the board")}, {"board_y", num("Y in mm of that corner")}},
+            {"path", "x", "y"}, true, [this](const json& args) {
+                const io::DesignBlock block = io::loadBlock(text(args, "path"));
+                io::BlockPlace place;
+                sch();
+                place.sheet = sheetPath;
+                place.at = {fromMm(number(args, "x")), fromMm(number(args, "y"))};
+                place.asSheet = args.value("as_sheet", false);
+                if (args.contains("sheet_name")) place.sheetName = text(args, "sheet_name");
+                place.layout = args.value("layout", true);
+                place.boardAt = {fromMm(args.contains("board_x") ? number(args, "board_x") : 0), fromMm(args.contains("board_y") ? number(args, "board_y") : 0)};
+                const io::BlockReport report = io::insertBlock(board, block, place, library);
+                json result = {{"references", report.references}, {"tracks", report.tracks}, {"vias", report.vias}, {"missing_footprints", report.netlist.missing}, {"unknown_pins", report.netlist.unknownPins}};
+                if (report.group > 0) result["group"] = report.group;
+                if (report.left > 0) result["left_out_inner_layers"] = report.left;
+                return result;
             }});
 
         add("sch_remove", {"Remove a part from the schematic.",
@@ -6057,7 +6473,7 @@ struct Server::Impl {
                 }
                 // Nets and problems are those of the whole drawing, all sheets together.
                 SchConnectivity connectivity = findSchematicNets(board.schematic);
-                for (SchProblem& problem : io::outsideFrames(board.schematic)) connectivity.problems.push_back(std::move(problem));
+                connectivity.problems = checkSchematicOf(board, library.empty() ? SchLibrary{} : SchLibrary{&symbols, &library}, io::outsideFrames(board.schematic));
                 json nets = json::array();
                 for (const SchNet& net : connectivity.nets) {
                     json pins = json::array();
@@ -6068,7 +6484,7 @@ struct Server::Impl {
                 }
                 json problems = json::array();
                 for (const SchProblem& problem : connectivity.problems) {
-                    json entry = {{"type", problem.type}, {"message", problem.message}, {"at", mmPoint(problem.at)}};
+                    json entry = {{"type", problem.type}, {"severity", problem.warning ? "warning" : "error"}, {"message", problem.message}, {"at", mmPoint(problem.at)}};
                     if (!problem.sheet.empty()) entry["sheet"] = problem.sheet;
                     problems.push_back(entry);
                 }
@@ -6659,6 +7075,7 @@ struct Server::Impl {
                 }
                 dropBrokenDimensions(board);
                 refreshLayerDimensions(board);
+                refreshBarcodes(board);
                 // Poured copper follows every edit. autoroute and board_open pour it themselves.
                 if (!board.zones.empty() && it->first != "autoroute" && it->first != "board_open") {
                     fillZones(board);

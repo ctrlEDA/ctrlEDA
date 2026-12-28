@@ -1,7 +1,9 @@
 #include "ctrleda/io/KicadImport.h"
 
+#include "ctrleda/core/PinSwap.h"
 #include "ctrleda/core/Teardrops.h"
 #include "ctrleda/core/Checked.h"
+#include "ctrleda/core/CustomRules.h"
 #include "ctrleda/core/Copper.h"
 #include "ctrleda/core/OutlineFont.h"
 #include "IntoBoard.h"
@@ -1378,6 +1380,7 @@ Netlist schematicNetlist(const Schematic& schematic) {
     Netlist netlist;
     // The parts of all sheets.
     const Schematic all = flattenSchematic(schematic);
+    std::map<std::string, const SchSymbol*> mapped;   // parts whose pins have other numbers than their pads
     for (const SchSymbol& symbol : all.symbols) {
         // Power symbols and marks (references that begin with '#') are not parts of the board.
         if (symbol.symbol.power || (!symbol.reference.empty() && symbol.reference.front() == '#')) {
@@ -1393,6 +1396,7 @@ Netlist schematicNetlist(const Schematic& schematic) {
         component.footprint = symbol.footprint;
         component.doNotPlace = symbol.doNotPlace;
         component.fields = symbol.fields;
+        if (symbol.fields.count(kPinMapField)) mapped[symbol.reference] = &symbol;
         netlist.components.push_back(component);
     }
     for (const SchNet& net : findSchematicNets(schematic).nets) {
@@ -1401,7 +1405,8 @@ Netlist schematicNetlist(const Schematic& schematic) {
         for (const auto& [reference, pin] : net.pins) {
             if (!reference.empty() && reference.front() == '#') continue;
             // One pin of a symbol can stand for several pads of the footprint.
-            for (const std::string& pad : expandPinNumber(pin)) {
+            const auto own = mapped.find(reference);
+            for (const std::string& pad : own != mapped.end() ? padsOfPin(*own->second, pin) : expandPinNumber(pin)) {
                 entry.pins.emplace_back(reference, pad);
             }
         }
@@ -2628,7 +2633,35 @@ void readKicadProjectRules(const std::string& text, Board& board, KicadProjectRe
         {"hole_near_hole", "hole_to_hole"}, {"courtyards_overlap", "courtyard_overlap"}, {"silk_over_copper", "silk_over_pad"},
         {"track_dangling", "dangling_track"}, {"items_not_allowed", "keepout"}, {"items_not_allowed", "keepout_part"},
         {"skew_out_of_range", "diff_pair_skew"}, {"length_out_of_range", "length_group"}, {"diff_pair_gap_out_of_range", "diff_pair_gap"},
-        {"diff_pair_uncoupled_length_too_long", "diff_pair_uncoupled"}, {"solder_mask_bridge", "mask_bridge"}};
+        {"diff_pair_uncoupled_length_too_long", "diff_pair_uncoupled"}, {"solder_mask_bridge", "mask_bridge"},
+        {"creepage", "creepage"}, {"via_dangling", "dangling_via"}, {"zone_has_empty_net", "zone_no_net"}, {"zones_intersect", "zones_overlap"},
+        {"starved_thermal", "starved_thermal"}, {"connection_width", "connection_width"}, {"text_height", "text_height"}, {"text_thickness", "text_thickness"},
+        {"mirrored_text_on_front_layer", "text_mirrored"}, {"text_on_edge_cuts", "text_on_edge"}, {"unresolved_variable", "unresolved_variable"},
+        {"silk_edge_clearance", "silk_edge"}, {"silk_overlap", "silk_text_overlap"}, {"duplicate_footprints", "duplicate_footprint"}, {"missing_courtyard", "missing_courtyard"},
+        {"missing_footprint", "missing_footprint"}, {"extra_footprint", "extra_footprint"}, {"net_conflict", "net_conflict"}, {"too_many_vias", "via_count"},
+        {"track_angle", "track_angle"}, {"track_segment_length", "track_segment"}, {"skew_out_of_range", "skew"}, {"length_out_of_range", "length"}, {"items_not_allowed", "disallowed"}};
+    mm(limits, "min_connection", rules.minConnection);
+    mm(limits, "min_text_height", rules.minTextHeight);
+    mm(limits, "min_text_thickness", rules.minTextPen);
+    if (limits.contains("min_resolved_spokes") && limits["min_resolved_spokes"].is_number()) rules.minSpokes = std::clamp(limits["min_resolved_spokes"].get<int>(), 0, 4);
+    // The same of the electrical check of the schematic.
+    static const std::pair<const char*, const char*> drawn[] = {
+        {"pin_not_connected", "unconnected_pin"}, {"pin_not_driven", "input_not_driven"}, {"power_pin_not_driven", "power_not_driven"}, {"pin_to_pin", "pin_conflict"},
+        {"no_connect_connected", "no_connect_connected"}, {"no_connect_dangling", "no_connect_open"}, {"different_unit_net", "pin_two_nets"}, {"ground_pin_not_ground", "ground_pin"},
+        {"wire_dangling", "dangling_wire"}, {"unconnected_wire_endpoint", "dangling_wire"}, {"four_way_junction", "four_way"}, {"endpoint_off_grid", "off_grid"},
+        {"label_dangling", "loose_label"}, {"isolated_pin_label", "label_one_pin"}, {"label_multiple_wires", "label_multiple_wires"}, {"single_global_label", "global_label_single"},
+        {"same_local_global_label", "label_local_global"}, {"similar_labels", "similar_names"}, {"multiple_net_names", "two_names"}, {"unannotated", "not_annotated"},
+        {"unit_value_mismatch", "unit_values"}, {"different_unit_footprint", "unit_footprints"}, {"missing_unit", "unit_missing"}, {"missing_power_pin", "unit_missing_power"},
+        {"extra_units", "unit_unknown"}, {"hier_label_mismatch", "hierarchical_label_unconnected"}, {"net_not_bus_member", "bus_member"}, {"bus_to_net_conflict", "bus_net_mixed"},
+        {"bus_to_bus_conflict", "bus_no_shared"}, {"bus_definition_conflict", "alias_conflict"}, {"field_name_whitespace", "field_spaces"}, {"unresolved_variable", "text_variable"},
+        {"stacked_pin_name", "stacked_pin"}, {"lib_symbol_mismatch", "symbol_changed"}, {"lib_symbol_issues", "symbol_missing"}, {"footprint_link_issues", "footprint_missing"},
+        {"footprint_filter", "footprint_filter"}};
+    const nlohmann::json erc = project.contains("erc") && project["erc"].is_object() ? project["erc"].value("rule_severities", nlohmann::json::object()) : nlohmann::json::object();
+    for (const auto& [kicad, ours] : drawn) {
+        if (!erc.is_object() || !erc.contains(kicad) || !erc[kicad].is_string()) continue;
+        const std::string weight = erc[kicad].get<std::string>();
+        rules.severity[ours] = weight == "error" ? Severity::Error : weight == "ignore" ? Severity::Ignore : Severity::Warning;
+    }
     const nlohmann::json weights = design.value("rule_severities", nlohmann::json::object());
     int silent = 0;
     for (const auto& [kicad, ours] : kinds) {
@@ -2654,7 +2687,7 @@ void readKicadProjectRules(const std::string& text, Board& board, KicadProjectRe
             const Point p = board.footprints[a->second].position, q = board.footprints[b->second].position;
             rules.excluded.push_back({"courtyard_overlap", {(p.x + q.x) / 2, (p.y + q.y) / 2}});
         } else if (parts[0] == "track_dangling" || parts[0] == "via_dangling") {
-            rules.excluded.push_back({"dangling_track", {checkedCoord(std::strtod(parts[1].c_str(), nullptr) - places.minX), checkedCoord(places.maxY - std::strtod(parts[2].c_str(), nullptr))}});
+            rules.excluded.push_back({parts[0] == "via_dangling" ? "dangling_via" : "dangling_track", {checkedCoord(std::strtod(parts[1].c_str(), nullptr) - places.minX), checkedCoord(places.maxY - std::strtod(parts[2].c_str(), nullptr))}});
         } else {
             ++left;
         }
@@ -2734,6 +2767,15 @@ Board importKicadProject(const std::string& path, KicadProjectReport* report) {
         intoBoard(board, report, [&](Board& made, KicadProjectReport* told) { readKicadBoard(text, made, told, &places); });
         if (fs::exists(base.string() + ".kicad_pro")) {
             readKicadProjectRules(readFile(base.string() + ".kicad_pro"), board, report, places);
+        }
+        if (fs::exists(base.string() + ".kicad_dru")) {
+            try {
+                setCustomRules(board.rules, readFile(base.string() + ".kicad_dru"));
+            } catch (const std::exception& error) {
+                if (report) report->notes.push_back(std::string("The custom rules (.kicad_dru) could not be read: ") + error.what());
+            }
+        }
+        if (fs::exists(base.string() + ".kicad_pro") || !board.rules.customRules.empty()) {
             // The copper keeps the clearances of the project, not those it was read with.
             if (board.teardrops) addTeardrops(board);
             fillZones(board);

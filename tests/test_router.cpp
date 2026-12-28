@@ -2118,7 +2118,7 @@ TEST_CASE("A BGA and a 0.4 mm QFN are fanned out: dog bones and staggered vias t
     board.footprints.push_back(qfn);
     const auto clean = [](const Board& which) {
         for (const drc::Violation& violation : drc::check(which).violations) {
-            if (violation.type == "unconnected" || violation.type == "paste_ratio") continue;
+            if (violation.type == "unconnected" || violation.type == "paste_ratio" || violation.type == "dangling_via") continue;
             INFO(violation.type << ": " << violation.message);
             REQUIRE(false);
         }
@@ -2420,7 +2420,7 @@ Footprint ballGrid(Board& board, const std::string& reference, double x, double 
 // is small for a stencil (a matter of the stencil, not of the fan-out).
 void fannedClean(const Board& board) {
     for (const drc::Violation& violation : drc::check(board).violations) {
-        if (violation.type == "unconnected" || violation.type == "paste_ratio" || violation.type == "dangling_track") continue;
+        if (violation.type == "unconnected" || violation.type == "paste_ratio" || violation.type == "dangling_track" || violation.type == "dangling_via") continue;
         INFO(violation.type << ": " << violation.message);
         REQUIRE(false);
     }
@@ -3165,4 +3165,53 @@ TEST_CASE("A track drawn by hand goes as far towards the mouse as there is a way
     // To a pad nothing but the pad will do.
     options.landing = true;
     CHECK_FALSE(route::handWay(board, 1, 0, from, mouse, options).clear);
+}
+
+TEST_CASE("A length group is matched by the time its signals take, on every layer and through series parts", "[delay]") {
+    Board board;
+    board.copperLayers = 4;
+    const Coord w = fromMm(80), h = fromMm(60);
+    board.outline = {{0, 0}, {w, 0}, {w, h}, {0, h}};
+    const int a = board.addNet("D0"), b = board.addNet("D1"), c = board.addNet("D2"), cr = board.addNet("D2_R");
+    board.tracks.push_back({a, 0, {fromMm(5), fromMm(10)}, {fromMm(55), fromMm(10)}, fromMm(0.2)});   // outer: faster
+    board.tracks.push_back({b, 1, {fromMm(5), fromMm(25)}, {fromMm(55), fromMm(25)}, fromMm(0.2)});   // inner: slower
+    Footprint r = test::chip("R1", 20, 40);
+    r.pads[0].net = c, r.pads[1].net = cr;
+    board.footprints.push_back(r);
+    board.tracks.push_back({c, 0, {fromMm(5), fromMm(40)}, {fromMm(19.2), fromMm(40)}, fromMm(0.2)});
+    board.tracks.push_back({cr, 0, {fromMm(20.8), fromMm(40)}, {fromMm(50), fromMm(40)}, fromMm(0.2)});
+    CHECK(netDelay(board, b) > netDelay(board, a) * 1.05);
+    CHECK(signalThrough(board, c) == std::vector<int>{c, cr});
+
+    Board::LengthGroup group;
+    group.name = "D", group.nets = {"D*"}, group.byDelay = true, group.delayTolerance = 0.5, group.throughParts = true;
+    CHECK(lengthGroupSignals(board, group).size() == 3);
+    CHECK(lengthGroupState(board, group).off == 2);
+    board.lengthGroups.push_back(group);
+    const auto off = [&] {
+        int n = 0;
+        for (const drc::Violation& v : drc::check(board).violations) n += v.type == "length_group";
+        return n;
+    };
+    CHECK(off() == 2);
+    const route::GroupMatch matched = route::matchGroup(board, group);
+    CHECK(matched.tuned == 2);
+    CHECK(matched.failed == 0);
+    CHECK(lengthGroupState(board, group).off == 0);
+    CHECK(off() == 0);
+    // All take as long as the slowest; the one on the outer layer is longer than it for that.
+    CHECK(netLength(board, a) > netLength(board, b));
+    // Written and read again it asks for the same.
+    const Board again = io::readBoard(io::writeBoard(board));
+    REQUIRE(again.lengthGroups.size() == 1);
+    CHECK(again.lengthGroups[0].byDelay);
+    CHECK(again.lengthGroups[0].throughParts);
+    CHECK(again.lengthGroups[0].delayTolerance == 0.5);
+
+    // Written out: two nets as one signal, by length.
+    Board::LengthGroup named;
+    named.name = "N", named.nets = {"D2>D2_R", "D1"}, named.tolerance = fromMm(0.1);
+    const std::vector<std::vector<int>> ways = lengthGroupSignals(board, named);
+    REQUIRE(ways.size() == 2);
+    CHECK(ways[0] == std::vector<int>{c, cr});
 }

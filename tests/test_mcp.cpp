@@ -2160,3 +2160,94 @@ TEST_CASE("The server keeps the frame at its paper and moves what does not fit t
     call(server, "undo", json::object());
     REQUIRE(call(server, "sch_sheet", {{"paper", "auto"}})["paper"] == "A1");
 }
+
+TEST_CASE("Rules with conditions, checks of the schematic and stitching through the server") {
+    ctrleda::mcp::Session session;
+    Server server(session);
+    call(server, "board_new", {{"width", 40}, {"height", 40}});
+    const json rules = call(server, "rules_set", {{"custom_rules", "(rule wide (condition \"A.NetName == 'VCC'\") (constraint track_width (min 1mm)))"}, {"min_connection", 0.2},
+                                                  {"checks", {{"symbol_changed", "warning"}, {"zones_overlap", "error"}}}});
+    CHECK(rules.dump().find("rule wide") != std::string::npos);
+    CHECK(callExpectingToolError(server, "rules_set", {{"custom_rules", "(rule wide (constraint nonsense (min 1mm)))"}}).find("nonsense") != std::string::npos);
+    CHECK(callExpectingToolError(server, "rules_set", {{"checks", {{"no_such_check", "error"}}}}).find("no_such_check") != std::string::npos);
+    call(server, "zone_add", {{"net", "GND"}, {"layer", "F.Cu"}, {"keep_islands", true}});
+    CHECK(callExpectingToolError(server, "vias_stitch", {{"net", "GND"}}).find("two copper layers") != std::string::npos);
+    call(server, "zone_add", {{"net", "GND"}, {"layer", "B.Cu"}, {"keep_islands", true}});
+    const json stitched = call(server, "vias_stitch", {{"net", "GND"}, {"pitch", 8}});
+    REQUIRE(stitched["stitchings"].size() == 1);
+    CHECK(stitched["stitchings"][0]["vias"].get<int>() >= 16);
+    CHECK(call(server, "vias_stitch", {{"net", "GND"}, {"pitch", 10}})["stitchings"][0]["vias"].get<int>() < stitched["stitchings"][0]["vias"].get<int>());
+    CHECK(call(server, "vias_stitch", {{"name", "GND"}, {"remove", true}})["stitchings"].empty());
+    CHECK(session.board.vias.empty());
+    // Dots for the plating, and a code on the silkscreen that is changed.
+    call(server, "zone_set", {{"index", 0}, {"thieving", true}, {"min_width", 1}, {"hatch_gap", 0.5}});
+    CHECK(session.board.zones[0].fill.size() > 100);
+    const json code = call(server, "barcode_add", {{"text", "SN-1"}, {"kind", "datamatrix"}, {"width", 6}});
+    CHECK(code["cells_across"] == 12);
+    CHECK(call(server, "barcode_add", {{"index", 0}, {"text", "SN-2"}})["says"] == "SN-2");
+    CHECK(call(server, "barcode_list")["barcodes"].size() == 1);
+    CHECK(callExpectingToolError(server, "barcode_add", {{"text", "\xC3\xA1"}, {"kind", "code39"}}).find("Code 39") != std::string::npos);
+}
+
+TEST_CASE("The table of parts, swapped pins and blocks through the server") {
+    ctrleda::mcp::Session session;
+    Server server(session);
+    call(server, "board_new", {{"width", 60}, {"height", 40}});
+    const std::string first = call(server, "sch_place", {{"symbol", "R"}, {"x", 50}, {"y", 100}, {"value", "10k"}, {"footprint", "R_0603"}})["reference"];
+    const std::string second = call(server, "sch_place", {{"symbol", "R"}, {"x", 80}, {"y", 100}, {"value", "10k"}, {"footprint", "R_0603"}})["reference"];
+    call(server, "sch_connect", {{"net", "A"}, {"pins", {first + ".1", second + ".1"}}});
+    call(server, "sch_connect", {{"net", "B"}, {"pins", {first + ".2"}}});
+    call(server, "sch_to_board");
+    const json table = call(server, "parts_table", {{"where", {{"value", "10k"}}}, {"set", {{"mpn", "RC0603-10K"}, {"value", "10k 1%"}}}, {"group", true}});
+    CHECK(table["changed"] == 2);
+    REQUIRE(table["parts"].size() == 1);
+    CHECK(table["parts"][0]["quantity"] == 2);
+    CHECK(table["parts"][0]["fields"]["mpn"] == "RC0603-10K");
+    const json pins = call(server, "pins_swap", {{"reference", first}, {"pins", {"1", "2"}}});
+    CHECK(pins["pins"][0]["net"] == "B");
+    CHECK(pins["pins"][1]["net"] == "A");
+    CHECK_FALSE(callExpectingToolError(server, "pins_swap", {{"reference", "X1"}, {"pins", {"1", "2"}}}).empty());
+
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "ctrleda-blocks-test";
+    std::filesystem::create_directories(folder);
+    const std::string path = (folder / "two.ctrlblock").string();
+    const json saved = call(server, "block_save", {{"path", path}, {"name", "Two"}, {"description", "two resistors"}});
+    CHECK(saved["parts"] == 2);
+    CHECK(saved["footprints"] == 2);
+    CHECK(call(server, "block_list", {{"folder", folder.string()}})["blocks"][0]["name"] == "Two");
+    const json inserted = call(server, "block_insert", {{"path", path}, {"x", 50}, {"y", 200}, {"board_x", 70}, {"board_y", 5}});
+    CHECK(inserted["references"].size() == 2);
+    CHECK(session.board.footprints.size() == 4);
+    // Another version of the same board, put into this one.
+    const std::string base = (folder / "base.ctrlboard").string(), other = (folder / "other.ctrlboard").string();
+    ctrleda::io::saveBoard(session.board, base);
+    ctrleda::core::Board changed = session.board;
+    changed.footprints[0].value = "changed";
+    ctrleda::io::saveBoard(changed, other);
+    CHECK(call(server, "board_merge", {{"base", base}, {"theirs", other}})["changes_taken_over"] == 1);
+    CHECK(session.board.footprints[0].value == "changed");
+    std::filesystem::remove_all(folder);
+}
+
+TEST_CASE("Length groups by delay, back drills and stacks of micro vias through the server") {
+    ctrleda::mcp::Session session;
+    Server server(session);
+    call(server, "board_new", {{"width", 80}, {"height", 40}, {"layers", 6}});
+    session.board.addNet("D0"), session.board.addNet("D1");
+    call(server, "track_add", {{"net", "D0"}, {"layer", "F.Cu"}, {"points", {{5, 10}, {55, 10}}}});
+    call(server, "track_add", {{"net", "D1"}, {"layer", "In1.Cu"}, {"points", {{5, 25}, {55, 25}}}});
+    call(server, "length_group_set", {{"name", "D"}, {"nets", {"D*"}}, {"by_delay", true}, {"delay_tolerance", 0.5}});
+    const json before = call(server, "length_group_list")["groups"][0];
+    CHECK(before["by_delay"] == true);
+    CHECK(before["off"] == 1);
+    const json matched = call(server, "nets_match_length", {{"group", "D"}});
+    CHECK(matched["unit"] == "ps");
+    CHECK(matched["tuned"] == 1);
+    CHECK(call(server, "length_group_list")["groups"][0]["off"] == 0);
+    CHECK_FALSE(callExpectingToolError(server, "via_add", {{"net", "D0"}, {"x", 70}, {"y", 10}, {"back_drill", 0.1}, {"back_drill_to", "In3.Cu"}}).empty());
+    call(server, "via_add", {{"net", "D0"}, {"x", 70}, {"y", 10}, {"back_drill", 0.9}, {"back_drill_to", "In3.Cu"}});
+    CHECK(session.board.vias.back().backDrillTo == 3);
+    CHECK_FALSE(callExpectingToolError(server, "via_add", {{"net", "D0"}, {"x", 70}, {"y", 30}, {"stacked", true}, {"from_layer", "F.Cu"}, {"to_layer", "In2.Cu"}}).empty());
+    session.board.rules.microViaDiameter = ctrleda::core::fromMm(0.3), session.board.rules.microViaDrill = ctrleda::core::fromMm(0.1);
+    CHECK(call(server, "via_add", {{"net", "D0"}, {"x", 70}, {"y", 30}, {"stacked", true}, {"from_layer", "F.Cu"}, {"to_layer", "In2.Cu"}})["stacked"] == 2);
+}

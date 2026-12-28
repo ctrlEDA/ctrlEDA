@@ -81,6 +81,14 @@
 #include "ctrleda/io/KicadImport.h"
 #include "ctrleda/core/Length.h"
 #include "BoardSetup.h"
+#include "RulesPage.h"
+#include "Stitchings.h"
+#include "PartsTableDialog.h"
+#include "PartPins.h"
+#include "BlocksDialog.h"
+#include "MergeDialog.h"
+#include "BarcodeDialog.h"
+#include "ctrleda/mcp/Server.h"
 #include "BoardView.h"
 #include "View3dBar.h"
 #include "PowerWindow.h"
@@ -139,6 +147,7 @@ namespace {
 // With CTRLEDA_SAVE_PICTURES set, the picture of a window goes to that folder: to look at it.
 void picture(QWidget* widget, const char* name) {
     if (widget && qEnvironmentVariableIsSet("CTRLEDA_SAVE_PICTURES")) {
+        QCoreApplication::sendPostedEvents();   // the layout as it is once the window has settled
         widget->grab().save(qEnvironmentVariable("CTRLEDA_SAVE_PICTURES") + QLatin1Char('/') + QLatin1String(name));
     }
 }
@@ -13038,6 +13047,193 @@ private slots:
         QCOMPARE(QSettings().value("language").toString(), QString("de"));
         clean();
         QCoreApplication::setApplicationName(name);
+    }
+
+    // The windows that came with the comparison with KiCad: each is opened, used and looked at.
+    void aRuleWithAConditionIsPutTogetherInAWindow() {
+        Board board = sample();
+        BoardSetup setup(board);
+        RulesPage* page = setup.customRules();
+        QVERIFY(page);
+        QTimer::singleShot(0, page, [&] {
+            auto* dialog = page->findChild<QDialog*>("ruleDialog");
+            QVERIFY(dialog);
+            dialog->findChild<QLineEdit*>("name")->setText("wide");
+            auto* type = dialog->findChild<QComboBox*>("type");
+            int at = -1;
+            for (int i = 0; i < type->count(); ++i) if (type->itemData(i).toString() == "track_width" || type->itemText(i).contains("track_width")) at = i;
+            if (at >= 0) { type->setCurrentIndex(at); emit type->activated(at); }
+            auto* kind = dialog->findChild<QComboBox*>("kind_a");
+            kind->setCurrentIndex(2);
+            emit kind->activated(2);
+            dialog->findChild<QComboBox*>("which_a")->setCurrentText("A");
+            QVERIFY2(dialog->findChild<QLineEdit*>("condition")->text().contains("A.NetName == 'A'"), qPrintable(dialog->findChild<QLineEdit*>("condition")->text()));
+            for (QObject* box : dialog->children()) if (box->objectName() == "length_min") static_cast<QDoubleSpinBox*>(box)->setValue(1);
+            picture(dialog, "new-rule.png");
+            dialog->accept();
+        });
+        page->findChild<QPushButton*>("add_rule")->click();
+        QVERIFY2(page->problem().isEmpty(), qPrintable(page->problem()));
+        QVERIFY2(page->text().contains("(rule wide") || page->text().contains("(rule \"wide\""), qPrintable(page->text()));
+        QVERIFY(page->text().contains("A.NetName == 'A'"));
+        page->append("(rule broken (constraint nonsense (min 1mm)))");
+        QVERIFY(!page->problem().isEmpty());
+        picture(page, "new-rules.png");
+    }
+
+    void viasAreStitchedInAWindow() {
+        ctrleda::mcp::Session session;
+        session.board = sample();
+        const int ground = session.board.addNet("GND");
+        for (int layer = 0; layer < 2; ++layer) {
+            ctrleda::core::Zone zone;
+            zone.net = ground, zone.layer = layer, zone.keepIslands = true;
+            zone.outline = {{0, 0}, {fromMm(30), 0}, {fromMm(30), fromMm(20)}, {0, fromMm(20)}};
+            session.board.zones.push_back(zone);
+        }
+        QWidget parent;
+        QTimer::singleShot(0, &parent, [&] {
+            auto* dialog = parent.findChild<QDialog*>("stitchings");
+            QVERIFY(dialog);
+            QTimer::singleShot(0, dialog, [&] {
+                auto* ask = dialog->findChild<QDialog*>("stitching");
+                QVERIFY(ask);
+                QCOMPARE(ask->findChild<QComboBox*>("net")->currentText(), QString("GND"));
+                for (QObject* box : ask->children()) if (box->objectName() == "pitch") static_cast<QDoubleSpinBox*>(box)->setValue(4);
+                picture(ask, "new-stitching.png");
+                ask->accept();
+            });
+            dialog->findChild<QPushButton*>("stitchingNew")->click();
+            auto* list = dialog->findChild<QTableWidget*>("stitchingList");
+            QCOMPARE(list->rowCount(), 1);
+            QCOMPARE(list->item(0, 4)->text().toInt(), static_cast<int>(session.board.vias.size()));
+            picture(dialog, "new-stitchings.png");
+            dialog->reject();
+        });
+        editStitchings(&parent, session);
+        QVERIFY(session.board.vias.size() >= 6);
+        QVERIFY(session.undo());
+        QVERIFY(session.board.vias.empty() && session.board.stitchings.empty());
+    }
+
+    void theTableOfPartsThePinsAndTheBlocksWork() {
+        ctrleda::mcp::Session session;
+        ctrleda::mcp::Server server(session);
+        const auto call = [&](const char* tool, const std::string& arguments) {
+            const QString answer = QString::fromStdString(server.handleMessage(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":")" + std::string(tool) + R"(","arguments":)" + arguments + "}}"));
+            QVERIFY2(answer.contains("\"isError\":false"), qPrintable(answer));
+        };
+        call("board_new", R"({"width":60,"height":40})");
+        for (const char* x : {"50", "80"}) call("sch_place", R"({"symbol":"R","y":100,"value":"10k","footprint":"R_0603","x":)" + std::string(x) + "}");
+        call("sch_connect", R"({"net":"A","pins":["R1.1","R2.1"]})");
+        call("sch_connect", R"({"net":"B","pins":["R1.2"]})");
+        call("sch_to_board", "{}");
+        QCOMPARE(session.board.footprints.size(), std::size_t{2});
+        {
+            PartsTableDialog dialog(session, nullptr);
+            auto* table = dialog.findChild<QTableWidget*>("parts");
+            QCOMPARE(table->rowCount(), 1);   // the two are the same
+            int value = -1;
+            for (int column = 0; column < table->columnCount(); ++column) {
+                for (int row = 0; row < table->rowCount(); ++row) if (table->item(row, column) && table->item(row, column)->text() == "10k") value = column;
+            }
+            QVERIFY(value >= 0);
+            table->item(0, value)->setText("22k");
+            QCOMPARE(dialog.changes().size(), std::size_t{2});
+            dialog.show();
+            picture(&dialog, "new-parts.png");
+            QVERIFY(dialog.apply());
+            // The schematic is changed; the board follows with Update Board from Schematic, as with any other change of it.
+            QCOMPARE(session.board.schematic.symbols[0].value, std::string("22k"));
+            QCOMPARE(session.board.schematic.symbols[1].value, std::string("22k"));
+        }
+        QWidget parent;
+        QTimer::singleShot(0, &parent, [&] {
+            auto* dialog = parent.findChild<QDialog*>("partPins");
+            QVERIFY(dialog);
+            auto* pins = dialog->findChild<QTableWidget*>("pins");
+            QCOMPARE(pins->rowCount(), 2);
+            QCOMPARE(pins->item(0, 3)->text(), QString("A"));
+            pins->selectAll();
+            picture(dialog, "new-pins.png");
+            dialog->findChild<QPushButton*>("swapPins")->click();
+            QCOMPARE(pins->item(0, 3)->text(), QString("B"));
+            dialog->reject();
+        });
+        editPartPins(&parent, session, "R1");
+
+        const QTemporaryDir folder;
+        const QByteArray was = qgetenv("CTRLEDA_USER_LIBRARY");
+        qputenv("CTRLEDA_USER_LIBRARY", (folder.path() + "/own.ctrllib").toUtf8());
+        const auto back = qScopeGuard([&] { if (was.isNull()) qunsetenv("CTRLEDA_USER_LIBRARY"); else qputenv("CTRLEDA_USER_LIBRARY", was); });
+        ctrleda::core::Schematic piece = session.board.schematic;
+        QTimer::singleShot(0, &parent, [&] {
+            auto* dialog = parent.findChild<QDialog*>("saveBlock");
+            QVERIFY(dialog);
+            dialog->findChild<QLineEdit*>("name")->setText("Two resistors");
+            picture(dialog, "new-block.png");
+            dialog->accept();
+        });
+        QVERIFY(saveBlockAsked(&parent, session, piece));
+        BlocksDialog blocks(nullptr);
+        auto* list = blocks.findChild<QListWidget*>("blockList");
+        QVERIFY(list->count() >= 1);
+        blocks.findChild<QLineEdit*>("filter")->setText("Two resistors");
+        blocks.setVisible(true);
+        picture(&blocks, "new-blocks.png");
+        blocks.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        QCOMPARE(QString::fromStdString(blocks.block().name), QString("Two resistors"));
+    }
+
+    void versionsAreMergedAndCodesArePlacedInWindows() {
+        ctrleda::mcp::Session session;
+        session.board = sample();
+        Board ours = session.board, theirs = session.board;
+        ours.footprints[0].value = "1k", theirs.footprints[0].value = "2k", theirs.footprints[1].value = "3k";
+        MergeDialog merge(ctrleda::io::writeBoard(session.board), ctrleda::io::writeBoard(ours), ctrleda::io::writeBoard(theirs), "main", nullptr);
+        QCOMPARE(merge.findChild<QTableWidget*>("conflicts")->rowCount(), 1);
+        merge.show();
+        picture(&merge, "new-merge.png");
+        merge.findChild<QPushButton*>("allTheirs")->click();
+        QCOMPARE(ctrleda::io::readBoard(merge.result().text).footprints[0].value, std::string("2k"));
+        merge.findChild<QPushButton*>("allOurs")->click();
+        QCOMPARE(ctrleda::io::readBoard(merge.result().text).footprints[0].value, std::string("1k"));
+        QCOMPARE(ctrleda::io::readBoard(merge.result().text).footprints[1].value, std::string("3k"));
+
+        BarcodeDialog code(session, -1, nullptr);
+        code.findChild<QLineEdit*>("text")->setText("SN 0001");
+        code.show();
+        picture(&code, "new-barcode.png");
+        QTest::keyClick(&code, Qt::Key_Return);
+        QCOMPARE(session.board.barcodes.size(), std::size_t{1});
+        QCOMPARE(session.board.barcodes[0].text, std::string("SN 0001"));
+        QVERIFY(session.undo());
+        QVERIFY(session.board.barcodes.empty());
+    }
+
+    void severalPartsAreOpenInTheLibraryEditor() {
+        ctrleda::mcp::Session session;
+        LibraryEditor editor(session);
+        editor.resize(1300, 700);
+        editor.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&editor));
+        PadPattern pattern;
+        pattern.kind = PadPattern::Kind::TwoRows;
+        pattern.pins = 8;
+        editor.startNew("FIRST");
+        editor.addPads(pattern);
+        QVERIFY(editor.changed());
+        auto* tabs = editor.findChild<QTabBar*>("partTabs");
+        QVERIFY(!session.library.empty());
+        const QString second = QString::fromStdString(session.library.begin()->first);
+        QVERIFY(editor.openPart(second, false));   // what is not saved is never thrown away: a tab of its own
+        QCOMPARE(tabs->count(), 2);
+        QCOMPARE(QString::fromStdString(editor.footprint().name), second);
+        picture(&editor, "new-library-tabs.png");
+        tabs->setCurrentIndex(0);   // the first is as it was left, with its changes
+        QCOMPARE(QString::fromStdString(editor.footprint().name), QString("FIRST"));
+        QCOMPARE(editor.footprint().pads.size(), std::size_t{8});
+        QVERIFY(editor.changed());
     }
 
 };

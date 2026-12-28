@@ -41,6 +41,7 @@
 #include "ctrleda/io/CadDrawing.h"
 #include "ctrleda/io/Specctra.h"
 #include "ctrleda/core/Calc.h"
+#include "ctrleda/core/SchCheck.h"
 #include "ctrleda/core/SchEdit.h"
 
 #include <algorithm>
@@ -128,6 +129,12 @@
 #include "BoardSetup.h"
 #include "FrameEditor.h"
 #include "PartPreview.h"
+#include "Stitchings.h"
+#include "BlocksDialog.h"
+#include "BarcodeDialog.h"
+#include "MergeDialog.h"
+#include "PartPins.h"
+#include "PartsTableDialog.h"
 #include "Properties.h"
 #include "Shapes.h"
 #include "SettingsDialog.h"
@@ -720,11 +727,10 @@ void MainWindow::showBoard() { showPage(m_boardPage); }
 
 void MainWindow::showLibrary(const QString& name) {
     showPage(m_library);
+    if (m_library->openPart(name, false)) return;
     if (!m_library->letGo()) return;
-    if (!m_library->open(name)) {
-        m_library->setKind(LibraryEditor::Kind::Symbol);
-        m_library->open(name);
-    }
+    m_library->setKind(LibraryEditor::Kind::Symbol);
+    m_library->openPart(name, false);
 }
 
 // ---- actions ------------------------------------------------------------------
@@ -807,6 +813,7 @@ void MainWindow::buildActions() {
         add(gitMenu, nullptr, "git-branch", QT_TR_NOOP("Branches..."), QKeySequence(), [this] { branchesDialog(); });
         add(gitMenu, nullptr, "", QT_TR_NOOP("History of the Board..."), QKeySequence(), [this] { if (!m_path.isEmpty()) historyDialog(m_path); });
         add(gitMenu, nullptr, "", QT_TR_NOOP("Compare the Board with the Last Commit"), QKeySequence(), [this] { compareDialog(QStringLiteral("HEAD"), tr("The board against the last commit")); });
+        add(gitMenu, nullptr, "", QT_TR_NOOP("Merge the Board with Another Version..."), QKeySequence(), [this] { mergeBoard(); });
     }
     // The example projects that come with the program, from the folder beside it.
     {
@@ -1990,6 +1997,21 @@ void MainWindow::buildActions() {
         m_view->setFocus();
         statusBar()->showMessage(tr("The logo is on the board, one group: drag it where it belongs."), 10000);
     });
+    add(board, nullptr, "", QT_TR_NOOP("QR Code or Bar Code..."), {}, [this] {
+        showPage(m_boardPage);
+        if (m_view->is3d()) m_view->set3d(false);
+        BarcodeDialog dialog(m_session, -1, this);
+        if (dialog.exec() != QDialog::Accepted) return;
+        const int group = m_session.board.barcodes[static_cast<std::size_t>(dialog.placed())].group;
+        m_view->setTool(BoardView::Tool::Select);
+        for (std::size_t i = 0; i < m_session.board.drawings.size(); ++i) {
+            if (m_session.board.drawings[i].group != group) continue;
+            m_view->select({BoardView::Selection::Kind::Drawing, static_cast<int>(i)});
+            break;
+        }
+        m_view->setFocus();
+        statusBar()->showMessage(tr("The code is on the board, one group: drag it where it belongs. A double click changes it."), 10000);
+    });
     add(board, nullptr, "brd-hole", QT_TR_NOOP("Screw Holes..."), {}, [this] {
         showPage(m_boardPage);
         if (m_view->is3d()) m_view->set3d(false);
@@ -2022,6 +2044,10 @@ void MainWindow::buildActions() {
         m_view->setFocus();
     });
     add(board, nullptr, "brd-pour", QT_TR_NOOP("Copper Pours..."), {}, [this] { listPours(); });
+    add(board, nullptr, "", QT_TR_NOOP("Stitching and Guard Vias..."), {}, [this] {
+        if (onSchematic() || onLibrary()) showPage(m_boardPage);
+        editStitchings(this, m_session);
+    });
     add(board, nullptr, "brd-rule-area", QT_TR_NOOP("Draw an Area with Its Own Rules"), {}, [this] {
         showPage(m_boardPage);
         if (m_view->is3d()) m_view->set3d(false);
@@ -2143,6 +2169,31 @@ void MainWindow::buildActions() {
         auto* target = lengthBox(0, 0, 5000);
         target->setObjectName(QStringLiteral("target"));
         target->setSpecialValueText(tr("the longest of them"));
+        // Or by the time the signals take, which differs from layer to layer.
+        auto* byDelay = new QCheckBox(tr("Measure the time the signal takes (ps) instead of the length"), &dialog);
+        byDelay->setObjectName(QStringLiteral("byDelay"));
+        const auto picoseconds = [&](const char* name, double value) {
+            auto* box = new QDoubleSpinBox(&dialog);
+            box->setObjectName(QLatin1String(name));
+            box->setRange(0, 100000);
+            box->setDecimals(2);
+            box->setSuffix(QStringLiteral(" ps"));
+            box->setValue(value);
+            return box;
+        };
+        auto* delayTarget = picoseconds("delayTarget", 0);
+        delayTarget->setSpecialValueText(tr("the slowest of them"));
+        auto* delayTolerance = picoseconds("delayTolerance", 1);
+        auto* throughParts = new QCheckBox(tr("Signals go on through resistors, coils and capacitors in series"), &dialog);
+        throughParts->setObjectName(QStringLiteral("throughParts"));
+        const auto measure = [=] {
+            target->setEnabled(!byDelay->isChecked());
+            tolerance->setEnabled(!byDelay->isChecked());
+            delayTarget->setEnabled(byDelay->isChecked());
+            delayTolerance->setEnabled(byDelay->isChecked());
+        };
+        measure();
+        connect(byDelay, &QCheckBox::toggled, &dialog, measure);
         // Groups kept with the board: one is picked to tune it again, or the nets typed are kept under a name.
         auto* groups = new QComboBox(&dialog);
         groups->setObjectName(QStringLiteral("group"));
@@ -2164,6 +2215,10 @@ void MainWindow::buildActions() {
             names->setText(patterns.join(QStringLiteral(", ")));
             tolerance->setValue(toMm(group.tolerance));
             target->setValue(toMm(group.target));
+            byDelay->setChecked(group.byDelay);
+            delayTarget->setValue(group.delayTarget);
+            delayTolerance->setValue(group.delayTolerance);
+            throughParts->setChecked(group.throughParts);
             keepAs->setText(QString::fromStdString(group.name));
         });
         connect(removeGroup, &QPushButton::clicked, &dialog, [&] {
@@ -2176,6 +2231,10 @@ void MainWindow::buildActions() {
         form->addRow(removeGroup);
         form->addRow(tr("Length to bring them to"), target);
         form->addRow(tr("Left alone when this near"), tolerance);
+        form->addRow(byDelay);
+        form->addRow(tr("Time to bring them to"), delayTarget);
+        form->addRow(tr("Left alone when this near"), delayTolerance);
+        form->addRow(throughParts);
         form->addRow(tr("Greatest height of a bump"), amplitude);
         form->addRow(tr("Corners of the meander"), cut);
         form->addRow(new QLabel(tr("Every net shorter than the longest of them gets a meander\non its longest straight track that has room."), &dialog));
@@ -2194,8 +2253,43 @@ void MainWindow::buildActions() {
             }
             return;
         }
-        std::vector<int> nets;
         const QStringList patterns = names->text().split(QRegularExpression(QStringLiteral("[,;\\s]+")), Qt::SkipEmptyParts);
+        if (byDelay->isChecked() || throughParts->isChecked() || names->text().contains(QLatin1Char('>'))) {
+            core::Board::LengthGroup group;
+            group.name = keepAs->text().trimmed().toStdString();
+            for (const QString& pattern : patterns) group.nets.push_back(pattern.toStdString());
+            group.tolerance = fromMm(tolerance->value());
+            group.target = fromMm(target->value());
+            group.byDelay = byDelay->isChecked();
+            group.delayTarget = delayTarget->value();
+            group.delayTolerance = delayTolerance->value();
+            group.throughParts = throughParts->isChecked();
+            core::Board changed = m_session.board;
+            if (!group.name.empty()) {
+                const int index = changed.findLengthGroup(group.name);
+                if (index >= 0) changed.lengthGroups[static_cast<std::size_t>(index)] = group;
+                else changed.lengthGroups.push_back(group);
+            }
+            BoardView::setMeanderCorners(static_cast<route::Corners>(cut->currentIndex()));
+            const route::GroupMatch matched = route::matchGroup(changed, group, fromMm(amplitude->value()), static_cast<route::Corners>(cut->currentIndex()));
+            if (matched.members.empty() && group.name.empty()) {
+                statusBar()->showMessage(tr("None of these nets has a track yet."), 6000);
+                return;
+            }
+            if (matched.tuned > 0 || !group.name.empty()) {
+                m_session.checkpoint();
+                m_session.board = changed;
+                m_session.notify();
+            }
+            QString message = (group.byDelay ? tr("Time %1 ps: %2 signals folded, %3 could not be.") : tr("Length %1 mm: %2 nets folded, %3 could not be."))
+                                  .arg(matched.target, 0, 'f', 2).arg(matched.tuned).arg(matched.failed);
+            for (const route::GroupMatch::Signal& signal : matched.members) {
+                if (!signal.done) message += QStringLiteral(" %1: %2.").arg(QString::fromStdString(m_session.board.nets[static_cast<std::size_t>(signal.nets.front())].name), findings::inLanguage(signal.reason));
+            }
+            statusBar()->showMessage(message, 15000);
+            return;
+        }
+        std::vector<int> nets;
         for (std::size_t net = 1; net < m_session.board.nets.size(); ++net) {
             for (const QString& pattern : patterns) {
                 if (core::matchesPattern(m_session.board.nets[net].name, pattern.toStdString())) {
@@ -2910,6 +3004,26 @@ void MainWindow::buildActions() {
     add(schematicMenu, nullptr, "sch-sheet", QT_TR_NOOP("Move What Does Not Fit to New Sheets"), {}, [this] { moveToNewSheets(); });
     add(schematicMenu, nullptr, "", QT_TR_NOOP("Line Widths..."), {}, [this] { editLineWidths(); });
     for (const char* name : {"Place Part...", "Number New Parts", "Number All Parts Again", "Number Parts...", "Bus Aliases..."}) schematicMenu->addAction(command(name));
+    add(schematicMenu, nullptr, "", QT_TR_NOOP("Table of All Parts..."), {}, [this] {
+        // One window beside the drawing: the part of the row chosen is shown there.
+        PartsTableDialog dialog(m_session, this);
+        connect(&dialog, &PartsTableDialog::partPicked, this, [this](const QString& reference) {
+            if (onSchematic()) showReference(reference);
+        });
+        dialog.exec();
+    });
+    add(schematicMenu, nullptr, "", QT_TR_NOOP("Pins, Pads and Swapping..."), {}, [this] { editPartPins(this, m_session, pickedReference()); });
+    schematicMenu->addSeparator();
+    add(schematicMenu, nullptr, "", QT_TR_NOOP("Save as Reusable Block..."), {}, [this] {
+        const core::Schematic piece = m_schematic->selectedPiece();
+        if (piece.symbols.empty() && piece.boxes.empty()) {
+            statusBar()->showMessage(tr("Select the parts and wires of the block first."), 8000);
+            return;
+        }
+        if (saveBlockAsked(this, m_session, piece)) statusBar()->showMessage(tr("The block is kept. Insert Reusable Block puts it into any design."), 8000);
+    });
+    add(schematicMenu, nullptr, "", QT_TR_NOOP("Insert Reusable Block..."), {}, [this] { insertReusableBlock(); });
+    schematicMenu->addSeparator();
     // As KiCad's Align Items to Grid: what came in off the grid (from another program) gets onto it.
     add(schematicMenu, nullptr, "", QT_TR_NOOP("Align Items to Grid"), {}, [this] {
         m_session.checkpoint();
@@ -3010,14 +3124,14 @@ void MainWindow::buildActions() {
         fill(board, {"Place Part..."});
         group("brd-part", tr("Parts"), "partsMenu",
               {"Number New Parts", "Number All Parts Again", "Number Parts...", "", "Place Parts Automatically", "Automatic Placement May Turn Parts",
-               "Automatic Placement May Use the Other Side", "", "Move to the Board Edge...", "Move Texts off the Pads", "", "Bill of Materials and Prices...", "Assembly Variants...", "Placement Rotations..."});
+               "Automatic Placement May Use the Other Side", "", "Move to the Board Edge...", "Move Texts off the Pads", "Pins, Pads and Swapping...", "", "Table of All Parts...", "Bill of Materials and Prices...", "Assembly Variants...", "Placement Rotations..."});
         board->addSeparator();
         fill(board, {"Autoroute"});
         group("brd-track", tr("Routing"), "routingMenu",
               {"Route a Differential Pair", "Route Several Tracks at Once", "Fan Out Selected Part", "", "Route Differential Pair Automatically...", "Route with an External Router...", "",
                "Tune Length with the Mouse", "Tune Length of the Selected Track...", "Match Lengths of Nets...", "", "Straighten Tracks", "Round Track Corners...",
                "Add Teardrops", "Remove Teardrops", "", "Remove All Tracks"});
-        group("brd-pour", tr("Copper Pours"), "poursMenu", {"Draw a Copper Pour", "Add Copper Pour...", "", "Copper Pours..."});
+        group("brd-pour", tr("Copper Pours"), "poursMenu", {"Draw a Copper Pour", "Add Copper Pour...", "", "Copper Pours...", "", "Stitching and Guard Vias..."});
         group("brd-keepout", tr("Keepouts and Areas with Rules"), "areasMenu",
               {"Draw Keepout Area", "Add Keepout Area...", "Draw an Area with Its Own Rules", "", "Remove Keepout Areas"});
         board->addSeparator();
@@ -3025,7 +3139,7 @@ void MainWindow::buildActions() {
             QMenu* menu = findChild<QMenu*>(QString::fromLatin1(name));
             take(board, menu->menuAction());
             if (menu->objectName() == QStringLiteral("drawMenu")) {
-                fill(menu, {"", "Add Text or Drawing...", "Draw on a Layer...", "Add Dimension on a Layer...", "Logo from a Picture..."});
+                fill(menu, {"", "Add Text or Drawing...", "Draw on a Layer...", "Add Dimension on a Layer...", "Logo from a Picture...", "QR Code or Bar Code..."});
             }
         }
         fill(board, {"Screw Holes...", "Edge Connector (PCI Express)...", ""});
@@ -3034,6 +3148,10 @@ void MainWindow::buildActions() {
         for (QAction* action : std::vector<QAction*>(rest)) board->addAction(action);
     }
     only(command("Align Items to Grid"), S);
+    only(command("Save as Reusable Block..."), S);
+    only(command("Insert Reusable Block..."), S);
+    only(command("Table of All Parts..."), both);
+    only(command("Pins, Pads and Swapping..."), both);
     only(command("Break Wire"), S);
     only(command("Get and Move Footprint..."), B);
     only(command("Move Corner To..."), B);
@@ -3701,9 +3819,11 @@ void MainWindow::buildPanels() {
             excludeFinding(row);
         } else if (chosen == forget) {
             m_session.checkpoint();
+            const bool ofSchematic = m_schematicChecked;
             m_session.board.rules.excluded.clear();
             m_session.notify();
-            checkRules();
+            if (ofSchematic) checkSchematic();
+            else checkRules();
         }
     });
     connect(m_problems, &QListWidget::currentRowChanged, this, [this](int row) {
@@ -4055,10 +4175,11 @@ void MainWindow::refreshNets() {
         item->setText(2, open[static_cast<int>(net)] ? QString::number(open[static_cast<int>(net)]) : QString());
         const double length = core::netLength(board, static_cast<int>(net));
         item->setText(3, length > 0 ? QString::number(length / 1e6, 'f', 2) : QString());
+        if (length > 0) item->setToolTip(3, tr("A signal takes %1 ps along it").arg(core::netDelay(board, static_cast<int>(net)), 0, 'f', 1));
         const auto pair = pairOf.find(static_cast<int>(net));
         if (pair != pairOf.end()) {
             item->setToolTip(0, item->text(0) + QStringLiteral("\n") + tr("Differential pair with %1").arg(QString::fromStdString(board.nets[static_cast<std::size_t>(pair->second)].name)));
-            item->setToolTip(3, item->toolTip(0));
+            item->setToolTip(3, (item->toolTip(3).isEmpty() ? QString() : item->toolTip(3) + QStringLiteral("\n")) + item->toolTip(0));
         }
         item->setData(0, Qt::UserRole, static_cast<int>(net));
         if (static_cast<int>(net) == selected) {
@@ -5603,6 +5724,113 @@ void MainWindow::compareDialog(const QString& revision, const QString& title) {
     dialog.exec();
 }
 
+// Another version of the board into this one: of a merge of git that stopped at it, of another branch, or two files.
+void MainWindow::mergeBoard() {
+    const QString file = m_gitRoot.isEmpty() || m_path.isEmpty() ? QString() : QDir(m_gitRoot).relativeFilePath(QFileInfo(m_path).absoluteFilePath());
+    const auto shown = [&](const QString& revision) { return git::run({QStringLiteral("show"), revision + QLatin1Char(':') + file}, m_gitRoot); };
+    if (!file.isEmpty() && git::status(m_gitRoot).value(file) == QLatin1String("U")) {
+        // Git keeps the three versions of a file it could not merge: 1 the common one, 2 ours, 3 theirs.
+        const git::Result base = shown(QStringLiteral(":1")), ours = shown(QStringLiteral(":2")), theirs = shown(QStringLiteral(":3"));
+        if (base.ok() && ours.ok() && theirs.ok()) {
+            try {
+                m_session.checkpoint();
+                m_session.board = io::readBoard(ours.out.toStdString());
+            } catch (const std::exception& error) {
+                m_session.takeBack();
+                gitProblem(tr("Merge the Board"), findings::inLanguage(error.what()));
+                return;
+            }
+            if (!mergeTexts(base.out.toStdString(), theirs.out.toStdString(), tr("the version git brought"))) {
+                m_session.takeBack();
+                return;
+            }
+            if (!save()) return;
+            git::run({QStringLiteral("add"), QStringLiteral("--"), file}, m_gitRoot);
+            refreshGit();
+            statusBar()->showMessage(tr("The board is merged and saved. Commit and Push finishes the merge."), 12000);
+            return;
+        }
+    }
+    QDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("mergeFrom"));
+    dialog.setWindowTitle(tr("Merge the Board"));
+    auto* form = new QFormLayout(&dialog);
+    auto* branch = new QComboBox(&dialog);
+    branch->setObjectName(QStringLiteral("branch"));
+    if (!file.isEmpty()) for (const QString& name : gitBranches()) if (name != m_gitBranch) branch->addItem(name);
+    branch->addItem(tr("Files..."));
+    auto* theirsFile = new QLineEdit(&dialog);
+    auto* baseFile = new QLineEdit(&dialog);
+    theirsFile->setObjectName(QStringLiteral("theirs"));
+    baseFile->setObjectName(QStringLiteral("base"));
+    form->addRow(tr("Branch"), branch);
+    std::vector<QWidget*> rows;
+    for (const auto& [title, field] : {std::pair{tr("The other version"), theirsFile}, std::pair{tr("The version both began as"), baseFile}}) {
+        auto* row = new QWidget(&dialog);
+        auto* line = new QHBoxLayout(row);
+        line->setContentsMargins(0, 0, 0, 0);
+        auto* pick = new QToolButton(row);
+        pick->setText(QStringLiteral("..."));
+        QLineEdit* into = field;
+        connect(pick, &QToolButton::clicked, &dialog, [this, into] {
+            const QString path = QFileDialog::getOpenFileName(this, tr("Merge the Board"), m_path, tr("ctrlEDA boards (*.ctrlboard)"));
+            if (!path.isEmpty()) into->setText(path);
+        });
+        line->addWidget(field, 1);
+        line->addWidget(pick);
+        form->addRow(title, row);
+        rows.push_back(row);
+    }
+    const auto byFiles = [=] { for (QWidget* row : rows) row->setEnabled(branch->currentIndex() == branch->count() - 1); };
+    byFiles();
+    connect(branch, &QComboBox::currentIndexChanged, &dialog, byFiles);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted) return;
+    std::string base, theirs;
+    QString other = branch->currentText();
+    if (branch->currentIndex() == branch->count() - 1) {
+        try {
+            base = io::readTextFile(baseFile->text().toStdString());
+            theirs = io::readTextFile(theirsFile->text().toStdString());
+        } catch (const std::exception& error) {
+            QMessageBox::warning(this, tr("Merge the Board"), findings::inLanguage(error.what()));
+            return;
+        }
+        other = QFileInfo(theirsFile->text()).fileName();
+    } else {
+        const git::Result common = git::run({QStringLiteral("merge-base"), QStringLiteral("HEAD"), other}, m_gitRoot);
+        const git::Result before = shown(common.out.trimmed()), there = shown(other);
+        if (!common.ok() || !before.ok() || !there.ok()) {
+            gitProblem(tr("Merge the Board"), !common.ok() ? common.problem() : !there.ok() ? there.problem() : before.problem());
+            return;
+        }
+        base = before.out.toStdString(), theirs = there.out.toStdString();
+    }
+    m_session.checkpoint();
+    if (!mergeTexts(base, theirs, other)) {
+        m_session.takeBack();
+        return;
+    }
+    statusBar()->showMessage(tr("The board is merged. Look it over and save it."), 12000);
+}
+
+bool MainWindow::mergeTexts(const std::string& base, const std::string& theirs, const QString& other) {
+    try {
+        MergeDialog dialog(base, io::writeBoard(m_session.board), theirs, other, this);
+        if (dialog.exec() != QDialog::Accepted) return false;
+        m_session.board = io::readBoard(dialog.result().text);
+    } catch (const std::exception& error) {
+        QMessageBox::warning(this, tr("Merge the Board"), findings::inLanguage(error.what()));
+        return false;
+    }
+    m_schematic->openSheet({});
+    m_session.notify();
+    return true;
+}
+
 void MainWindow::branchesDialog() {
     if (m_gitRoot.isEmpty()) return;
     QDialog dialog(this);
@@ -6060,7 +6288,7 @@ void MainWindow::dropEvent(QDropEvent* event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
-    if (confirmDiscard() && m_library->letGo()) {
+    if (confirmDiscard() && m_library->letGoAll()) {
         boardInFile();   // saved, or given up on purpose: nothing to recover
         // The size of the window and where the panels are, for the next start.
         QSettings settings;
@@ -6678,6 +6906,70 @@ bool MainWindow::askAboutFootprints(core::Board& board) {
     return box.clickedButton() == leave;
 }
 
+// The part picked on the page that is shown.
+QString MainWindow::pickedReference() const {
+    if (onSchematic()) {
+        const core::Schematic* sheet = m_session.board.schematic.sheetAt(m_schematic->sheetPath());
+        using Kind = SchematicView::Selection::Kind;
+        for (const SchematicView::Selection& item : m_schematic->selected()) {
+            if (sheet && (item.kind == Kind::Symbol || item.kind == Kind::Reference || item.kind == Kind::Value) && item.index >= 0 && item.index < static_cast<int>(sheet->symbols.size())) {
+                return QString::fromStdString(sheet->symbols[static_cast<std::size_t>(item.index)].reference);
+            }
+        }
+        return {};
+    }
+    const std::vector<int> picked = m_view->selectedFootprints();
+    return picked.empty() ? QString() : QString::fromStdString(m_session.board.footprints[static_cast<std::size_t>(picked.front())].reference);
+}
+
+void MainWindow::showReference(const QString& reference) {
+    for (const std::vector<int>& path : core::sheetPaths(m_session.board.schematic)) {
+        const core::Schematic* sheet = m_session.board.schematic.sheetAt(path);
+        const int index = sheet ? sheet->findSymbol(reference.toStdString()) : -1;
+        if (index < 0) continue;
+        if (path != m_schematic->sheetPath()) m_schematic->openSheet(path);
+        m_schematic->selectSymbols({index});
+        return;
+    }
+}
+
+// A block goes onto the sheet, where it hangs on the cursor, and its parts beside the board, placed and routed.
+void MainWindow::insertReusableBlock() {
+    if (!onSchematic()) showPage(m_schematicPage);
+    BlocksDialog dialog(this);
+    if (dialog.exec() != QDialog::Accepted) return;
+    core::Board& board = m_session.board;
+    io::BlockPlace place;
+    place.sheet = m_schematic->sheetPath();
+    place.at = m_schematic->cursorPoint();
+    place.asSheet = dialog.asSheet();
+    place.layout = dialog.layoutWanted();
+    if (!board.outline.empty()) {
+        place.boardAt = board.outline.front();
+        for (core::Point p : board.outline) place.boardAt = {std::max(place.boardAt.x, p.x), std::min(place.boardAt.y, p.y)};
+        place.boardAt.x += core::fromMm(5);
+    }
+    const core::Schematic was = m_schematic->sheet();
+    m_session.checkpoint();
+    io::BlockReport report;
+    try {
+        report = io::insertBlock(board, dialog.block(), place, m_session.library);
+    } catch (const std::exception& error) {
+        m_session.takeBack();
+        QMessageBox::warning(this, tr("Insert Reusable Block"), findings::inLanguage(error.what()));
+        return;
+    }
+    m_session.notify();
+    QStringList lines;
+    for (const std::string& line : report.netlist.missing) lines << findings::inLanguage(line);
+    if (report.left > 0) lines << tr("Left out, for inner layers this board does not have: %1").arg(report.left);
+    if (!lines.isEmpty()) showProblems(lines, {});
+    m_schematic->floatNew(was);
+    m_schematic->setFocus();
+    statusBar()->showMessage(report.group > 0 ? tr("Click to put the block down. Its parts lie to the right of the board, placed and routed, as one group.")
+                                              : tr("Click to put the block down. Its parts lie below the board."), 12000);
+}
+
 void MainWindow::updateBoardFromSchematic() {
     if (m_session.board.schematic.empty()) {
         QMessageBox::information(this, tr("Update from Schematic"), tr("The schematic is empty."));
@@ -7008,7 +7300,7 @@ void MainWindow::listPours() {
             list->setItem(row, 2, new QTableWidgetItem(QString::fromStdString(board.layerName(zone.layer))));
             list->setItem(row, 3, new QTableWidgetItem(QString::number(zone.priority)));
             list->setItem(row, 4, new QTableWidgetItem(zone.outline.size() < 3 ? tr("the whole board") : tr("corners: %1").arg(zone.outline.size())
-                                                       + (zone.hatched ? QStringLiteral(", ") + tr("hatched") : QString())));
+                                                       + (zone.thieving ? QStringLiteral(", ") + tr("dots that join nothing") : zone.hatched ? QStringLiteral(", ") + tr("hatched") : QString())));
         }
         list->resizeColumnsToContents();
         if (keep >= 0 && keep < list->rowCount()) list->selectRow(keep);
@@ -7514,6 +7806,14 @@ void MainWindow::checkRules() {
 }
 
 void MainWindow::excludeFinding(int row) {
+    if (m_schematicChecked && row >= 0 && row < static_cast<int>(m_schematicProblems.size())) {
+        const core::SchProblem problem = m_schematicProblems[static_cast<std::size_t>(row)];
+        m_session.checkpoint();
+        m_session.board.rules.excluded.push_back({problem.type, problem.at, problem.sheet});
+        m_session.notify();
+        checkSchematic();
+        return;
+    }
     if (row < 0 || row >= static_cast<int>(m_problemTypes.size()) || row >= static_cast<int>(m_problemPlaces.size()) || m_problemTypes[static_cast<std::size_t>(row)].empty()) {
         return;
     }
@@ -9168,7 +9468,10 @@ void MainWindow::editProperties() {
             break;
         case BoardView::Selection::Kind::RuleArea: properties::editRuleArea(this, m_session, picked.index); break;
         case BoardView::Selection::Kind::Zone: properties::editZone(this, m_session, picked.index); break;
-        case BoardView::Selection::Kind::Drawing: editBoardDrawing(picked.index); break;
+        case BoardView::Selection::Kind::Drawing:
+            if (const int code = core::barcodeOfDrawing(m_session.board, picked.index); code >= 0) BarcodeDialog(m_session, code, this).exec();
+            else editBoardDrawing(picked.index);
+            break;
         case BoardView::Selection::Kind::Outline: editOutline(-1); break;
         case BoardView::Selection::Kind::Cutout: editOutline(picked.index); break;
         default: statusBar()->showMessage(tr("Select one thing to see its properties."), 4000); break;
@@ -9184,19 +9487,22 @@ void MainWindow::checkSchematic() {
 }
 
 void MainWindow::checkSchematicQuietly() {
-    core::SchConnectivity result = core::findSchematicNets(m_session.board.schematic);
-    for (core::SchProblem& problem : core::offGridPins(m_session.board.schematic)) result.problems.push_back(std::move(problem));
-    for (core::SchProblem& problem : io::outsideFrames(m_session.board.schematic)) result.problems.push_back(std::move(problem));
+    const core::SchLibrary library{&m_session.symbols, &m_session.library};
+    const std::vector<core::SchProblem> problems = core::checkSchematicOf(m_session.board, m_session.library.empty() ? core::SchLibrary{} : library, io::outsideFrames(m_session.board.schematic));
     QStringList lines;
-    for (const core::SchProblem& problem : result.problems) {
+    for (const core::SchProblem& problem : problems) {
         // With the sheet it is on, when that is not the top one.
         lines << (problem.sheet.empty() ? QString() : QStringLiteral("[%1] ").arg(QString::fromStdString(problem.sheet))) +
                      findings::inLanguage(problem.message);
     }
     const QSignalBlocker quiet(m_problems);  // filling the list is not a choice of a row
     showProblems(lines, {});
-    m_schematicProblems = result.problems;
-    m_schematic->setProblems(result.problems);
+    for (const core::SchProblem& problem : problems) m_problemTypes.push_back(problem.type);
+    for (int row = 0; row < m_problems->count() && row < static_cast<int>(problems.size()); ++row) {
+        if (problems[static_cast<std::size_t>(row)].warning) m_problems->item(row)->setForeground(QColor(0xd9, 0x8a, 0x00));
+    }
+    m_schematicProblems = problems;
+    m_schematic->setProblems(problems);
 }
 
 // ---- 3D: enclosure, models, dimensions, collisions -------------------------------

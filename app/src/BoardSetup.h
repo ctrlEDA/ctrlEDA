@@ -7,6 +7,7 @@
 class QComboBox;
 class QDoubleSpinBox;
 class QTableWidget;
+class RulesPage;
 
 // The rules of the board in one place: clearances and sizes, what the
 // manufacturer can make, classes of nets with rules of their own, and how
@@ -24,6 +25,7 @@ public:
     QDoubleSpinBox* length(const QString& name) const;
     QTableWidget* classesTable() const { return m_classes; }
     void addClass();
+    RulesPage* customRules() const { return m_custom; }
     QComboBox* weightOf(const QString& type) const;
 
     // What the board is built of as the window says it now: empty for the usual build for its
@@ -35,6 +37,7 @@ public:
 private:
     QTableWidget* m_classes = nullptr;
     QTableWidget* m_checks = nullptr;
+    RulesPage* m_custom = nullptr;
     QTableWidget* m_stack = nullptr;
     ctrleda::core::Rules m_before;
     std::vector<ctrleda::core::Board::StackLayer> m_stackBefore;

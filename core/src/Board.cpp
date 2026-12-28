@@ -424,6 +424,8 @@ int Board::flipGroup(int group, Point around) {
     for (Via& via : vias) {
         if (inGroup(via.group, group) && !via.locked) {
             via.position = mirrored(via.position);
+            via.backDrillFromBack = !via.backDrillFromBack;
+            via.backDrillTo = std::max(0, copperLayers - 1 - via.backDrillTo);
             if (!viaIsThrough(*this, via)) {
                 // A blind or buried via goes to the other side with the tracks it joins.
                 const int first = copperLayers - 1 - viaLastLayer(*this, via), last = copperLayers - 1 - viaFirstLayer(*this, via);
@@ -464,6 +466,8 @@ int Board::flipBlock(const std::vector<int>& footprintIndices, const std::vector
         Via& via = vias[static_cast<std::size_t>(index)];
         if (via.locked) continue;
         via.position = mirrored(via.position);
+        via.backDrillFromBack = !via.backDrillFromBack;
+        via.backDrillTo = std::max(0, copperLayers - 1 - via.backDrillTo);
         if (!viaIsThrough(*this, via)) {
             const int first = copperLayers - 1 - viaLastLayer(*this, via), last = copperLayers - 1 - viaFirstLayer(*this, via);
             via.from = first;
@@ -1123,13 +1127,13 @@ Coord Board::clearanceOf(int net) const {
 }
 
 Coord Board::clearanceBetween(int a, int b) const {
-    if (!rules.pairClearances.empty() && a > 0 && b > 0 && a < static_cast<int>(nets.size()) && b < static_cast<int>(nets.size())) {
+    if ((!rules.pairClearances.empty() || !rules.ruledClearances.empty()) && a > 0 && b > 0 && a < static_cast<int>(nets.size()) && b < static_cast<int>(nets.size())) {
         const auto fits = [&](const std::string& side, int net) {
             if (side.empty() || side[0] != '@') return matchesPattern(nets[static_cast<std::size_t>(net)].name, side);
             const NetClass* netClass = classOf(net);
             return netClass && matchesPattern(netClass->name, side.substr(1));
         };
-        for (const PairClearance& rule : rules.pairClearances) {
+        for (const std::vector<PairClearance>* list : {&rules.ruledClearances, &rules.pairClearances}) for (const PairClearance& rule : *list) {
             if (rule.clearance > 0 && ((fits(rule.a, a) && fits(rule.b, b)) || (fits(rule.a, b) && fits(rule.b, a)))) return rule.clearance;
         }
     }
@@ -1140,6 +1144,7 @@ Coord Board::widestClearance() const {
     Coord widest = rules.clearance;
     for (const NetClass& netClass : rules.classes) widest = std::max(widest, netClass.clearance);
     for (const PairClearance& rule : rules.pairClearances) widest = std::max(widest, rule.clearance);
+    for (const PairClearance& rule : rules.ruledClearances) widest = std::max(widest, rule.clearance);
     for (const RuleArea& area : ruleAreas) widest = std::max(widest, area.clearance);
     return widest;
 }
@@ -1529,7 +1534,35 @@ bool viaIsThrough(const Board& board, const Via& via) {
 }
 
 bool viaOnLayer(const Board& board, const Via& via, int layer) {
-    return layer >= viaFirstLayer(board, via) && layer <= viaLastLayer(board, via);
+    const auto [first, last] = viaCopperSpan(board, via);
+    return layer >= first && layer <= last;
+}
+
+std::pair<int, int> viaCopperSpan(const Board& board, const Via& via) {
+    int first = viaFirstLayer(board, via), last = viaLastLayer(board, via);
+    if (via.backDrill > 0) {
+        // What the second drill took away: from the back up to backDrillTo, or from the front down to it.
+        if (via.backDrillFromBack) last = std::max(first, std::min(last, via.backDrillTo - 1));
+        else first = std::min(last, std::max(first, via.backDrillTo + 1));
+    }
+    return {first, last};
+}
+
+std::vector<Via> microViaStack(const Board& board, int net, Point at, int from, int to) {
+    if (from > to) std::swap(from, to);
+    if (from < 0 || to >= board.copperLayers || from == to) throw std::invalid_argument("a stack of vias joins at least two copper layers of the board");
+    if (board.rules.microViaDiameter <= 0 || board.rules.microViaDrill <= 0) throw std::invalid_argument("the rules of the board give no size of micro vias");
+    std::vector<Via> stack;
+    for (int layer = from; layer < to; ++layer) {
+        Via via;
+        via.net = net;
+        via.position = at;
+        setViaLayers(board, via, layer, layer + 1);
+        via.diameter = board.rules.microViaDiameter;
+        via.drill = board.rules.microViaDrill;
+        stack.push_back(via);
+    }
+    return stack;
 }
 
 bool trackArc(const Track& track, TrackArc& arc) {

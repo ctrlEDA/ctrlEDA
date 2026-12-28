@@ -52,6 +52,18 @@ One list of what is missing, limited or unverified in ctrlEDA. Every item has a 
 | --- | --- | --- |
 | I-03 | S | KiCad import: try more projects; the width of the font is approximate. |
 | I-05 | S | EasyEDA import: try more projects of version 3. |
+| I-06 | L | Importers KiCad has and ctrlEDA not: PADS, gEDA, P-CAD, Allegro, OrCAD, DipTrace, CADSTAR, Easy-PC. |
+
+## Compared with KiCad
+
+| Mark | Size | What |
+| --- | --- | --- |
+| C-01 | M | Compare the checks and the rules with conditions with KiCad itself on the same boards; so far they follow its documentation. |
+| C-02 | M | Component classes, jobsets, net class directives on the sheet, local power symbols, jumper parts. |
+| C-03 | M | Libraries from a database or over HTTP. |
+| C-04 | S | Ellipses, polar grids, export to older versions of KiCad. |
+| C-05 | M | Dielectrics that depend on the frequency, a Smith chart. |
+| C-06 | S | Read a printed Data Matrix, Code 128 and Code 39 with a reader; only QR was read back by another program. |
 
 ## Window and installers
 

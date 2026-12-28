@@ -200,7 +200,7 @@ std::string excellon(std::vector<Hole> holes, bool plated, int first, int last, 
         << "; FORMAT={-:-/ absolute / metric / decimal}\n"
         << "; #@! TF.GenerationSoftware,ctrlEDA,ctrlEDA," << CTRLEDA_VERSION << "\n"
         << "; #@! TF.FileFunction," << (plated ? "Plated" : "NonPlated") << "," << first << "," << last << ","
-        << (!plated ? "NPTH" : first == 1 && last == copperLayers ? "PTH" : first == 1 || last == copperLayers ? "Blind" : "Buried") << "\n"
+        << (!plated && !(first == 1 && last == copperLayers) ? "BackDrill" : !plated ? "NPTH" : first == 1 && last == copperLayers ? "PTH" : first == 1 || last == copperLayers ? "Blind" : "Buried") << "\n"
         << "FMAT,2\n"
         << "METRIC\n"
         << ";TYPE=" << (plated ? "PLATED" : "NON_PLATED") << "\n";
@@ -422,6 +422,16 @@ std::map<std::string, std::string> fabricationFiles(const Board& board, const st
             (pad.type == PadType::Mechanical ? nonPlated : plated).push_back(drilled);
         }
     }
+    // The second drilling: from one side, wider than the hole, as deep as the last layer it takes away.
+    std::map<std::pair<bool, int>, std::vector<Hole>> back;
+    for (const Via& via : board.vias) {
+        if (via.backDrill > 0) back[{via.backDrillFromBack, via.backDrillTo}].push_back({via.position, via.backDrill});
+    }
+    for (const auto& [way, holes] : back) {
+        const int from = way.first ? board.copperLayers - 1 : 0;
+        files[name + "-BackDrill-" + fileLayer(board.layerName(from)) + "-" + fileLayer(board.layerName(way.second)) + ".drl"] =
+            excellon(holes, false, from + 1, way.second + 1, board.copperLayers);
+    }
     files[name + "-PTH.drl"] = excellon(plated, true, 1, board.copperLayers, board.copperLayers);
     files[name + "-NPTH.drl"] = excellon(nonPlated, false, 1, board.copperLayers, board.copperLayers);
     // What the board house must know of the vias beyond the drill files: vias in pads are filled and capped
@@ -438,7 +448,9 @@ std::map<std::string, std::string> fabricationFiles(const Board& board, const st
             });
             if (inPad) ++inPads[via.drill];
         }
-        if (!inPads.empty() || !micro.empty()) {
+        std::map<std::pair<bool, int>, int> back;
+        for (const Via& via : board.vias) if (via.backDrill > 0) ++back[{via.backDrillFromBack, via.backDrillTo}];
+        if (!inPads.empty() || !micro.empty() || !back.empty()) {
             const auto mm = [](Coord value) {
                 char buffer[32];
                 std::snprintf(buffer, sizeof buffer, "%.3f", toMm(value));
@@ -459,6 +471,12 @@ std::map<std::string, std::string> fabricationFiles(const Board& board, const st
                 text << "Micro vias from " << board.layerName(span.first) << " to " << board.layerName(span.second) << ": " << all
                      << ", laser drilled (drill file " << name << "-PTH-" << fileLayer(board.layerName(span.first)) << "-" << fileLayer(board.layerName(span.second)) << ".drl).\n";
                 for (const auto& [drill, count] : drills) text << "  " << count << " x drill " << mm(drill) << " mm\n";
+            }
+            for (const auto& [way, count] : back) {
+                const std::string from = board.layerName(way.first ? board.copperLayers - 1 : 0);
+                text << "Back drilling from " << from << " through " << board.layerName(way.second) << ": " << count << " (drill file " << name << "-BackDrill-"
+                     << fileLayer(from) << "-" << fileLayer(board.layerName(way.second)) << ".drl). Keep the copper of "
+                     << board.layerName(way.second + (way.first ? -1 : 1)) << ".\n";
             }
             files[name + "-via-notes.txt"] = text.str();
         }

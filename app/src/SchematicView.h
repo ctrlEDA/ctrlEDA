@@ -93,6 +93,10 @@ public:
     void selectSymbols(const std::vector<int>& indices);
     void copySelected();
     void paste();
+    // What is selected as a piece of schematic of its own (for a reusable block); the whole sheet when nothing is.
+    ctrleda::core::Schematic selectedPiece() const;
+    // Everything the sheet has more than `was` hangs on the cursor until a click puts it down; Esc undoes.
+    void floatNew(const ctrleda::core::Schematic& was);
     void duplicateSelected();
     void addText(ctrleda::core::Point at, const std::string& text);
     void rotateSelected();

@@ -67,5 +67,20 @@ struct MatchResult {
 };
 MatchResult matchLengths(core::Board& board, const std::vector<int>& nets, core::Coord tolerance = core::fromMm(0.1), core::Coord target = 0,
                          core::Coord amplitude = core::fromMm(1.5), Corners corners = Corners::Round);
+// The nets of a length group brought to what it asks for: by length, or by the time the signal takes when the group is
+// measured by delay, a signal over several nets being folded on the one with most room.
+struct GroupMatch {
+    double target = 0;           // mm, or ps of a group measured by delay
+    struct Signal {
+        std::vector<int> nets;
+        bool done = false;
+        double before = 0, after = 0;   // mm or ps
+        int bumps = 0;
+        std::string reason;
+    };
+    std::vector<Signal> members;
+    int tuned = 0, failed = 0;
+};
+GroupMatch matchGroup(core::Board& board, const core::Board::LengthGroup& group, core::Coord amplitude = core::fromMm(1.5), Corners corners = Corners::Round);
 
 }  // namespace ctrleda::route

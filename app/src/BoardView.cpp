@@ -3727,9 +3727,8 @@ Coord BoardView::tuneTarget(int net) const {
     for (const Board::LengthGroup& group : board.lengthGroups) {
         const std::vector<int> nets = lengthGroupNets(board, group);
         if (std::find(nets.begin(), nets.end(), net) == nets.end()) continue;
-        if (group.target > 0) return group.target;
-        const LengthGroupState state = lengthGroupState(board, group);
-        if (state.reference > 0) return static_cast<Coord>(std::llround(state.reference));
+        if (group.target > 0 && !group.byDelay && !group.throughParts && std::none_of(group.nets.begin(), group.nets.end(), [](const std::string& name) { return name.find('>') != std::string::npos; })) return group.target;
+        if (const double wanted = lengthGroupTarget(board, group, net); wanted > 0) return static_cast<Coord>(std::llround(wanted));
     }
     const auto set = m_tuneTargets.find(net);
     return set == m_tuneTargets.end() ? 0 : set->second;
