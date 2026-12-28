@@ -23,6 +23,7 @@
 #include "ctrleda/io/BoardFile.h"
 #include "ctrleda/io/Merge.h"
 #include "ctrleda/io/ModelFile.h"
+#include "ctrleda/io/AllegroImport.h"
 #include "ctrleda/io/EagleImport.h"
 #include "ctrleda/io/TextBoards.h"
 #include "ctrleda/io/EasyEdaImport.h"
@@ -49,8 +50,8 @@ void printUsage(std::ostream& out) {
         << "  ctrleda-cli import-project <project> -o <board.ctrlboard> [--board <name>]\n"
         << "                            Bring a whole project over, its schematic with all sheets and its board: KiCad\n"
         << "                            (.kicad_pro .pro .kicad_sch .sch .kicad_pcb), Altium Designer (.PrjPcb .PcbDoc\n"
-        << "                            .SchDoc), EAGLE (.brd .sch), EasyEDA (.json .epro .epro2 .zip), or what PADS, P-CAD and\n"
-        << "                            gEDA keep as text (.asc .txt .pcb .sch); --board names\n"
+        << "                            .SchDoc), EAGLE (.brd .sch), Allegro (.brd), EasyEDA (.json .epro .epro2 .zip),\n"
+        << "                            or what PADS, P-CAD and gEDA keep as text (.asc .txt .pcb .sch); --board names\n"
         << "                            one of several boards in a project of EasyEDA Pro. import-kicad is the same.\n"
         << "  ctrleda-cli footprint-graphics <folder or file>... --into <library.ctrllib>\n"
         << "                            Give the footprints of a library their silkscreen, fabrication outline,\n"
@@ -73,6 +74,7 @@ ctrleda::core::Board importProject(const std::string& path, ctrleda::io::KicadPr
     if (ending == ".prjpcb" || ending == ".schdoc" || ending == ".pcbdoc") return ctrleda::io::importAltiumProject(path, report);
     if (ending == ".json" || ending == ".zip" || ending == ".epro" || ending == ".epro2") return ctrleda::io::importEasyEdaProject(path, report, which);
     if (ending == ".asc" || ending == ".txt" || ending == ".pcb" || (ending == ".sch" && ctrleda::io::isTextBoard(ctrleda::io::readTextFile(path)))) return ctrleda::io::importTextBoard(path, report);
+    if (ending == ".brd" && ctrleda::io::isAllegroBoard(ctrleda::io::readTextFile(path).substr(0, 512))) return ctrleda::io::importAllegroProject(path, report);
     // KiCad 5 and EAGLE both call a schematic .sch.
     if (ending == ".brd" || (ending == ".sch" && ctrleda::io::readTextFile(path).substr(0, 200).find("EESchema") == std::string::npos)) {
         return ctrleda::io::importEagleProject(path, report);

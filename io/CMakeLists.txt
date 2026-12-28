@@ -13,6 +13,7 @@ add_library(ctrleda_io STATIC
   src/PcadImport.cpp
   src/PcadSchematic.cpp
   src/EasyEdaImport.cpp
+  src/AllegroImport.cpp
   src/AltiumImport.cpp
   src/Outputs.cpp
   src/SheetLayout.cpp

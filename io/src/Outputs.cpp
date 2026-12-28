@@ -367,7 +367,7 @@ std::string renderSvg(const Board& board, const SvgOptions& options) {
     // Copper on every layer: through-hole pads and vias, with their holes.
     svg << "<g id=\"through\">\n";
     for (const CopperItem& item : copper) {
-        if (item.layer >= 0) {
+        if (item.layer >= 0 || item.wall) {
             continue;
         }
         const Shape& s = item.shape;

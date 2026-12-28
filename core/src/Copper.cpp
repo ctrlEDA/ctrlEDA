@@ -77,8 +77,72 @@ Shape padShape(const Footprint& footprint, const Pad& pad) {
     return Shape::polygon(outline);
 }
 
+BareLayers::BareLayers(const Board& board) : m_board(board) {
+    const bool any = board.copperLayers > 2 && (std::any_of(board.vias.begin(), board.vias.end(), [](const Via& via) { return via.innerWhereUsed; }) ||
+        std::any_of(board.footprints.begin(), board.footprints.end(), [](const Footprint& part) { return std::any_of(part.pads.begin(), part.pads.end(), [](const Pad& pad) { return pad.innerWhereUsed; }); }));
+    if (!any) return;
+    const int last = board.copperLayers - 1;
+    for (const Track& track : board.tracks) if (track.net > 0 && track.layer > 0 && track.layer < last) m_tracks[{track.net, track.layer}].push_back(&track);
+    for (const Zone& zone : board.zones) if (zone.net > 0 && zone.layer > 0 && zone.layer < last) m_pours[{zone.net, zone.layer}].push_back(&zone);
+}
+
+std::uint64_t BareLayers::at(Point centre, Coord reach, int net, int first, int last) const {
+    std::uint64_t bare = 0;
+    const Vec2 middle = toVec(centre);
+    for (int layer = first + 1; layer < last && layer < 64; ++layer) {
+        bool used = false;
+        if (const auto tracks = m_tracks.find({net, layer}); tracks != m_tracks.end()) {
+            for (const Track* track : tracks->second) {
+                const double near = static_cast<double>(reach) + static_cast<double>(track->width) / 2;
+                if (track->bow == 0) {
+                    used = distance(middle, Shape::capsule(toVec(track->a), toVec(track->b), 0)) <= near;
+                } else {
+                    const std::vector<Point> way = trackPoints(*track);
+                    for (std::size_t i = 1; i < way.size() && !used; ++i) used = distance(middle, Shape::capsule(toVec(way[i - 1]), toVec(way[i]), 0)) <= near;
+                }
+                if (used) break;
+            }
+        }
+        if (const auto pours = m_pours.find({net, layer}); !used && pours != m_pours.end()) {
+            for (const Zone* zone : pours->second) {
+                used = zone->outline.size() < 3 || insidePolygon(middle, zone->outline);
+                if (used) break;
+            }
+        }
+        if (!used) bare |= std::uint64_t{1} << layer;
+    }
+    return bare;
+}
+
+std::uint64_t BareLayers::of(const Footprint& footprint, const Pad& pad) const {
+    if (!pad.innerWhereUsed || pad.type != PadType::ThroughHole || pad.drill <= 0) return 0;
+    return at(padPosition(footprint, pad), std::min(pad.width, pad.height) / 2, pad.net, 0, m_board.copperLayers - 1);
+}
+
+std::uint64_t BareLayers::of(const Via& via) const {
+    if (!via.innerWhereUsed) return 0;
+    const auto [first, last] = viaCopperSpan(m_board, via);
+    return at(via.position, via.diameter / 2, via.net, first, last);
+}
+
+int setInnerWhereUsed(Board& board, bool pads, bool vias, bool on) {
+    int changed = 0;
+    const auto set = [&](bool& flag) { if (flag != on) flag = on, ++changed; };
+    if (vias) for (Via& via : board.vias) set(via.innerWhereUsed);
+    if (pads) for (Footprint& part : board.footprints) for (Pad& pad : part.pads) if (pad.type == PadType::ThroughHole && pad.drill > 0) set(pad.innerWhereUsed);
+    return changed;
+}
+
 std::vector<CopperItem> collectCopper(const Board& board, bool pours) {
     std::vector<CopperItem> items;
+    const BareLayers bare(board);
+    // The wall of the hole on the layers without a pad.
+    const auto wall = [&](CopperItem item, const Shape& hole) {
+        items.push_back(item);
+        if (item.without == 0) return;
+        item.without = ~item.without, item.wall = true, item.shape = hole;
+        items.push_back(item);
+    };
     for (std::size_t f = 0; f < board.footprints.size(); ++f) {
         const Footprint& footprint = board.footprints[f];
         for (std::size_t p = 0; p < footprint.pads.size(); ++p) {
@@ -93,7 +157,9 @@ std::vector<CopperItem> collectCopper(const Board& board, bool pours) {
             item.shape = padShape(footprint, pad);
             item.index = static_cast<int>(f);
             item.padIndex = static_cast<int>(p);
-            items.push_back(item);
+            item.without = bare.of(footprint, pad);
+            const PadHole hole = padHole(footprint, pad);
+            wall(item, hole.slot() ? Shape::capsule(toVec(hole.a), toVec(hole.b), static_cast<double>(hole.width) / 2) : Shape::circle(toVec(hole.a), static_cast<double>(hole.width) / 2));
         }
     }
     for (std::size_t t = 0; t < board.tracks.size(); ++t) {
@@ -128,7 +194,8 @@ std::vector<CopperItem> collectCopper(const Board& board, bool pours) {
         }
         item.shape = Shape::circle(toVec(via.position), static_cast<double>(via.diameter) / 2);
         item.index = static_cast<int>(v);
-        items.push_back(item);
+        item.without = bare.of(via);
+        wall(item, Shape::circle(toVec(via.position), static_cast<double>(via.drill) / 2));
     }
     for (std::size_t z = 0; pours && z < board.zones.size(); ++z) {
         const Zone& zone = board.zones[z];
@@ -234,6 +301,8 @@ Connectivity findConnectivity(const Board& board, int onlyNet) {
             }
         }
     }
+    // The wall of a hole stands right behind its pad, of which it is a part.
+    for (int i = 1; i < count; ++i) if (result.items[i].wall && result.items[i].net > 0) parent[findRoot(parent, i)] = findRoot(parent, i - 1);
     // Pads a part joins inside itself.
     std::map<std::pair<int, std::string>, int> firstOf;   // footprint and group -> an item of it
     for (int i = 0; i < count; ++i) {
@@ -266,7 +335,7 @@ std::vector<Airwire> findAirwires(const Board& board) {
     std::map<int, std::map<int, std::vector<int>>> islands;
     for (std::size_t i = 0; i < connectivity.items.size(); ++i) {
         const CopperItem& item = connectivity.items[i];
-        if (item.kind == CopperItem::Kind::Pad && item.net > 0) {
+        if (item.kind == CopperItem::Kind::Pad && item.net > 0 && !item.wall) {
             islands[item.net][connectivity.group[i]].push_back(static_cast<int>(i));
         }
     }

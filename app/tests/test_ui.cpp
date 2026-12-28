@@ -83,6 +83,7 @@
 #include "BoardSetup.h"
 #include "RulesPage.h"
 #include "Stitchings.h"
+#include "../../tests/allegro_sample.h"
 #include "PartsTableDialog.h"
 #include "PartPins.h"
 #include "BlocksDialog.h"
@@ -6996,6 +6997,49 @@ private slots:
     }
 
     // A schematic of gEDA and the board of its name: dropped, opened by either of the two, one project.
+    void aBoardOfAllegroOpensLikeAnyOther() {
+        QTemporaryDir folder;
+        const std::string bytes = allegro_sample::smallBoard();
+        const auto write = [&](const QString& name, const std::string& content) {
+            QFile file(folder.filePath(name));
+            if (file.open(QIODevice::WriteOnly)) file.write(content.data(), static_cast<qint64>(content.size()));
+            return file.fileName();
+        };
+        QTimer closing;
+        connect(&closing, &QTimer::timeout, this, [] { if (QWidget* told = QApplication::activeModalWidget()) told->close(); });
+        closing.start(50);
+        MainWindow window;
+        QVERIFY(window.openForeign(write(QStringLiteral("cadence.brd"), bytes)));
+        QCOMPARE(window.session().board.copperLayers, 4);
+        QCOMPARE(window.session().board.vias.size(), std::size_t(2));
+        QVERIFY(QFileInfo::exists(folder.filePath(QStringLiteral("cadence.ctrlboard"))));
+        // One that is cut off says so and leaves the board that is open.
+        QVERIFY(!window.openForeign(write(QStringLiteral("half.brd"), bytes.substr(0, bytes.size() / 2 + 0xA00))));
+        QCOMPARE(window.session().board.vias.size(), std::size_t(2));
+    }
+
+    void unusedPadsOnInnerLayersAreTakenOff() {
+        ctrleda::mcp::Session session;
+        session.board.copperLayers = 4;
+        const int net = session.board.addNet("SIG");
+        session.board.vias.push_back({net, {fromMm(10), fromMm(10)}, fromMm(0.6), fromMm(0.3)});
+        QWidget parent;
+        QTimer::singleShot(200, &parent, [&] {
+            auto* dialog = parent.findChild<QDialog*>("innerPads");
+            QVERIFY(dialog);
+            dialog->findChild<QPushButton*>("innerOff")->click();
+            QVERIFY(session.board.vias[0].innerWhereUsed);
+            dialog->findChild<QPushButton*>("innerBack")->click();
+            QVERIFY(!session.board.vias[0].innerWhereUsed);
+            dialog->findChild<QPushButton*>("innerOff")->click();
+            picture(dialog, "inner-pads.png");
+            dialog->reject();
+        });
+        editInnerPads(&parent, session);
+        QVERIFY(session.board.vias[0].innerWhereUsed);
+        QCOMPARE(session.undoStack.size(), std::size_t(3));
+    }
+
     void schematicsOfGedaOpenWithTheirBoard() {
         QTemporaryDir folder;
         const auto write = [&](const QString& name, const QByteArray& text) {

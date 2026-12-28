@@ -653,6 +653,11 @@ KicadModel kicadFootprintModel(const std::string& text) {
 
 namespace {
 Footprint footprintFromNode(const Node& root, bool onBack = false, double placedAt = 0);
+// (remove_unused_layers yes) of a pad or a via; before KiCad 8 the bare words.
+bool onlyUsedInner(const Node& item) {
+    if (const Node* said = item.child("remove_unused_layers")) return said->value(0) != "no";
+    return std::any_of(item.items.begin(), item.items.end(), [](const Node& one) { return !one.isList && one.text == "remove_unused_layers"; });
+}
 }
 
 Footprint importKicadFootprint(const std::string& text) {
@@ -879,6 +884,7 @@ Footprint footprintFromNode(const Node& root, bool onBack, double placedAt) {
         // (the maker draws the openings on F.Mask and F.Paste, as for solder-mask-defined pads).
         if (const Node* margin = item.child("solder_mask_margin")) pad.maskExpansion = fromMm(margin->number(0));
         if (const Node* margin = item.child("solder_paste_margin")) pad.pasteShrink = -fromMm(margin->number(0));
+        pad.innerWhereUsed = pad.type == PadType::ThroughHole && onlyUsedInner(item);
         if (const Node* layers = item.child("layers")) {
             bool mask = false, paste = false;
             for (std::size_t i = 1; i < layers->items.size(); ++i) {
@@ -1294,7 +1300,7 @@ public:
         if (moved && (!board.tracks.empty() || !board.vias.empty())) m_copper = findConnectivity(board);
         for (std::size_t i = 0; i < m_copper.items.size(); ++i) {
             const CopperItem& item = m_copper.items[i];
-            if (item.kind != CopperItem::Kind::Pad || item.net <= 0) continue;
+            if (item.kind != CopperItem::Kind::Pad || item.wall || item.net <= 0) continue;
             const Footprint& footprint = board.footprints[static_cast<std::size_t>(item.index)];
             const std::string name = after(board, footprint, footprint.pads[static_cast<std::size_t>(item.padIndex)]);
             if (!name.empty()) m_groups[m_copper.group[i]].insert(name);
@@ -3123,6 +3129,7 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
                 const int from = layerOf(layers->items[1].text), to = layerOf(layers->items[2].text);
                 if (from != to) setViaLayers(board, via, from, to);
             }
+            via.innerWhereUsed = onlyUsedInner(item);
             board.vias.push_back(via);
             if (report) ++report->vias;
         } else if (kind == "zone" && item.child("polygon") && item.child("polygon")->child("pts")) {

@@ -14,6 +14,7 @@ ctrlEDA is distributed under GPL-3.0 (the file `LICENSE`). Source code: <https:/
 | DejaVu Sans – font of texts on the board | Bitstream Vera and Arev | `LICENSE-DejaVu.txt` | <https://dejavu-fonts.github.io> |
 | osifont – font of drawings | GPL-3.0 with a font exception | `LICENSE` | <https://github.com/hikikomori82/osifont> |
 | TGL 31034-1 and 31034-2 – fonts, © 2009 Peter Wiegel, unchanged | CC BY 3.0 DE | <https://creativecommons.org/licenses/by/3.0/de/> | – |
+| Description of the file format of Allegro, from the importer of KiCad (by its authors) | GPL-3.0 or later | `LICENSE` | <https://gitlab.com/kicad/code/kicad> |
 | 39 standard symbols of gEDA (geda-gaf, by its authors), for reading its schematics | GPL-2.0 or later | `LICENSE` | <http://www.geda-project.org> |
 | ngspice – simulation, a separate program in the folder `spice` (in the Windows and Linux packages, where it could be added) | mostly BSD (3 clauses) | – | <https://ngspice.sourceforge.io> |
 

@@ -1190,6 +1190,11 @@ bool editVia(QWidget* parent, ctrleda::mcp::Session& session, int index) {
     locked->setObjectName(QStringLiteral("locked"));
     locked->setChecked(via.locked);
     general->addRow(locked);
+    auto* bare = new QCheckBox(tr("On inner layers a pad only where a track or a pour of its net comes to it"), &window.dialog);
+    bare->setObjectName(QStringLiteral("innerWhereUsed"));
+    bare->setChecked(via.innerWhereUsed);
+    if (board.copperLayers > 2) general->addRow(bare);
+    else bare->hide();
     // Micro vias one on another instead of one deeper via, and the second drilling that takes a stub away.
     auto* stacked = new QCheckBox(tr("A stack of micro vias, one for each pair of neighbouring layers"), &window.dialog);
     stacked->setObjectName(QStringLiteral("stacked"));
@@ -1225,6 +1230,7 @@ bool editVia(QWidget* parent, ctrleda::mcp::Session& session, int index) {
     changed.drill = fromMm(drill->value());
     changed.position = {fromMm(x->value()), fromMm(y->value())};
     changed.locked = locked->isChecked();
+    changed.innerWhereUsed = bare->isChecked();
     changed.backDrill = fromMm(backDrill->value());
     changed.backDrillFromBack = backSide->currentIndex() == 0;
     changed.backDrillTo = backTo->currentIndex();

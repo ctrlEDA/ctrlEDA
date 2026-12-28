@@ -51,6 +51,9 @@ struct Pad {
     std::optional<Coord> maskExpansion;
     std::optional<Coord> pasteShrink;
     bool noPaste = false;
+    // A pad with a plated hole: on the inner layers it has copper only where a track or a pour of its net comes to it
+    // (KiCad's "remove unused layers"); elsewhere only the wall of the hole is left, and there is more room for others.
+    bool innerWhereUsed = false;
     // The clearance around this pad alone, wider or tighter, in place of those of the classes, the areas and the
     // rules; and how a pour of its net meets it, whatever the pour says of the others.
     std::optional<Coord> clearance;
@@ -318,6 +321,7 @@ struct Via {
     Coord backDrill = 0;
     bool backDrillFromBack = true;
     int backDrillTo = 0;
+    bool innerWhereUsed = false;   // as Pad::innerWhereUsed, for the layers between its first and its last
     bool operator==(const Via&) const = default;
 };
 

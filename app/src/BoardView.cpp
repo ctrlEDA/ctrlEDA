@@ -193,7 +193,7 @@ std::size_t copperKey(const std::vector<CopperItem>& copper, const Board& board)
     for (const CopperItem& item : copper) {
         for (double value : {static_cast<double>(item.kind), static_cast<double>(item.net), static_cast<double>(item.layer),
                              static_cast<double>(item.firstLayer), static_cast<double>(item.lastLayer), static_cast<double>(item.index),
-                             static_cast<double>(item.padIndex), static_cast<double>(item.shape.kind), item.shape.a.x, item.shape.a.y,
+                             static_cast<double>(item.padIndex), static_cast<double>(item.without), static_cast<double>(item.shape.kind), item.shape.a.x, item.shape.a.y,
                              item.shape.b.x, item.shape.b.y, item.shape.r, static_cast<double>(item.shape.points.size())}) {
             mix(value);
         }
