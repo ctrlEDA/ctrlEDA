@@ -418,7 +418,7 @@ void moreChecks(const Board& board, const std::vector<CopperItem>& items, const 
                 Point at{};
                 for (const Track& track : board.tracks) if (track.net == net) at = trackMiddle(track);
                 char buffer[96];
-                if (rule.time) std::snprintf(buffer, sizeof buffer, "%.1f ps faster than ", off);
+                if (rule.time) std::snprintf(buffer, sizeof buffer, "%.1f ps shorter than ", off);
                 add("skew", "net " + board.nets[static_cast<std::size_t>(net)].name + " is " + (rule.time ? std::string(buffer) : mm(off) + " shorter than ") + board.nets[static_cast<std::size_t>(longest->first)].name + byRule(rule), at, -1, off / 1e6, *rule.max / 1e6);
             }
         }
