@@ -5,6 +5,8 @@ add_library(ctrleda_io STATIC
   src/Odb.cpp
   src/KicadImport.cpp
   src/KicadLegacy.cpp
+  src/DiptraceBoard.cpp
+  src/DiptraceSchematic.cpp
   src/EagleImport.cpp
   src/GedaImport.cpp
   src/GedaSchematic.cpp

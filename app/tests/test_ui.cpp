@@ -85,6 +85,7 @@
 #include "Stitchings.h"
 #include "../../tests/allegro_sample.h"
 #include "../../tests/orcad_sample.h"
+#include "../../tests/diptrace_sample.h"
 #include "PartsTableDialog.h"
 #include "PartPins.h"
 #include "BlocksDialog.h"
@@ -7041,6 +7042,28 @@ private slots:
         QCOMPARE(window.session().board.schematic.symbols.size(), std::size_t(1));
         // What autorouters read has the same ending and is no schematic.
         QVERIFY(!window.openForeign(write(QStringLiteral("router.dsn"), "(pcb router (parser (string_quote \")))")));
+    }
+
+    void aProjectOfDiptraceOpensLikeAnyOther() {
+        QTemporaryDir folder;
+        const auto write = [&](const QString& name, const std::string& content) {
+            QFile file(folder.filePath(name));
+            if (file.open(QIODevice::WriteOnly)) file.write(content.data(), static_cast<qint64>(content.size()));
+            return file.fileName();
+        };
+        QTimer closing;
+        connect(&closing, &QTimer::timeout, this, [] { if (QWidget* told = QApplication::activeModalWidget()) told->close(); });
+        closing.start(50);
+        MainWindow window;
+        QVERIFY(window.openForeign(write(QStringLiteral("alone.dch"), diptrace_sample::schematic())));
+        QCOMPARE(window.session().board.schematic.children.size(), std::size_t(1));
+        QVERIFY(QFileInfo::exists(folder.filePath(QStringLiteral("alone.ctrlboard"))));
+        // With the board of the same name it is one project, whichever of the two is opened.
+        write(QStringLiteral("pair.dip"), diptrace_sample::board());
+        QVERIFY(window.openForeign(write(QStringLiteral("pair.dch"), diptrace_sample::schematic())));
+        QCOMPARE(window.session().board.footprints.size(), std::size_t(2));
+        QCOMPARE(window.session().board.schematic.children.size(), std::size_t(1));
+        QVERIFY(!window.openForeign(write(QStringLiteral("other.dip"), "something else")));
     }
 
     void unusedPadsOnInnerLayersAreTakenOff() {

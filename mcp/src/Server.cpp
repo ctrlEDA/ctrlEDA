@@ -66,6 +66,7 @@
 #include "ctrleda/io/AllegroImport.h"
 #include "ctrleda/io/EagleImport.h"
 #include "ctrleda/io/OrcadSchematic.h"
+#include "ctrleda/io/Diptrace.h"
 #include "ctrleda/io/TextBoards.h"
 #include "ctrleda/io/EasyEdaImport.h"
 #include "ctrleda/io/AltiumImport.h"
@@ -1592,6 +1593,23 @@ struct Server::Impl {
                 io::KicadProjectReport report;
                 try {
                     board = io::importEagleProject(text(args, "path"), &report);
+                    sheetPath.clear();
+                } catch (const std::exception& error) {
+                    throw ToolError(error.what());
+                }
+                json result = summary();
+                result["imported"] = {{"sheets", report.sheets}, {"parts", report.symbols}, {"wires", report.wires}, {"net_names", report.labels},
+                                      {"footprints", report.footprints}, {"tracks", report.tracks}, {"vias", report.vias}, {"zones", report.zones}};
+                result["notes"] = report.notes;
+                return result;
+            }});
+
+        add("diptrace_project_import", {"Bring a project of DipTrace over: a board (.dip), a schematic (.dch), or both when they have the same name in one "
+                                        "folder. Replaces the current board. Returns what came over and notes on what was left behind.",
+            {{"path", str("Path of the .dip or the .dch file")}}, {"path"}, true, [this](const json& args) {
+                io::KicadProjectReport report;
+                try {
+                    board = io::importDiptraceProject(text(args, "path"), &report);
                     sheetPath.clear();
                 } catch (const std::exception& error) {
                     throw ToolError(error.what());

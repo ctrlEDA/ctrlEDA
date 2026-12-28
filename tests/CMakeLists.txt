@@ -28,6 +28,7 @@ add_executable(ctrleda_tests
   test_text_schematics.cpp
   test_allegro.cpp
   test_orcad.cpp
+  test_diptrace.cpp
   test_fabrication.cpp
   test_router.cpp
   test_schematic.cpp
