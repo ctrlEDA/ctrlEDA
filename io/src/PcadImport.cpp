@@ -21,7 +21,7 @@ namespace {
 class Pcad : PcadUnits {
 public:
     Pcad(const std::string& text, TextBoard& into) : m_to(into), m_board(into.board) {
-        if (text.substr(0, 200).find("ACCEL_ASCII") == std::string::npos) throw std::runtime_error("This is no board and no schematic of PADS, P-CAD or gEDA saved as text. PADS and P-CAD write one with File > Export or Save As, kind ASCII");
+        if (text.substr(0, 200).find("ACCEL_ASCII") == std::string::npos) throw std::runtime_error("This is no board and no schematic of PADS, and none P-CAD or gEDA saved as text. P-CAD writes one with File > Save As, kind ASCII");
         m_top = parsePcad(text);
         readUnit(m_top);
         for (const Node& one : m_top.inside) {

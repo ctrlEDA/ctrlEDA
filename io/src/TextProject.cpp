@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "PadsBinary.h"
 #include "TextSheet.h"
 #include "ctrleda/io/BoardFile.h"
 #include "ctrleda/io/TextBoards.h"
@@ -19,7 +20,7 @@ namespace {
 enum class Kind { None, PadsBoard, GedaBoard, PcadBoard, GedaSheet, PcadSheet, PadsSheet };
 
 Kind kindOf(const std::string& text) {
-    if (text.rfind("!PADS-POWERPCB", 0) == 0) return Kind::PadsBoard;
+    if (text.rfind("!PADS-POWERPCB", 0) == 0 || isPadsBinaryBoard(text)) return Kind::PadsBoard;
     if (isPadsSchematic(text)) return Kind::PadsSheet;
     if (isPcadSchematic(text)) return Kind::PcadSheet;
     if (text.substr(0, 200).find("ACCEL_ASCII") != std::string::npos) return Kind::PcadBoard;
@@ -49,7 +50,7 @@ Board importTextBoard(const std::string& path, KicadProjectReport* report) {
     const fs::path file(path), folder = file.parent_path().empty() ? fs::path(".") : file.parent_path();
     const std::string text = readTextFile(path);
     const Kind kind = kindOf(text);
-    if (kind == Kind::None) throw std::runtime_error("This is no board and no schematic of PADS, P-CAD or gEDA saved as text. PADS and P-CAD write one with File > Export or Save As, kind ASCII");
+    if (kind == Kind::None) throw std::runtime_error("This is no board and no schematic of PADS, and none P-CAD or gEDA saved as text. P-CAD writes one with File > Save As, kind ASCII");
     Board board;
     board.name = file.stem().string();
     if (isSheet(kind)) board.schematic = readSheet(kind, path, report);

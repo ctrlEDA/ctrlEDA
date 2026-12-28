@@ -12,6 +12,8 @@ add_library(ctrleda_io STATIC
   src/EagleImport.cpp
   src/GedaImport.cpp
   src/GedaSchematic.cpp
+  src/PadsBinaryBoard.cpp
+  src/PadsBinarySchematic.cpp
   src/PadsImport.cpp
   src/PadsSchematic.cpp
   src/PcadImport.cpp

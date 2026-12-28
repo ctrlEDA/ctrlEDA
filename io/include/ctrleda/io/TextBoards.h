@@ -7,11 +7,11 @@
 
 namespace ctrleda::io {
 
-// Boards other programs keep as text. Each reads the outline with its cut-outs, the copper layers, the parts with
+// Boards other programs keep as text, and the files of PADS, which are none. Each reads the outline with its cut-outs, the copper layers, the parts with
 // their pads and drawings, the nets, tracks, vias, poured areas (poured anew here), keepouts and texts. What is not
 // taken over is said in report->notes. Throws std::runtime_error when the text is no such board.
 
-// PADS Layout: File → Export, "PADS ASCII" (.asc), versions 5 to VX.
+// PADS Layout: its own file (.pcb), or File → Export, "PADS ASCII" (.asc), versions 5 to VX.
 void importPadsBoard(const std::string& text, core::Board& board, KicadProjectReport* report = nullptr);
 // gEDA pcb and pcb-rnd in the format of gEDA (.pcb).
 void importGedaBoard(const std::string& text, core::Board& board, KicadProjectReport* report = nullptr);

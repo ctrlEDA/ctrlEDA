@@ -52,9 +52,10 @@ One list of what is missing, limited or unverified in ctrlEDA. Every item has a 
 | --- | --- | --- |
 | I-03 | S | KiCad import: try more projects; the width of the font is approximate. |
 | I-05 | S | EasyEDA import: try more projects of version 3. |
-| I-06 | L | Importers KiCad has and ctrlEDA not: Easy-PC; the binary files of PADS. |
+| I-06 | L | Importers KiCad has and ctrlEDA not: Easy-PC. |
 | I-07 | S | P-CAD import: try real projects; so far a board and a schematic written by hand and three small files. Schematics of gEDA: symbols outside the 39 standard ones need the library of the project or an installed gEDA. |
 | I-08 | S | CADSTAR import: try real projects; so far four small boards and three small schematics of KiCad's tests and those written by hand. Libraries of CADSTAR (a .cpa without a board, .lib) are not read. |
+| I-09 | S | PADS' own files: try more projects. Boards of eleven files and schematics of 23 (KiCad's tests) were read; files of versions not seen yet have to be exported as ASCII. |
 
 ## Compared with KiCad
 
