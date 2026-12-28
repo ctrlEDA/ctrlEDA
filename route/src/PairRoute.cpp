@@ -127,7 +127,7 @@ PairRouteResult routeDiffPair(core::Board& board, const core::DiffPair& pair, co
         return result;
     }
     const int firstLayer = startLayers.front();
-    const Coord width = options.width > 0 ? options.width : board.trackWidthOn(P, firstLayer);
+    const Coord width = options.width > 0 ? options.width : core::pairWidthOn(board, P, firstLayer);
     const Coord gap = options.gap > 0 ? options.gap : core::pairGapOn(board, P, N, firstLayer, width);
     if (gap < board.clearanceBetween(P, N)) {
         result.reason = "the gap of the pair (" + std::to_string(core::toMm(gap)) +

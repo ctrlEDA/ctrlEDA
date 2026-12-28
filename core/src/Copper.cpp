@@ -160,6 +160,15 @@ std::vector<Shape> mechanicalHoles(const Board& board) {
     return holes;
 }
 
+std::optional<Coord> ownClearance(const Board& board, const CopperItem& a) {
+    return a.kind == CopperItem::Kind::Pad ? board.footprints[static_cast<std::size_t>(a.index)].pads[static_cast<std::size_t>(a.padIndex)].clearance : std::nullopt;
+}
+
+std::optional<Coord> ownClearance(const Board& board, const CopperItem& a, const CopperItem& b) {
+    const std::optional<Coord> one = ownClearance(board, a), two = ownClearance(board, b);
+    return one && two ? std::optional<Coord>(std::max(*one, *two)) : one ? one : two;
+}
+
 std::string describe(const Board& board, const CopperItem& item) {
     switch (item.kind) {
         case CopperItem::Kind::Pad: {

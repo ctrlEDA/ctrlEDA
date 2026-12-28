@@ -95,6 +95,7 @@ QStringList padTypes() { return {LibraryEditor::tr("SMD"), LibraryEditor::tr("Th
 QStringList padShapes() {
     return {LibraryEditor::tr("Rectangle"), LibraryEditor::tr("Circle"), LibraryEditor::tr("Oval"), LibraryEditor::tr("Rounded rectangle"), LibraryEditor::tr("Polygon")};
 }
+QStringList pourChoices() { return {QString(), LibraryEditor::tr("Solid"), LibraryEditor::tr("Thermal relief"), LibraryEditor::tr("Not joined")}; }   // as PadConnection, the first: as the pour says
 QStringList directions() { return {LibraryEditor::tr("Body to the right"), LibraryEditor::tr("Body above"), LibraryEditor::tr("Body to the left"), LibraryEditor::tr("Body below")}; }
 QStringList graphicKinds() { return {LibraryEditor::tr("Line"), LibraryEditor::tr("Rectangle"), LibraryEditor::tr("Circle"), LibraryEditor::tr("Arc"), LibraryEditor::tr("Polygon"), LibraryEditor::tr("Text")}; }
 // The drawing layers of a footprint, front and back: "F.SilkS", "B.SilkS", "F.Fab"...
@@ -519,6 +520,15 @@ LibraryEditor::LibraryEditor(ctrleda::mcp::Session& session, QWidget* parent) : 
     });
     connect(m_symbolFootprint, &QLineEdit::textEdited, this, [this] { showPartState(); });
     form->addRow(m_valueLabel, m_value);
+    m_netTiesLabel = new QLabel(tr("Net ties"), right);
+    m_netTies = new QLineEdit(right);
+    m_netTies->setObjectName(QStringLiteral("netTies"));
+    m_netTies->setPlaceholderText(QStringLiteral("1, 2; 3, 4"));
+    m_netTies->setToolTip(tr("Pads the copper of the footprint joins on purpose though their nets differ: the pads of a group with commas, the groups with semicolons"));
+    m_maskBridges = new QCheckBox(tr("Mask openings of its pads may join"), right);
+    m_maskBridges->setObjectName(QStringLiteral("maskBridges"));
+    form->addRow(m_netTiesLabel, m_netTies);
+    form->addRow(m_maskBridges);
     m_unitShownLabel = new QLabel(tr("Drawn"), right);
     m_unitShown = new QComboBox(right);
     m_unitShown->setObjectName(QStringLiteral("unitShown"));
@@ -643,11 +653,12 @@ LibraryEditor::LibraryEditor(ctrleda::mcp::Session& session, QWidget* parent) : 
             markChanged();
         }
     };
-    for (QLineEdit* field : {m_name, m_prefix, m_symbolFootprint, m_value}) {
+    for (QLineEdit* field : {m_name, m_prefix, m_symbolFootprint, m_value, m_netTies}) {
         connect(field, &QLineEdit::textEdited, this, edited);
     }
     connect(m_rows, &QTableWidget::itemChanged, this, edited);
     connect(m_pinNames, &QCheckBox::clicked, this, edited);
+    connect(m_maskBridges, &QCheckBox::clicked, this, edited);
     connect(m_pinNumbers, &QCheckBox::clicked, this, edited);
     connect(m_pinNameOffset, &QDoubleSpinBox::valueChanged, this, edited);
     connect(m_graphics, &QTableWidget::itemChanged, this, [this, edited] {
@@ -796,7 +807,9 @@ void LibraryEditor::labelColumns() {
         m_graphics->horizontalHeaderItem(5)->setToolTip(tr("Of a polygon: its corners, as x y; x y; x y"));
     } else {
         m_rows->setHorizontalHeaderLabels({tr("Pad"), tr("Type"), tr("Shape"), in(QStringLiteral("X")), in(QStringLiteral("Y")), in(tr("Width")), in(tr("Height")),
-                                           tr("Rotation"), in(tr("Drill")), tr("Corners %"), in(tr("Mask +")), in(tr("Paste -")), tr("No paste"), in(tr("Outline of a polygon"))});
+                                           tr("Rotation"), in(tr("Drill")), tr("Corners %"), in(tr("Mask +")), in(tr("Paste -")), tr("No paste"), in(tr("Outline of a polygon")), in(tr("Clearance")), tr("Pour")});
+        m_rows->horizontalHeaderItem(14)->setToolTip(tr("The clearance around this pad alone, in place of every other rule; empty = by the rules"));
+        m_rows->horizontalHeaderItem(15)->setToolTip(tr("How a copper pour of its net meets this pad; empty = as the pour says"));
         m_rows->horizontalHeaderItem(10)->setToolTip(tr("Mask opening larger than this pad by this much; empty = as the footprint or the board says"));
         m_rows->horizontalHeaderItem(11)->setToolTip(tr("Paste opening smaller than this pad by this much; empty = as the footprint or the board says"));
         m_rows->horizontalHeaderItem(12)->setToolTip(tr("Anything written here: the pad gets no opening in the paste stencil"));
@@ -825,7 +838,7 @@ void LibraryEditor::setKind(Kind kind) {
     m_kindBox->setCurrentIndex(symbol ? 1 : m_modelsOnly ? 2 : 0);
     m_loading = false;
     m_canvas->setSymbolMode(symbol);
-    for (QWidget* widget : std::initializer_list<QWidget*>{m_heightLabel, m_model, m_modelButtons, m_placementLabel, m_placementBox}) {
+    for (QWidget* widget : std::initializer_list<QWidget*>{m_netTiesLabel, m_netTies, m_maskBridges, m_heightLabel, m_model, m_modelButtons, m_placementLabel, m_placementBox}) {
         widget->setVisible(!symbol);
     }
     for (QWidget* widget : std::initializer_list<QWidget*>{m_prefixLabel, m_prefix, m_pinNames, m_pinNumbers, m_pinNameOffsetLabel, m_pinNameOffset, m_footprintLabel, m_symbolFootprint, m_chooseFootprint,
@@ -865,7 +878,8 @@ void LibraryEditor::setKind(Kind kind) {
         m_graphics->setItemDelegateForColumn(6, new ChoiceDelegate(yesNo(), m_graphics));
         m_graphics->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     } else {
-        m_rows->setColumnCount(14);
+        m_rows->setColumnCount(16);
+        m_rows->setItemDelegateForColumn(15, new ChoiceDelegate(pourChoices(), m_rows));
         m_rows->setItemDelegateForColumn(1, new ChoiceDelegate(padTypes(), m_rows));
         m_rows->setItemDelegateForColumn(2, new ChoiceDelegate(padShapes(), m_rows));
         m_rows->setItemDelegateForColumn(4, new QStyledItemDelegate(m_rows));
@@ -1164,6 +1178,8 @@ void LibraryEditor::loadPart() {
     m_loading = true;
     if (m_kind == Kind::Footprint) {
         m_name->setText(QString::fromStdString(m_footprint.name));
+        m_netTies->setText(QString::fromStdString(ctrleda::core::netTiesText(m_footprint.netTies)));
+        m_maskBridges->setChecked(m_footprint.maskBridges);
         if (!m_footprint.model) m_modelSource.reset();   // a new part, or one without a model
         showPlacement();
         m_model->setText(m_footprint.model ? tr("%1, %2 mm tall").arg(QString::fromStdString(m_footprint.model->source)).arg(m_footprint.model->max[2], 0, 'f', 2)
@@ -1241,6 +1257,8 @@ void LibraryEditor::fillRows() {
                 for (Point p : pad.outline) corners << mmText(p.x) + QLatin1Char(' ') + mmText(p.y);
             }
             put(row, 13, corners.join(QStringLiteral("; ")));
+            put(row, 14, pad.clearance ? mmText(*pad.clearance) : QString());
+            put(row, 15, pourChoices()[pad.pour ? static_cast<int>(*pad.pour) + 1 : 0]);
         }
     } else {
         m_rows->setRowCount(static_cast<int>(m_symbol.pins.size()));
@@ -1439,6 +1457,8 @@ void LibraryEditor::readTables() {
     if (m_kind == Kind::Footprint) {
         m_footprint.name = m_name->text().trimmed().toStdString();
         m_footprint.fields = fields;
+        m_footprint.netTies = ctrleda::core::netTiesFrom(m_netTies->text().toStdString());
+        m_footprint.maskBridges = m_maskBridges->isChecked();
         m_footprint.pads.resize(static_cast<std::size_t>(m_rows->rowCount()));
         for (int row = 0; row < m_rows->rowCount(); ++row) {
             Pad& pad = m_footprint.pads[row];
@@ -1479,6 +1499,9 @@ void LibraryEditor::readTables() {
             pad.maskExpansion = own(10);
             pad.pasteShrink = own(11);
             pad.noPaste = !cell(m_rows, row, 12).trimmed().isEmpty();
+            pad.clearance = own(14);
+            const int pour = choice(m_rows, row, 15, pourChoices());
+            pad.pour = pour > 0 ? std::optional<PadConnection>(static_cast<PadConnection>(pour - 1)) : std::nullopt;
             // The corners of a polygon as the table has them, when they are three or more good pairs.
             if (pad.shape == PadShape::Polygon) {
                 std::vector<Point> outline;

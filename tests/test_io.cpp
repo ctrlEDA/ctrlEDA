@@ -225,7 +225,10 @@ TEST_CASE("A KiCad footprint brings its silkscreen, outline, courtyard and texts
       (pad "1" smd roundrect (at -0.825 0) (size 0.8 0.95) (layers "F.Cu" "F.Paste" "F.Mask"))
       (pad "2" smd roundrect (at 0.825 0) (size 0.8 0.95) (layers "F.Cu" "F.Paste" "F.Mask"))))";
     const Footprint footprint = io::importKicadFootprint(kicad);
-    REQUIRE(footprint.pads.size() == 2);
+    REQUIRE(footprint.pads.size() == 3);   // and the copper line as a piece of copper without a name
+    REQUIRE(footprint.pads[2].name.empty());
+    REQUIRE(footprint.pads[2].height == fromMm(0.2));
+    REQUIRE(footprint.pads[2].offset == Point{fromMm(0.5), fromMm(-0.5)});
     int lines = 0, arcs = 0, circles = 0, polygons = 0, texts = 0, back = 0, courtyard = 0;
     for (const FootprintGraphic& g : footprint.graphics) {
         lines += g.kind == FootprintGraphic::Kind::Line;
@@ -240,7 +243,7 @@ TEST_CASE("A KiCad footprint brings its silkscreen, outline, courtyard and texts
     REQUIRE(polygons == 2);   // the courtyard rectangle and the filled polygon
     REQUIRE(texts == 3);      // reference, value and the user text; the hidden datasheet is left out
     REQUIRE(courtyard == 1);
-    REQUIRE(lines == 1);      // the silkscreen line; the copper line is left out
+    REQUIRE(lines == 1);      // the silkscreen line; the copper line is copper
     REQUIRE(arcs == 1);       // the arc stays one drawing
     REQUIRE(back == 1);       // it is on the back silkscreen
     {

@@ -1251,9 +1251,9 @@ struct Server::Impl {
                       {"min_via_diameter", toMm(r.minViaDiameter)}, {"min_annular_ring", toMm(r.minAnnularRing)},
                       {"min_hole", toMm(r.minHole)}, {"hole_to_hole", toMm(r.holeToHole)},
                       {"silk_clearance", toMm(r.silkClearance)}, {"courtyard_clearance", toMm(r.courtyardClearance)},
-                      {"diff_pair_skew", toMm(r.diffPairSkew)}, {"diff_pair_gap", toMm(r.diffPairGap)}, {"diff_pair_uncoupled", toMm(r.diffPairUncoupled)}, {"neck_width", toMm(r.neckWidth)}, {"neck_length", toMm(r.neckLength)},
+                      {"diff_pair_skew", toMm(r.diffPairSkew)}, {"diff_pair_gap", toMm(r.diffPairGap)}, {"pair_width", toMm(r.pairWidth)}, {"pair_gap", toMm(r.pairGap)}, {"diff_pair_uncoupled", toMm(r.diffPairUncoupled)}, {"neck_width", toMm(r.neckWidth)}, {"neck_length", toMm(r.neckLength)},
                       {"micro_via_diameter", toMm(r.microViaDiameter)}, {"micro_via_drill", toMm(r.microViaDrill)}, {"vias_covered", r.viasCovered},
-                      {"mask_expansion", toMm(r.maskExpansion)}, {"paste_shrink", toMm(r.pasteShrink)}, {"mask_bridge", toMm(r.maskBridge)},
+                      {"mask_expansion", toMm(r.maskExpansion)}, {"paste_shrink", toMm(r.pasteShrink)}, {"mask_bridge", toMm(r.maskBridge)}, {"mask_to_copper", toMm(r.maskToCopper)}, {"mask_bridges_in_parts", r.maskBridgesInParts},
                       {"stencil_thickness", toMm(r.stencilThickness)}, {"paste_area_ratio", r.pasteAreaRatio}, {"paste_aspect_ratio", r.pasteAspectRatio},
                       {"min_connection", toMm(r.minConnection)}, {"min_spokes", r.minSpokes}, {"min_text_height", toMm(r.minTextHeight)}, {"min_text_pen", toMm(r.minTextPen)},
                       {"excluded", r.excluded.size()}};
@@ -1283,6 +1283,8 @@ struct Server::Impl {
             if (netClass.impedance > 0) entry["impedance"] = netClass.impedance;
             if (netClass.diffImpedance > 0) entry["diff_impedance"] = netClass.diffImpedance;
             if (netClass.coplanarGap > 0) entry["coplanar_gap"] = toMm(netClass.coplanarGap);
+            if (netClass.pairWidth > 0) entry["pair_width"] = toMm(netClass.pairWidth);
+            if (netClass.pairGap > 0) entry["pair_gap"] = toMm(netClass.pairGap);
             classes.push_back(entry);
         }
         rules["classes"] = classes;
@@ -1809,7 +1811,9 @@ struct Server::Impl {
              {"vias_covered", boolean("Vias are covered by the solder mask (default). False opens the mask over every via.")},
              {"mask_expansion", num("By how much the opening in the solder mask is larger than the pad on every side, default 0.05")},
              {"paste_shrink", num("By how much the opening in the paste stencil is smaller than the pad on every side, default 0")},
-             {"mask_bridge", num("Narrowest strip of solder mask the maker leaves between two pads; 0 = not checked. Default 0.1")},
+             {"mask_bridge", num("Narrowest strip of solder mask the maker leaves between two pads. Default 0.1; with 0 two openings still must not run into each other")},
+             {"mask_to_copper", num("Least distance of copper of another net from an opening in the solder mask; with 0 it still must not lie in one. Default 0")},
+             {"mask_bridges_in_parts", {{"type", "boolean"}, {"description", "The mask openings of one part may run into each other. Default false"}}},
              {"profile", str("Take the limits of a board maker first: jlcpcb, jlcpcb-4l, pcbway, pcbway-2oz, pcbway-3oz, elecrow, eurocircuits, aisler-hasl, aisler-enig or aisler-4l-enig. Values given beside it are set after.")},
              {"stencil_thickness", num("Thickness of the paste stencil the paste openings are checked against; 0 = not checked. Default 0.12")},
              {"paste_area_ratio", num("Least area ratio of a paste opening (floor over walls). Default 0.66 (IPC-7525)")},
@@ -1824,6 +1828,8 @@ struct Server::Impl {
              {"custom_rules", str("Rules with conditions in the language of KiCad's custom rules (.kicad_dru), in place of all there are; an empty text takes them away. The last rule that fits has the say. "
                                   "Example: (rule \"mains\" (condition \"A.NetClass == 'HV' && B.NetClass != 'HV'\") (constraint creepage (min 6mm)) (constraint clearance (min 3mm))). Constraints: " + constraintNames())},
              {"custom_rules_file", str("Path of a .kicad_dru file to take the rules from")},
+             {"pair_width", num("Width of the tracks of a new differential pair whose class gives none; 0 = as the net")},
+             {"pair_gap", num("Gap between the tracks of a new differential pair whose class gives none; 0 = the clearance")},
              {"min_connection", num("Narrowest place poured copper may have between two of its parts; 0 = not checked")},
              {"min_spokes", num("How many spokes at least join a pad with thermal relief to the pour. Default 2")},
              {"min_text_height", num("Least height of a text on the silkscreen; 0 = not checked. Default 0.8")},
@@ -1860,6 +1866,8 @@ struct Server::Impl {
                 set("courtyard_clearance", r.courtyardClearance, true);
                 set("diff_pair_skew", r.diffPairSkew, true);
                 set("diff_pair_gap", r.diffPairGap, true);
+                set("pair_width", r.pairWidth, true);
+                set("pair_gap", r.pairGap, true);
                 set("diff_pair_uncoupled", r.diffPairUncoupled, true);
                 set("neck_width", r.neckWidth, true);
                 set("neck_length", r.neckLength, true);
@@ -1871,6 +1879,8 @@ struct Server::Impl {
                 set("mask_expansion", r.maskExpansion, true);
                 set("paste_shrink", r.pasteShrink, true);
                 set("mask_bridge", r.maskBridge, true);
+                set("mask_to_copper", r.maskToCopper, true);
+                if (args.contains("mask_bridges_in_parts")) r.maskBridgesInParts = args["mask_bridges_in_parts"].get<bool>();
                 set("stencil_thickness", r.stencilThickness, true);
                 set("min_connection", r.minConnection, true);
                 set("min_text_height", r.minTextHeight, true);
@@ -1967,7 +1977,9 @@ struct Server::Impl {
                                     "and the rule check compares the gap. 0 = not asked.")},
              {"coplanar_gap", num("Its tracks on the outer layers run between ground poured this far from their edges, in mm (a coplanar "
                                   "waveguide): the pours keep exactly this gap to them, their width and impedance are counted with it, and "
-                                  "the rule check (coplanar) tells where no ground stands beside them. 0 = no.")}},
+                                  "the rule check (coplanar) tells where no ground stands beside them. 0 = no.")},
+             {"pair_width", num("Width of the two tracks of a differential pair of the class, in mm")},
+             {"pair_gap", num("Gap between the two tracks of a differential pair of the class, in mm; it goes before a wider clearance")}},
             {"name"}, true, [this](const json& args) {
                 if (args.contains("diff_impedance") && number(args, "diff_impedance") < 0) throw ParamError("'diff_impedance' must not be negative");
                 const std::string name = text(args, "name");
@@ -2003,6 +2015,8 @@ struct Server::Impl {
                 set("via_diameter", netClass.viaDiameter);
                 set("via_drill", netClass.viaDrill);
                 set("coplanar_gap", netClass.coplanarGap);
+                set("pair_width", netClass.pairWidth);
+                set("pair_gap", netClass.pairGap);
                 if (args.contains("impedance")) {
                     if (number(args, "impedance") < 0) throw ParamError("'impedance' must not be negative");
                     netClass.impedance = number(args, "impedance");
@@ -2359,6 +2373,8 @@ struct Server::Impl {
                                                   {"mask_expansion", num("mask opening larger than this pad by, mm (default: the rules of the board)")},
                                                   {"paste_shrink", num("paste opening smaller than this pad by, mm (default: the rules of the board)")},
                                                   {"no_paste", {{"type", "boolean"}, {"description", "no opening in the paste stencil: a test point, a pad soldered by hand"}}},
+                                                  {"clearance", num("clearance around this pad alone, mm, in place of every other rule")},
+                                                  {"pour", {{"type", "string"}, {"enum", {"solid", "thermal", "none"}}, {"description", "how a pour of its net meets this pad, whatever the pour says"}}},
                                                   {"x", num("mm")}, {"y", num("mm")},
                                                   {"width", num("mm")}, {"height", num("mm")},
                                                   {"rotation", num("Degrees")},
@@ -2419,6 +2435,11 @@ struct Server::Impl {
                     if (entry.contains("mask_expansion")) pad.maskExpansion = fromMm(number(entry, "mask_expansion"));
                     if (entry.contains("paste_shrink")) pad.pasteShrink = fromMm(number(entry, "paste_shrink"));
                     pad.noPaste = entry.value("no_paste", false);
+                    if (entry.contains("clearance")) pad.clearance = length(entry, "clearance");
+                    if (const std::string pour = entry.value("pour", std::string()); !pour.empty()) {
+                        if (pour != "solid" && pour != "thermal" && pour != "none") throw ParamError("'pour' of a pad is solid, thermal or none");
+                        pad.pour = pour == "solid" ? PadConnection::Solid : pour == "none" ? PadConnection::None : PadConnection::Thermal;
+                    }
                     if (pad.shape != PadShape::Polygon) {
                         pad.width = length(entry, "width");
                         pad.height = length(entry, "height");
@@ -2659,6 +2680,8 @@ struct Server::Impl {
              {"side", {{"type", "string"}, {"enum", {"front", "back"}}}}, {"value", str("New value")},
              {"fields", {{"type", "object"}, {"description", "Fields to set; an empty text removes a field"}}},
              {"do_not_place", boolean("The part is not assembled")},
+             {"net_ties", str("Pads the copper of the footprint joins on purpose though their nets differ: \"1, 2; 3, 4\" are two groups")},
+             {"mask_bridges", {{"type", "boolean"}, {"description", "The mask openings of its pads may run into each other"}}},
              {"mask_expansion", num("Mask opening larger than the pads of this part by this much, mm; a negative number goes back to the rules of the board")},
              {"paste_shrink", num("Paste opening smaller than the pads of this part by this much, mm; a negative number goes back to the rules of the board")},
              {"silkscreen", {{"type", "string"}, {"enum", {"all", "no_texts", "none"}}, {"description", "How much of its silkscreen the part shows on the board; the library is not changed. silkscreen_parts sets many at once."}}},
@@ -3286,7 +3309,7 @@ struct Server::Impl {
                     if (!p.is_array() || p.size() != 2 || !p[0].is_number() || !p[1].is_number()) throw ParamError("Every point must be [x, y]");
                     centre.push_back({fromMm(p[0].get<double>()), fromMm(p[1].get<double>())});
                 }
-                const Coord width = args.contains("width") ? length(args, "width") : board.trackWidthOn(pair->positive, layer);
+                const Coord width = args.contains("width") ? length(args, "width") : pairWidthOn(board, pair->positive, layer);
                 const Coord gap = args.contains("gap") ? length(args, "gap") : pairGapOn(board, pair->positive, pair->negative, layer, width);
                 const std::string side = args.value("positive", std::string("left"));
                 if (side != "left" && side != "right") throw ToolError("'positive' is left or right");
@@ -6999,6 +7022,8 @@ struct Server::Impl {
         if (args.contains("do_not_place")) footprint.doNotPlace = args["do_not_place"].get<bool>();
         if (args.contains("locked")) footprint.locked = args["locked"].get<bool>();
         if (args.contains("silkscreen")) footprint.silk = silkShown(text(args, "silkscreen"));
+        if (args.contains("net_ties")) footprint.netTies = netTiesFrom(text(args, "net_ties"));
+        if (args.contains("mask_bridges")) footprint.maskBridges = args["mask_bridges"].get<bool>();
         for (const auto& [key, slot] : {std::pair<const char*, std::optional<Coord>*>{"mask_expansion", &footprint.maskExpansion}, {"paste_shrink", &footprint.pasteShrink}}) {
             if (!args.contains(key)) continue;
             const double value = number(args, key);

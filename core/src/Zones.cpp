@@ -18,6 +18,15 @@
 
 namespace ctrleda::core {
 namespace {
+// Whether any pad says itself how a pour meets it.
+bool padsSay(const Board& board) {
+    return std::any_of(board.footprints.begin(), board.footprints.end(), [](const Footprint& part) {
+        return std::any_of(part.pads.begin(), part.pads.end(), [](const Pad& pad) { return pad.pour.has_value(); });
+    });
+}
+}  // namespace
+
+namespace {
 
 
 // Poured copper is worked out as polygons, as KiCad does: the area of the zone, less what it must keep
@@ -142,6 +151,7 @@ void fillZone(Board& board, std::size_t index, bool keepLoosePieces, const std::
     const Clipper2Lib::Rect64 zoneBox = Clipper2Lib::GetBounds(region);
     Coord widest = std::max({board.widestClearance(), board.rules.holeClearance, board.rules.edgeClearance, zone.edgeClearance, zone.thermalGap});
     for (const NetClass& rules : board.rules.classes) widest = std::max(widest, rules.coplanarGap);
+    for (const CopperItem& item : copper) widest = std::max(widest, ownClearance(board, item).value_or(0));
     const double reachOut = 1e6 + 2 * static_cast<double>(widest) + 10 * radius;
     const auto near = [&](Vec2 low, Vec2 high) {
         return high.x >= static_cast<double>(zoneBox.left) - reachOut && low.x <= static_cast<double>(zoneBox.right) + reachOut &&
@@ -190,7 +200,8 @@ void fillZone(Board& board, std::size_t index, bool keepLoosePieces, const std::
                 // Beside a track of a coplanar waveguide the pour stands exactly at its gap, whatever its own clearance is.
                 const bool outer = zone.layer == 0 || zone.layer == board.copperLayers - 1;
                 const Coord coplanar = outer && item.kind == CopperItem::Kind::Track ? coplanarGapOf(board, item.net) : 0;
-                away.add(item.shape, static_cast<double>(std::max(coplanar > 0 ? coplanar : zone.clearance, rules)));
+                const std::optional<Coord> own = ownClearance(board, item);
+                away.add(item.shape, static_cast<double>(own ? *own : std::max(coplanar > 0 ? coplanar : zone.clearance, rules)));
             } else if (item.kind == CopperItem::Kind::Pad && joinOf(item).how == Zone::PadConnection::None) {
                 away.add(item.shape, static_cast<double>(board.rules.clearance));
             }
@@ -198,7 +209,7 @@ void fillZone(Board& board, std::size_t index, bool keepLoosePieces, const std::
     }
     Paths64 kept = away.result();
     // Thermal relief: around each pad of the net a gap, crossed by four spokes through the middle of the pad.
-    if (!zone.solid && (zone.padConnection == Zone::PadConnection::Thermal || customRulesOf(board).has("zone_connection"))) {
+    if (!zone.solid && (zone.padConnection == Zone::PadConnection::Thermal || customRulesOf(board).has("zone_connection") || padsSay(board))) {
         for (const CopperItem& item : copper) {
             if (item.net != zone.net || !item.onLayer(zone.layer) || item.kind != CopperItem::Kind::Pad) continue;
             const PadJoin join = joinOf(item);
@@ -519,6 +530,8 @@ std::vector<std::vector<Point>> zoneSurfaces(const Zone& zone, Coord strip) {
 PadJoin padJoinOf(const Board& board, std::size_t index, const CopperItem& pad) {
     const Zone& zone = board.zones[index];
     PadJoin join{zone.padConnection, zone.thermalGap, zone.spokeWidth};
+    const std::optional<PadConnection> own = board.footprints[static_cast<std::size_t>(pad.index)].pads[static_cast<std::size_t>(pad.padIndex)].pour;
+    if (own) join.how = *own;
     if (board.rules.customRules.empty()) return join;
     const CustomRules& custom = customRulesOf(board);
     if (!custom.has("zone_connection") && !custom.has("thermal_relief_gap") && !custom.has("thermal_spoke_width")) return join;
@@ -526,7 +539,8 @@ PadJoin padJoinOf(const Board& board, std::size_t index, const CopperItem& pad) 
     RuleItem b{RuleItem::Kind::Zone, static_cast<int>(index), -1, zone.net, zone.layer, Shape::circle({(pad.shape.min().x + pad.shape.max().x) / 2, (pad.shape.min().y + pad.shape.max().y) / 2}, 0)};
     if (const RuleConstraint* rule = custom.find(board, "zone_connection", a, &b, zone.layer); rule && !rule->items.empty()) {
         const std::string& how = rule->items.front();
-        if (how == "solid") join.how = Zone::PadConnection::Solid;
+        if (own) join.how = *own;   // what the pad says itself goes before the rules
+        else if (how == "solid") join.how = Zone::PadConnection::Solid;
         else if (how == "none") join.how = Zone::PadConnection::None;
         else if (how == "thermal_reliefs" || how == "thermal_relief") join.how = Zone::PadConnection::Thermal;
         else if (how == "thermal_reliefs_pth" || how == "pth_thermal_reliefs") join.how = board.footprints[static_cast<std::size_t>(pad.index)].pads[static_cast<std::size_t>(pad.padIndex)].drill > 0 ? Zone::PadConnection::Thermal : Zone::PadConnection::Solid;

@@ -98,6 +98,8 @@ BoardSetup::BoardSetup(const Board& board, QWidget* parent)
     row(gaps, tr("Between parts (courtyards)"), "courtyard_clearance", rules.courtyardClearance, 0);
     row(gaps, tr("Differential pair: difference in length"), "diff_pair_skew", rules.diffPairSkew, 0);
     row(gaps, tr("Differential pair: gap between its tracks (0 = not checked)"), "diff_pair_gap", rules.diffPairGap, 0);
+    row(gaps, tr("New differential pair: width of its tracks (0 = as the net)"), "pair_width", rules.pairWidth, 0);
+    row(gaps, tr("New differential pair: gap between them (0 = the clearance)"), "pair_gap", rules.pairGap, 0);
     row(gaps, tr("Differential pair: length run apart (0 = not checked)"), "diff_pair_uncoupled", rules.diffPairUncoupled, 0);
     QFormLayout* maker = group(tr("What the manufacturer makes"));
     row(maker, tr("Narrowest track"), "min_track_width", rules.minTrackWidth, 0.05);
@@ -109,6 +111,11 @@ BoardSetup::BoardSetup(const Board& board, QWidget* parent)
     row(maker, tr("Mask opening larger than the pad by"), "mask_expansion", rules.maskExpansion, 0);
     row(maker, tr("Paste opening smaller than the pad by"), "paste_shrink", rules.pasteShrink, 0);
     row(maker, tr("Narrowest strip of solder mask"), "mask_bridge", rules.maskBridge, 0);
+    row(maker, tr("Other copper to a mask opening"), "mask_to_copper", rules.maskToCopper, 0);
+    auto* join = new QCheckBox(tr("Mask openings of one part may join"), rulesPage);
+    join->setObjectName(QStringLiteral("mask_bridges_in_parts"));
+    join->setChecked(rules.maskBridgesInParts);
+    maker->addRow(join);
     row(maker, tr("Thickness of the paste stencil"), "stencil_thickness", rules.stencilThickness, 0);
     row(maker, tr("Narrowest place in poured copper (0 = not checked)"), "min_connection", rules.minConnection, 0);
     row(maker, tr("Silkscreen: least height of a text (0 = not checked)"), "min_text_height", rules.minTextHeight, 0);
@@ -182,7 +189,7 @@ BoardSetup::BoardSetup(const Board& board, QWidget* parent)
     note->setWordWrap(true);
     classesLayout->addWidget(note);
     m_classes = new QTableWidget(0, 9, classesPage);
-    m_classes->setHorizontalHeaderLabels({tr("Class"), tr("Nets"), tr("Clearance"), tr("Track width"), tr("Via diameter"), tr("Via drill"), tr("Impedance (Ω)"), tr("Pair impedance (Ω)"), tr("Coplanar gap")});
+    m_classes->setHorizontalHeaderLabels({tr("Class"), tr("Nets"), tr("Clearance"), tr("Track width"), tr("Via diameter"), tr("Via drill"), tr("Impedance (Ω)"), tr("Pair impedance (Ω)"), tr("Coplanar gap"), tr("Pair width"), tr("Pair gap")});
     m_classes->horizontalHeaderItem(8)->setToolTip(tr("The tracks of the class on the outer layers run between ground poured this far from their edges (a coplanar waveguide). The pours keep exactly this gap to them and the impedance is counted with it."));
     m_classes->horizontalHeaderItem(7)->setToolTip(tr("The differential impedance the pairs of the class should have. The pair tool lays the two tracks with the gap that gives it, and the rule check compares the gap."));
     m_classes->horizontalHeaderItem(6)->setToolTip(tr("The impedance the tracks of the class should have. The rule check compares each track with the build of the board on the page Layers."));
@@ -207,6 +214,8 @@ BoardSetup::BoardSetup(const Board& board, QWidget* parent)
         m_classes->setItem(at, 6, new QTableWidgetItem(netClass.impedance > 0 ? QString::number(netClass.impedance, 'g', 6) : QString()));
         m_classes->setItem(at, 7, new QTableWidgetItem(netClass.diffImpedance > 0 ? QString::number(netClass.diffImpedance, 'g', 6) : QString()));
         m_classes->setItem(at, 8, new QTableWidgetItem(cellLength(netClass.coplanarGap)));
+        m_classes->setItem(at, 9, new QTableWidgetItem(cellLength(netClass.pairWidth)));
+        m_classes->setItem(at, 10, new QTableWidgetItem(cellLength(netClass.pairGap)));
     }
     auto* classButtons = new QHBoxLayout;
     auto* addButton = new QPushButton(tr("Add Class"), classesPage);
@@ -424,6 +433,8 @@ Rules BoardSetup::rules(QString* problem) const {
     rules.courtyardClearance = value("courtyard_clearance");
     rules.diffPairSkew = value("diff_pair_skew");
     rules.diffPairGap = value("diff_pair_gap");
+    rules.pairWidth = value("pair_width");
+    rules.pairGap = value("pair_gap");
     rules.diffPairUncoupled = value("diff_pair_uncoupled");
     rules.neckWidth = value("neck_width");
     rules.neckLength = value("neck_length");
@@ -455,6 +466,8 @@ Rules BoardSetup::rules(QString* problem) const {
     rules.maskExpansion = value("mask_expansion");
     rules.pasteShrink = value("paste_shrink");
     rules.maskBridge = value("mask_bridge");
+    rules.maskToCopper = value("mask_to_copper");
+    if (const auto* join = findChild<QCheckBox*>(QStringLiteral("mask_bridges_in_parts"))) rules.maskBridgesInParts = join->isChecked();
     rules.stencilThickness = value("stencil_thickness");
     rules.minConnection = value("min_connection");
     rules.minTextHeight = value("min_text_height");
@@ -504,6 +517,8 @@ Rules BoardSetup::rules(QString* problem) const {
             netClass.diffImpedance = fine && pair > 0 ? pair : 0;
         }
         netClass.coplanarGap = lengthIn(m_classes, at, 8);
+        netClass.pairWidth = lengthIn(m_classes, at, 9);
+        netClass.pairGap = lengthIn(m_classes, at, 10);
         if (netClass.name.empty()) {
             if (problem) *problem = tr("A class of nets needs a name.");
             continue;

@@ -1126,6 +1126,21 @@ Coord Board::clearanceOf(int net) const {
     return netClass && netClass->clearance > 0 ? netClass->clearance : rules.clearance;
 }
 
+namespace {
+// "USB_P" and "USB_N": names alike but for the ending that tells the two halves of a pair.
+bool arePair(const Board& board, int a, int b) {
+    if (a <= 0 || b <= 0 || a >= static_cast<int>(board.nets.size()) || b >= static_cast<int>(board.nets.size())) return false;
+    const std::string& p = board.nets[static_cast<std::size_t>(a)].name;
+    const std::string& q = board.nets[static_cast<std::size_t>(b)].name;
+    if (p.size() != q.size() || p.size() < 2) return false;
+    const auto up = [](char c) { return static_cast<char>(std::toupper(static_cast<unsigned char>(c))); };
+    for (std::size_t i = 0; i + 1 < p.size(); ++i) if (up(p[i]) != up(q[i])) return false;
+    const char x = up(p.back()), y = up(q.back());
+    if ((x == '+' && y == '-') || (x == '-' && y == '+') || (x == 'P' && y == 'N') || (x == 'N' && y == 'P')) return true;
+    return ((x == 'P' && y == 'M') || (x == 'M' && y == 'P')) && up(p[p.size() - 2]) == 'D';
+}
+}  // namespace
+
 Coord Board::clearanceBetween(int a, int b) const {
     if ((!rules.pairClearances.empty() || !rules.ruledClearances.empty()) && a > 0 && b > 0 && a < static_cast<int>(nets.size()) && b < static_cast<int>(nets.size())) {
         const auto fits = [&](const std::string& side, int net) {
@@ -1137,7 +1152,11 @@ Coord Board::clearanceBetween(int a, int b) const {
             if (rule.clearance > 0 && ((fits(rule.a, a) && fits(rule.b, b)) || (fits(rule.a, b) && fits(rule.b, a)))) return rule.clearance;
         }
     }
-    return std::max(clearanceOf(a), clearanceOf(b));
+    const Coord usual = std::max(clearanceOf(a), clearanceOf(b));
+    // The two tracks of one differential pair: the gap they are laid with goes before a wider clearance.
+    const NetClass* netClass = rules.pairGap > 0 || !rules.classes.empty() ? classOf(a) : nullptr;
+    const Coord gap = netClass && netClass->pairGap > 0 ? netClass->pairGap : rules.pairGap;
+    return gap > 0 && gap < usual && a != b && arePair(*this, a, b) ? gap : usual;
 }
 
 Coord Board::widestClearance() const {
@@ -1414,6 +1433,35 @@ bool parseDrawLayer(const std::string& name, DrawLayer& layer, bool& back) {
         return true;
     }
     return false;
+}
+
+std::string netTiesText(const std::vector<std::vector<std::string>>& ties) {
+    std::string text;
+    for (const std::vector<std::string>& group : ties) {
+        if (!text.empty()) text += "; ";
+        for (std::size_t i = 0; i < group.size(); ++i) text += (i ? ", " : "") + group[i];
+    }
+    return text;
+}
+
+std::vector<std::vector<std::string>> netTiesFrom(const std::string& text) {
+    std::vector<std::vector<std::string>> ties;
+    std::vector<std::string> group;
+    std::string name;
+    const auto next = [&] {
+        while (!name.empty() && name.back() == ' ') name.pop_back();
+        if (!name.empty()) group.push_back(name);
+        name.clear();
+    };
+    for (const char c : text + ";") {
+        if (c == ',' || c == ';') next();
+        else if (c != ' ' || !name.empty()) name += c;
+        if (c == ';') {
+            if (group.size() > 1) ties.push_back(group);
+            group.clear();
+        }
+    }
+    return ties;
 }
 
 std::string graphicText(const Footprint& footprint, const FootprintGraphic& graphic) {
@@ -1796,7 +1844,17 @@ Coord pairGapOn(const Board& board, int positive, int negative, int copperLayer,
         const Coord fits = pairGapForImpedance(board, copperLayer, width, netClass->diffImpedance, netClass->coplanarGap);
         if (fits > 0) return fits;
     }
-    return board.rules.diffPairGap > 0 ? board.rules.diffPairGap : board.clearanceBetween(positive, negative);
+    if (netClass && netClass->pairGap > 0) return netClass->pairGap;
+    if (board.rules.diffPairGap > 0) return board.rules.diffPairGap;
+    return board.rules.pairGap > 0 ? board.rules.pairGap : board.clearanceBetween(positive, negative);
+}
+
+Coord pairWidthOn(const Board& board, int net, int copperLayer) {
+    if (net > 0 && net < static_cast<int>(board.nets.size()) && board.nets[static_cast<std::size_t>(net)].trackWidth > 0) return board.nets[static_cast<std::size_t>(net)].trackWidth;
+    const NetClass* netClass = board.classOf(net);
+    if (netClass && netClass->pairWidth > 0) return netClass->pairWidth;
+    if (!netClass && board.rules.pairWidth > 0) return board.rules.pairWidth;
+    return board.trackWidthOn(net, copperLayer);
 }
 
 Coord coplanarGapOf(const Board& board, int net) {
@@ -1845,6 +1903,10 @@ bool arcOfPath(const std::vector<Point>& path, Point& centre, Coord& radius, boo
     return radius > 0;
 }
 
+std::string boardText(const Board& board, const std::string& text) {
+    return text.find("${") == std::string::npos ? text : frameText(text, board.schematic.sheet, board.name, 1, 1);
+}
+
 std::vector<PlacedGraphic> placedGraphics(const Board& board) {
     std::vector<PlacedGraphic> result;
     for (std::size_t index = 0; index < board.footprints.size(); ++index) {
@@ -1873,7 +1935,7 @@ std::vector<PlacedGraphic> placedGraphics(const Board& board) {
                     break;
                 case FootprintGraphic::Kind::Text: {
                     placed.points = {footprintPoint(footprint, graphic.a)};
-                    placed.text = graphicText(footprint, graphic);
+                    placed.text = boardText(board, graphicText(footprint, graphic));
                     // A text stays readable: never upside down.
                     double angle = std::fmod(footprint.rotation + (footprint.side == Side::Back ? -graphic.rotation : graphic.rotation), 360.0);
                     if (angle < 0) angle += 360.0;
@@ -1897,7 +1959,7 @@ std::vector<PlacedGraphic> placedGraphics(const Board& board) {
             case FootprintGraphic::Kind::Circle: placed.points = {graphic.a}; break;
             case FootprintGraphic::Kind::Text:
                 placed.points = {graphic.a};
-                placed.text = graphic.text;
+                placed.text = boardText(board, graphic.text);
                 placed.rotation = graphic.rotation;
                 break;
         }

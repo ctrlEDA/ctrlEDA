@@ -3477,7 +3477,7 @@ std::vector<Point> BoardView::pairAxisTo(Point cursor, const Point* endPads) con
         if (to == from) return axis;
         // The first shape whose corners leave room for both tracks.
         const Board& board = m_session.board;
-        const Coord width = board.trackWidthOn(m_pairNets[0], m_activeLayer);
+        const Coord width = pairWidthOn(board, m_pairNets[0], m_activeLayer);
         const Coord out = (pairGapOn(board, m_pairNets[0], m_pairNets[1], m_activeLayer, width) + width) / 2;
         for (const std::vector<Point>& shape : ctrleda::route::handShapes(from, to, options)) {
             std::vector<Point> whole = axis;
@@ -3507,7 +3507,7 @@ bool BoardView::pairLay(const std::vector<Point>& axis, const Point* endPads, bo
     Board& board = m_session.board;
     if (axis.size() < 2) return false;
     // As wide and as far apart as the class of the pair asks for on this layer.
-    const Coord width = board.trackWidthOn(m_pairNets[0], m_activeLayer);
+    const Coord width = pairWidthOn(board, m_pairNets[0], m_activeLayer);
     PairPaths paths;
     try {
         paths = offsetPair(axis, (pairGapOn(board, m_pairNets[0], m_pairNets[1], m_activeLayer, width) + width) / 2);
@@ -3591,7 +3591,7 @@ void BoardView::pairClick(Point cursor) {
     // A piece that runs into something: as with one track, what is in the way is pushed aside when that
     // is on and goes; else, with walking around on, the piece goes round it, both tracks together.
     if (m_walk) {
-        const Coord width = board.trackWidthOn(m_pairNets[0], m_activeLayer);
+        const Coord width = pairWidthOn(board, m_pairNets[0], m_activeLayer);
         const Coord fat = pairGapOn(board, m_pairNets[0], m_pairNets[1], m_activeLayer, width) + 2 * width;
         const Point from = m_pairAxis.back(), to = axis.back();
         // Checked against the board as it was before this stroke; the stroke itself is laid again anyway.
@@ -5071,7 +5071,7 @@ void BoardView::paintEvent(QPaintEvent*) {
         if (axis.size() > m_pairAxis.size()) {
             QColor colour = layerColour(m_activeLayer, board.copperLayers);
             colour.setAlpha(170);
-            const Coord width = board.trackWidthOn(m_pairNets[0], m_activeLayer);
+            const Coord width = pairWidthOn(board, m_pairNets[0], m_activeLayer);
             try {
                 const PairPaths paths = offsetPair(std::vector<Point>(axis.begin() + static_cast<std::ptrdiff_t>(m_pairAxis.size()) - 1, axis.end()), (pairGapOn(board, m_pairNets[0], m_pairNets[1], m_activeLayer, width) + width) / 2);
                 painter.setPen(QPen(colour, toMm(width), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
