@@ -20,6 +20,7 @@ add_executable(ctrleda_tests
   test_io.cpp
   test_drc.cpp
   test_stitch.cpp
+  test_blocks.cpp
   test_fabrication.cpp
   test_router.cpp
   test_schematic.cpp

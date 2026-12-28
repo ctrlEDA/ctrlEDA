@@ -9,6 +9,8 @@ add_library(ctrleda_core STATIC
   src/CustomRules.cpp
   src/Zones.cpp
   src/Stitch.cpp
+  src/PinSwap.cpp
+  src/PartsTable.cpp
   src/Schematic.cpp
   src/SchEdit.cpp
   src/SchCheck.cpp

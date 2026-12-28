@@ -1,4 +1,5 @@
 #include "ctrleda/core/SchCheck.h"
+#include "ctrleda/core/PinSwap.h"
 
 #include "ctrleda/core/SchEdit.h"
 
@@ -305,7 +306,7 @@ std::vector<SchProblem> furtherSchematicProblems(const Schematic& root, const Sc
                 std::string without;
                 for (const Placed& placed : places) {
                     for (const SymbolPin& pin : placed.symbol->symbol.pins) {
-                        for (const std::string& number : expandPinNumber(pin.number)) {
+                        for (const std::string& number : padsOfPin(*placed.symbol, pin.number)) {
                             if (!pads.count(number) && pin.type != PinType::NoConnect) without += (without.empty() ? "" : ", ") + number;
                         }
                     }

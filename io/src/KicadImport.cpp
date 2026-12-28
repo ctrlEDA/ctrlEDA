@@ -1,5 +1,6 @@
 #include "ctrleda/io/KicadImport.h"
 
+#include "ctrleda/core/PinSwap.h"
 #include "ctrleda/core/Teardrops.h"
 #include "ctrleda/core/Checked.h"
 #include "ctrleda/core/CustomRules.h"
@@ -1379,6 +1380,7 @@ Netlist schematicNetlist(const Schematic& schematic) {
     Netlist netlist;
     // The parts of all sheets.
     const Schematic all = flattenSchematic(schematic);
+    std::map<std::string, const SchSymbol*> mapped;   // parts whose pins have other numbers than their pads
     for (const SchSymbol& symbol : all.symbols) {
         // Power symbols and marks (references that begin with '#') are not parts of the board.
         if (symbol.symbol.power || (!symbol.reference.empty() && symbol.reference.front() == '#')) {
@@ -1394,6 +1396,7 @@ Netlist schematicNetlist(const Schematic& schematic) {
         component.footprint = symbol.footprint;
         component.doNotPlace = symbol.doNotPlace;
         component.fields = symbol.fields;
+        if (symbol.fields.count(kPinMapField)) mapped[symbol.reference] = &symbol;
         netlist.components.push_back(component);
     }
     for (const SchNet& net : findSchematicNets(schematic).nets) {
@@ -1402,7 +1405,8 @@ Netlist schematicNetlist(const Schematic& schematic) {
         for (const auto& [reference, pin] : net.pins) {
             if (!reference.empty() && reference.front() == '#') continue;
             // One pin of a symbol can stand for several pads of the footprint.
-            for (const std::string& pad : expandPinNumber(pin)) {
+            const auto own = mapped.find(reference);
+            for (const std::string& pad : own != mapped.end() ? padsOfPin(*own->second, pin) : expandPinNumber(pin)) {
                 entry.pins.emplace_back(reference, pad);
             }
         }

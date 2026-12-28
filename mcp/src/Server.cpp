@@ -42,7 +42,10 @@
 #include "ctrleda/core/OutlineFont.h"
 #include "ctrleda/io/Stl.h"
 #include "ctrleda/io/View3d.h"
+#include "ctrleda/core/PartsTable.h"
+#include "ctrleda/core/PinSwap.h"
 #include "ctrleda/core/Stitch.h"
+#include "ctrleda/io/Blocks.h"
 #include "ctrleda/core/Zones.h"
 #include "ctrleda/drc/Drc.h"
 #include "ctrleda/io/BoardFile.h"
@@ -5048,6 +5051,170 @@ struct Server::Impl {
                 }
                 applySymbolFields(symbol, args);
                 return symbolJson(symbol);
+            }});
+
+        add("parts_table", {"All parts of the design in one table, and changes to many of them at once: give a value, a footprint, a manufacturer part "
+                            "number or any field to every part that fits. Without 'set' it only lists. After changes run sch_to_board to take them to the board.",
+            {{"references", strings("Only these parts, for example [\"R1\", \"R2\"]; patterns such as C* work too")},
+             {"where", {{"type", "object"}, {"description", "Only parts whose value, footprint, symbol, sheet or a field has this text, '*' standing for any run of letters: {\"value\": \"100n\", \"footprint\": \"C_0402*\"}. An empty text: parts without it."}}},
+             {"set", {{"type", "object"}, {"description", "What to change on all of them: value, footprint, do_not_place (true or false), and any field by its name. An empty text takes a field away."}}},
+             {"group", boolean("List parts that are the same in one row, with a quantity. Default false.")}},
+            {}, true, [this](const json& args) {
+                std::vector<std::string> wanted;
+                if (args.contains("references")) for (const json& entry : args["references"]) if (entry.is_string()) wanted.push_back(entry.get<std::string>());
+                const auto fits = [&](const PartRow& row) {
+                    if (!wanted.empty() && std::none_of(wanted.begin(), wanted.end(), [&](const std::string& one) { return matchesPattern(row.reference, one); })) return false;
+                    if (!args.contains("where")) return true;
+                    if (!args["where"].is_object()) throw ParamError("'where' must be an object of texts");
+                    for (const auto& [key, value] : args["where"].items()) {
+                        if (!value.is_string()) throw ParamError("'where' must be an object of texts");
+                        const auto field = row.fields.find(key);
+                        const std::string has = key == "value" ? row.value : key == "footprint" ? row.footprint : key == "symbol" ? row.symbol : key == "sheet" ? row.sheet : field != row.fields.end() ? field->second : std::string{};
+                        const std::string asked = value.get<std::string>();
+                        if (asked.empty() ? !has.empty() : !matchesPattern(has, asked)) return false;
+                    }
+                    return true;
+                };
+                std::vector<PartRow> rows = partRows(board);
+                std::erase_if(rows, [&](const PartRow& row) { return !fits(row); });
+                int changed = 0;
+                if (args.contains("set")) {
+                    if (!args["set"].is_object()) throw ParamError("'set' must be an object");
+                    PartChange change;
+                    for (const auto& [key, value] : args["set"].items()) {
+                        if (key == "do_not_place" && value.is_boolean()) change.doNotPlace = value.get<bool>();
+                        else if (!value.is_string()) throw ParamError("'" + key + "' in 'set' must be a text");
+                        else if (key == "value") change.value = value.get<std::string>();
+                        else if (key == "footprint") change.footprint = value.get<std::string>();
+                        else change.fields[key] = value.get<std::string>();
+                    }
+                    std::vector<PartChange> changes;
+                    std::set<std::string> references;
+                    for (const PartRow& row : rows) {
+                        change.reference = row.reference;
+                        changes.push_back(change);
+                        references.insert(row.reference);
+                    }
+                    changed = changeParts(board, changes);
+                    rows = partRows(board);
+                    std::erase_if(rows, [&](const PartRow& row) { return !references.count(row.reference); });
+                }
+                json list = json::array();
+                const bool group = args.value("group", false);
+                std::map<std::string, std::size_t> at;
+                std::vector<std::vector<std::string>> members;
+                for (const PartRow& row : rows) {
+                    json entry = {{"value", row.value}, {"footprint", row.footprint}};
+                    if (row.doNotPlace) entry["do_not_place"] = true;
+                    if (!row.fields.empty()) entry["fields"] = row.fields;
+                    if (group) {
+                        const auto [there, fresh] = at.emplace(entry.dump(), list.size());
+                        if (fresh) list.push_back(entry), members.push_back({});
+                        members[there->second].push_back(row.reference);
+                        continue;
+                    }
+                    entry["reference"] = row.reference;
+                    if (!row.symbol.empty()) entry["symbol"] = row.symbol;
+                    if (!row.sheet.empty()) entry["sheet"] = row.sheet;
+                    if (row.onBoardOnly) entry["on_board_only"] = true;
+                    list.push_back(entry);
+                }
+                for (std::size_t i = 0; i < members.size(); ++i) list[i]["references"] = shortReferences(members[i]), list[i]["quantity"] = members[i].size();
+                json result = {{"parts", list}};
+                if (args.contains("set")) result["changed"] = changed;
+                return result;
+            }});
+
+        add("pins_swap", {"Two pins of a part, or two alike units of it (gates), change places, in the schematic and on the board: to route without crossings. "
+                          "Only swap what does the same: the inputs of a gate, the ends of a resistor, GPIO pins whose program you can change. "
+                          "Tracks stay as they are; run drc_check afterwards. Without pins or units it lists the pins with their nets.",
+            {{"reference", str("Reference of the part")}, {"pins", strings("The numbers of two pins")},
+             {"units", {{"type", "array"}, {"items", {{"type", "integer"}}}, {"description", "The numbers of two units, from 1"}}}},
+            {"reference"}, true, [this](const json& args) {
+                const std::string reference = text(args, "reference");
+                try {
+                    if (args.contains("pins")) {
+                        const json& pins = args["pins"];
+                        if (!pins.is_array() || pins.size() != 2 || !pins[0].is_string() || !pins[1].is_string()) throw ParamError("'pins' must be the numbers of two pins");
+                        swapPinsOf(board, reference, pins[0].get<std::string>(), pins[1].get<std::string>());
+                    }
+                    if (args.contains("units")) {
+                        const json& units = args["units"];
+                        if (!units.is_array() || units.size() != 2 || !units[0].is_number_integer() || !units[1].is_number_integer()) throw ParamError("'units' must be the numbers of two units");
+                        swapUnitsOf(board, reference, units[0].get<int>(), units[1].get<int>());
+                    }
+                } catch (const std::invalid_argument& error) {
+                    throw ToolError(error.what());
+                }
+                json list = json::array();
+                for (const SwapPin& pin : swapPins(board.schematic, reference)) list.push_back({{"number", pin.number}, {"name", pin.name}, {"net", pin.net}, {"unit", pin.unit}, {"type", pinTypeName(pin.type)}});
+                if (list.empty()) throw ToolError("The schematic has no part " + reference);
+                if (!board.zones.empty()) fillZones(board);
+                return json{{"reference", reference}, {"pins", list}};
+            }});
+
+        add("block_save", {"Keep a piece of the design as a reusable block: the current sheet (or what lies in an area of it) and, when its parts are on the "
+                           "board, how they are placed and routed there with their tracks, vias and pours. block_insert puts it into any design.",
+            {{"path", str("File to write (.ctrlblock)")}, {"name", str("Name of the block")}, {"description", str("What it is, for people")}, {"keywords", str("Words to find it by")},
+             {"area", {{"type", "array"}, {"items", {{"type", "number"}}}, {"description", "x1, y1, x2, y2 in mm on the sheet. Default the whole sheet."}}},
+             {"layout", boolean("Take along the placement and tracks from the board. Default true.")}},
+            {"path", "name"}, false, [this](const json& args) {
+                Schematic piece = sch();
+                if (args.contains("area")) {
+                    const json& area = args["area"];
+                    if (!area.is_array() || area.size() != 4 || std::any_of(area.begin(), area.end(), [](const json& v) { return !v.is_number(); })) throw ParamError("'area' must be [x1, y1, x2, y2]");
+                    piece = io::cutPiece(sch(), {fromMm(area[0].get<double>()), fromMm(area[1].get<double>())}, {fromMm(area[2].get<double>()), fromMm(area[3].get<double>())});
+                }
+                if (piece.symbols.empty() && piece.boxes.empty()) throw ToolError("There is no part there to make a block of");
+                io::DesignBlock block = io::makeBlock(board, piece, text(args, "name"), args.value("layout", true));
+                if (args.contains("description")) block.description = text(args, "description");
+                if (args.contains("keywords")) block.keywords = text(args, "keywords");
+                io::saveBlock(block, text(args, "path"));
+                return json{{"path", text(args, "path")}, {"parts", partRows(block.board).size()}, {"footprints", block.board.footprints.size()},
+                            {"tracks", block.board.tracks.size()}, {"vias", block.board.vias.size()}, {"zones", block.board.zones.size()}};
+            }});
+
+        add("block_list", {"The reusable blocks (.ctrlblock) in a folder and below it, with what is in each.",
+            {{"folder", str("The folder")}}, {"folder"}, false, [](const json& args) {
+                json list = json::array();
+                const std::string folder = text(args, "folder");
+                std::error_code failed;
+                for (const auto& entry : std::filesystem::recursive_directory_iterator(std::filesystem::path(std::u8string(folder.begin(), folder.end())), std::filesystem::directory_options::skip_permission_denied, failed)) {
+                    if (entry.path().extension() != ".ctrlblock") continue;
+                    const std::u8string name = entry.path().generic_u8string();
+                    const std::string path(name.begin(), name.end());
+                    try {
+                        const io::DesignBlock block = io::loadBlock(path);
+                        list.push_back({{"path", path}, {"name", block.name}, {"description", block.description}, {"parts", partRows(block.board).size()}, {"layout", block.hasLayout()}});
+                    } catch (const std::exception& error) {
+                        list.push_back({{"path", path}, {"error", error.what()}});
+                    }
+                }
+                if (failed) throw ToolError("Cannot read the folder " + folder);
+                return json{{"blocks", list}};
+            }});
+
+        add("block_insert", {"Put a reusable block into the design: its piece of the schematic onto the current sheet or onto a sheet of its own, its parts onto the "
+                             "board, placed and routed as they were. The parts get free references.",
+            {{"path", str("The block (.ctrlblock)")}, {"x", num("X in mm of its upper left corner on the sheet")}, {"y", num("Y in mm of its upper left corner on the sheet")},
+             {"as_sheet", boolean("On a sheet of its own; its hierarchical net names become pins of the box. Default false.")}, {"sheet_name", str("Name of that sheet")},
+             {"layout", boolean("Place and route as in the block. Default true.")},
+             {"board_x", num("X in mm of the lower left corner of its piece of the board")}, {"board_y", num("Y in mm of that corner")}},
+            {"path", "x", "y"}, true, [this](const json& args) {
+                const io::DesignBlock block = io::loadBlock(text(args, "path"));
+                io::BlockPlace place;
+                sch();
+                place.sheet = sheetPath;
+                place.at = {fromMm(number(args, "x")), fromMm(number(args, "y"))};
+                place.asSheet = args.value("as_sheet", false);
+                if (args.contains("sheet_name")) place.sheetName = text(args, "sheet_name");
+                place.layout = args.value("layout", true);
+                place.boardAt = {fromMm(args.contains("board_x") ? number(args, "board_x") : 0), fromMm(args.contains("board_y") ? number(args, "board_y") : 0)};
+                const io::BlockReport report = io::insertBlock(board, block, place, library);
+                json result = {{"references", report.references}, {"tracks", report.tracks}, {"vias", report.vias}, {"missing_footprints", report.netlist.missing}, {"unknown_pins", report.netlist.unknownPins}};
+                if (report.group > 0) result["group"] = report.group;
+                if (report.left > 0) result["left_out_inner_layers"] = report.left;
+                return result;
             }});
 
         add("sch_remove", {"Remove a part from the schematic.",
