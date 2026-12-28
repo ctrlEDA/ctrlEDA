@@ -219,12 +219,13 @@ inline void compareNets(const core::Schematic& made, const std::map<std::string,
     note("Nets of the drawing that are not the same as in the netlist of the file, " + std::to_string(other.size()) + " of " + std::to_string(listed.size()) + ": " + names);
 }
 
-// The pages of one design: further ones are sheets inside the first. A name written on several pages is one net.
-inline core::Schematic pagesTogether(std::vector<std::pair<std::string, core::Schematic>> pages) {
+// The pages of one design: further ones are sheets inside the first.
+// `byName`: a plain name written on several pages is one net.
+inline core::Schematic pagesTogether(std::vector<std::pair<std::string, core::Schematic>> pages, bool byName = true) {
     if (pages.empty()) return {};
     std::map<std::string, std::set<std::size_t>> on;
     for (std::size_t i = 0; i < pages.size(); ++i) for (const core::SchLabel& label : pages[i].second.labels) if (!label.hierarchical) on[label.net].insert(i);
-    for (auto& [name, page] : pages) for (core::SchLabel& label : page.labels) if (!label.hierarchical && on[label.net].size() > 1) label.global = true;
+    if (byName) for (auto& [name, page] : pages) for (core::SchLabel& label : page.labels) if (!label.hierarchical && on[label.net].size() > 1) label.global = true;
     core::Schematic top = std::move(pages[0].second);
     bool any = false;
     core::Coord right = 0, high = 0;

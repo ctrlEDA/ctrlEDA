@@ -13,9 +13,6 @@ namespace ctrleda::io {
 // sets. What is not taken over is said in report->notes. Throws std::runtime_error when the bytes are no such board.
 void importAllegroBoard(const std::string& bytes, core::Board& board, KicadProjectReport* report = nullptr);
 
-// The board in the file of that path, called as the file is.
-core::Board importAllegroProject(const std::string& path, KicadProjectReport* report = nullptr);
-
 // True when the first bytes (some hundred are enough) are of an Allegro board of any version; EAGLE, too, writes .brd.
 bool isAllegroBoard(const std::string& head);
 

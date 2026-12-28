@@ -84,6 +84,7 @@
 #include "RulesPage.h"
 #include "Stitchings.h"
 #include "../../tests/allegro_sample.h"
+#include "../../tests/orcad_sample.h"
 #include "PartsTableDialog.h"
 #include "PartPins.h"
 #include "BlocksDialog.h"
@@ -7016,6 +7017,30 @@ private slots:
         // One that is cut off says so and leaves the board that is open.
         QVERIFY(!window.openForeign(write(QStringLiteral("half.brd"), bytes.substr(0, bytes.size() / 2 + 0xA00))));
         QCOMPARE(window.session().board.vias.size(), std::size_t(2));
+    }
+
+    void aDesignOfOrcadOpensLikeAnyOther() {
+        QTemporaryDir folder;
+        const auto write = [&](const QString& name, const std::string& content) {
+            QFile file(folder.filePath(name));
+            if (file.open(QIODevice::WriteOnly)) file.write(content.data(), static_cast<qint64>(content.size()));
+            return file.fileName();
+        };
+        QTimer closing;
+        connect(&closing, &QTimer::timeout, this, [] { if (QWidget* told = QApplication::activeModalWidget()) told->close(); });
+        closing.start(50);
+        MainWindow window;
+        QVERIFY(window.openForeign(write(QStringLiteral("alone.DSN"), orcad_sample::design())));
+        QCOMPARE(window.session().board.schematic.symbols.size(), std::size_t(1));
+        QCOMPARE(window.session().board.schematic.children.size(), std::size_t(2));
+        QVERIFY(QFileInfo::exists(folder.filePath(QStringLiteral("alone.ctrlboard"))));
+        // With the board of the same name it is one project, whichever of the two is opened.
+        write(QStringLiteral("pair.brd"), allegro_sample::smallBoard());
+        QVERIFY(window.openForeign(write(QStringLiteral("pair.dsn"), orcad_sample::design())));
+        QCOMPARE(window.session().board.vias.size(), std::size_t(2));
+        QCOMPARE(window.session().board.schematic.symbols.size(), std::size_t(1));
+        // What autorouters read has the same ending and is no schematic.
+        QVERIFY(!window.openForeign(write(QStringLiteral("router.dsn"), "(pcb router (parser (string_quote \")))")));
     }
 
     void unusedPadsOnInnerLayersAreTakenOff() {

@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <filesystem>
 #include <map>
 #include <optional>
 #include <set>
@@ -952,13 +951,6 @@ void importAllegroBoard(const std::string& bytes, Board& board, KicadProjectRepo
         into.finish();
         joinWhole(made);
     });
-}
-
-Board importAllegroProject(const std::string& path, KicadProjectReport* report) {
-    Board board;
-    board.name = std::filesystem::path(path).stem().string();
-    importAllegroBoard(readTextFile(path), board, report);
-    return board;
 }
 
 }  // namespace ctrleda::io

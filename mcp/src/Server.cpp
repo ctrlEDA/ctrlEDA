@@ -65,6 +65,7 @@
 #include "ctrleda/io/Simulation.h"
 #include "ctrleda/io/AllegroImport.h"
 #include "ctrleda/io/EagleImport.h"
+#include "ctrleda/io/OrcadSchematic.h"
 #include "ctrleda/io/TextBoards.h"
 #include "ctrleda/io/EasyEdaImport.h"
 #include "ctrleda/io/AltiumImport.h"
@@ -1602,12 +1603,13 @@ struct Server::Impl {
                 return result;
             }});
 
-        add("allegro_board_import", {"Bring a board of Cadence Allegro or OrCAD PCB Editor over (.brd, binary, version 16.0 to 19.0). "
-                                     "Replaces the current board. Returns what came over and notes on what was left behind.",
-            {{"path", str("Path of the .brd file")}}, {"path"}, true, [this](const json& args) {
+        add("cadence_project_import", {"Bring a project of Cadence over: a schematic of OrCAD Capture (.dsn, version 7 to 17.4), a board of Allegro or "
+                                       "OrCAD PCB Editor (.brd, version 16.0 to 19.0), or both when they have the same name in one folder. Replaces "
+                                       "the current board. Returns what came over and notes on what was left behind.",
+            {{"path", str("Path of the .dsn or the .brd file")}}, {"path"}, true, [this](const json& args) {
                 io::KicadProjectReport report;
                 try {
-                    board = io::importAllegroProject(text(args, "path"), &report);
+                    board = io::importCadenceProject(text(args, "path"), &report);
                     sheetPath.clear();
                 } catch (const std::exception& error) {
                     throw ToolError(error.what());
