@@ -2,7 +2,7 @@
 
 Free, open-source software for designing printed circuit boards on Windows, Linux and macOS. Two things have been in its core from the first day: an **autorouter** and an **MCP server**, through which an AI agent can do everything on a board (placement, nets, routing, rule checks, outputs).
 
-Status: **usable, before version 1.0**. Schematics with hierarchical sheets and simulation, a board with manual routing, buses, differential pairs and length tuning, an autorouter, copper pours, design rule checks, a 3D view, libraries, current and temperature analysis of the board, import from KiCad, Altium, EAGLE and EasyEDA, boards of Allegro, schematics of OrCAD Capture, boards and schematics of DipTrace, PADS, P-CAD and gEDA, manufacturing outputs and an MCP server. The file format may still change between 0.x versions; older files keep opening.
+Status: **usable, before version 1.0**. Schematics with hierarchical sheets and simulation, a board with manual routing, buses, differential pairs and length tuning, an autorouter, copper pours, design rule checks, a 3D view, libraries, current and temperature analysis of the board, import from KiCad, Altium, EAGLE and EasyEDA, boards of Allegro, schematics of OrCAD Capture, boards and schematics of DipTrace, CADSTAR, PADS, P-CAD and gEDA, manufacturing outputs and an MCP server. The file format may still change between 0.x versions; older files keep opening.
 
 Up to version 0.8.0 the program was called ctrlBOARD. Its files keep their extensions, `.ctrlboard` and `.ctrllib`.
 
@@ -16,7 +16,7 @@ Up to version 0.8.0 the program was called ctrlBOARD. Its files keep their exten
 | --- | --- | --- |
 | `libraries/` | Libraries that come with the program: the basic one with 3D models, Espressif, ctrlLIBRARY ([ctrlEDA_library](https://github.com/ctrlEDA/ctrlEDA_library)), a git submodule, as `examples` is: clone with `--recurse-submodules`. Würth Elektronik is a separate library pack. | – |
 | `core/` | The board (layers, nets, footprints, tracks, vias, copper pours, rules), exact copper outlines, connectivity; solids, mechanical parts, dimensions and collisions; the schematic and its nets. Plain C++20. | nothing |
-| `io/` | `.ctrlboard` and `.ctrllib` files (JSON), project import from KiCad, Altium, EAGLE and EasyEDA, boards of Allegro, schematics of OrCAD Capture, boards and schematics of DipTrace, PADS, P-CAD and gEDA, DXF, SVG, 3D pictures and PNG, STL, Gerber and Excellon (writing and reading), ODB++, IPC-2581, Specctra, BOM, placement files, simulation with ngspice. | `core` |
+| `io/` | `.ctrlboard` and `.ctrllib` files (JSON), project import from KiCad, Altium, EAGLE and EasyEDA, boards of Allegro, schematics of OrCAD Capture, boards and schematics of DipTrace, CADSTAR, PADS, P-CAD and gEDA, DXF, SVG, 3D pictures and PNG, STL, Gerber and Excellon (writing and reading), ODB++, IPC-2581, Specctra, BOM, placement files, simulation with ngspice. | `core` |
 | `step/` | Reading and writing STEP (Open CASCADE), reading VRML, finding 3D models. | `core`, Open CASCADE |
 | `drc/` | Design rule checks. | `core` |
 | `route/` | The autorouter. | `core` |
@@ -140,7 +140,7 @@ Lengths are in millimetres, X goes right, Y up, angles counter-clockwise.
 | --- | --- |
 | `board_new`, `board_open`, `board_save`, `board_info` | New board, open, save, overview of the board and its nets. |
 | `board_outline_set`, `screw_holes_add`, `edge_connector_add`, `footprint_to_edge` | Board outline or cut-out (rectangle, circle, polygon, corner radius), screw holes, an edge connector (PCI Express x1 to x16 or your own) with its tongue in the outline, a part to the board edge. |
-| `kicad_project_import`, `altium_project_import`, `eagle_project_import`, `easyeda_project_import`, `cadence_project_import`, `diptrace_project_import` | A whole project from another program, schematic and board; from EasyEDA both Standard (.json, .zip) and Pro (.epro, .epro2). |
+| `kicad_project_import`, `altium_project_import`, `eagle_project_import`, `easyeda_project_import`, `cadence_project_import`, `diptrace_project_import`, `cadstar_project_import` | A whole project from another program, schematic and board; from EasyEDA both Standard (.json, .zip) and Pro (.epro, .epro2). |
 | `power_rail_set`, `power_rail_list`, `part_heat_set`, `power_analyse` | Supplies and the current of parts; voltage drop, current density and board temperature as numbers, findings and a picture. |
 | `logo_add` | A logo from a picture (PNG, JPEG, BMP, GIF, SVG) on the silkscreen, mask or another layer. |
 | `export_pins` | Microcontroller pins from the schematic as a header `board.h` (Arduino, ESP-IDF, STM32 HAL, Pico SDK, AVR) or JSON. |

@@ -86,6 +86,7 @@
 #include "../../tests/allegro_sample.h"
 #include "../../tests/orcad_sample.h"
 #include "../../tests/diptrace_sample.h"
+#include "../../tests/cadstar_sample.h"
 #include "PartsTableDialog.h"
 #include "PartPins.h"
 #include "BlocksDialog.h"
@@ -7044,7 +7045,7 @@ private slots:
         QVERIFY(!window.openForeign(write(QStringLiteral("router.dsn"), "(pcb router (parser (string_quote \")))")));
     }
 
-    void aProjectOfDiptraceOpensLikeAnyOther() {
+    void projectsOfDiptraceAndCadstarOpenLikeAnyOther() {
         QTemporaryDir folder;
         const auto write = [&](const QString& name, const std::string& content) {
             QFile file(folder.filePath(name));
@@ -7064,6 +7065,12 @@ private slots:
         QCOMPARE(window.session().board.footprints.size(), std::size_t(2));
         QCOMPARE(window.session().board.schematic.children.size(), std::size_t(1));
         QVERIFY(!window.openForeign(write(QStringLiteral("other.dip"), "something else")));
+        // The archives of CADSTAR go the same way.
+        write(QStringLiteral("star.cpa"), cadstar_sample::board());
+        QVERIFY(window.openForeign(write(QStringLiteral("star.csa"), cadstar_sample::schematic())));
+        QCOMPARE(window.session().board.copperLayers, 4);
+        QCOMPARE(window.session().board.schematic.children.size(), std::size_t(1));
+        QVERIFY(!window.openForeign(write(QStringLiteral("other.cpa"), "something else")));
     }
 
     void unusedPadsOnInnerLayersAreTakenOff() {
