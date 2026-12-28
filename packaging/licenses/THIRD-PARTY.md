@@ -17,6 +17,7 @@ ctrlEDA is distributed under GPL-3.0 (the file `LICENSE`). Source code: <https:/
 | Description of the file format of Allegro, from the importer of KiCad (by its authors) | GPL-3.0 or later | `LICENSE` | <https://gitlab.com/kicad/code/kicad> |
 | Description of the file format of OrCAD Capture, from the importer of KiCad (by its authors) | GPL-3.0 or later | `LICENSE` | <https://gitlab.com/kicad/code/kicad> |
 | Description of the file formats of DipTrace, from the importer of KiCad (by its authors) | GPL-3.0 or later | `LICENSE` | <https://gitlab.com/kicad/code/kicad> |
+| Description of the file archives of CADSTAR, from the importer of KiCad (by its authors) | GPL-3.0 or later | `LICENSE` | <https://gitlab.com/kicad/code/kicad> |
 | 39 standard symbols of gEDA (geda-gaf, by its authors), for reading its schematics | GPL-2.0 or later | `LICENSE` | <http://www.geda-project.org> |
 | ngspice – simulation, a separate program in the folder `spice` (in the Windows and Linux packages, where it could be added) | mostly BSD (3 clauses) | – | <https://ngspice.sourceforge.io> |
 
