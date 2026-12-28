@@ -11,6 +11,7 @@ add_library(ctrleda_io STATIC
   src/Outputs.cpp
   src/SheetLayout.cpp
   src/Blocks.cpp
+  src/Merge.cpp
   src/Simulation.cpp
   src/GerberView.cpp
   src/Specctra.cpp

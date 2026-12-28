@@ -698,13 +698,13 @@ GroupMatch matchGroup(core::Board& board, const core::Board::LengthGroup& group,
         entry.before = entry.after = measured(signal);
         if (signal.fits) {
             entry.done = true;
-            result.signals.push_back(entry);
+            result.members.push_back(entry);
             continue;
         }
         if (entry.before > result.target) {
             entry.reason = "it is longer than the group asks for";
             ++result.failed;
-            result.signals.push_back(entry);
+            result.members.push_back(entry);
             continue;
         }
         std::vector<int> nets = signal.nets;
@@ -738,7 +738,7 @@ GroupMatch matchGroup(core::Board& board, const core::Board::LengthGroup& group,
             if (!reason.empty()) entry.reason = reason;
         }
         entry.done ? ++result.tuned : ++result.failed;
-        result.signals.push_back(entry);
+        result.members.push_back(entry);
     }
     return result;
 }

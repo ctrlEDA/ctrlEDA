@@ -131,6 +131,7 @@
 #include "PartPreview.h"
 #include "Stitchings.h"
 #include "BlocksDialog.h"
+#include "MergeDialog.h"
 #include "PartPins.h"
 #include "PartsTableDialog.h"
 #include "Properties.h"
@@ -812,6 +813,7 @@ void MainWindow::buildActions() {
         add(gitMenu, nullptr, "git-branch", QT_TR_NOOP("Branches..."), QKeySequence(), [this] { branchesDialog(); });
         add(gitMenu, nullptr, "", QT_TR_NOOP("History of the Board..."), QKeySequence(), [this] { if (!m_path.isEmpty()) historyDialog(m_path); });
         add(gitMenu, nullptr, "", QT_TR_NOOP("Compare the Board with the Last Commit"), QKeySequence(), [this] { compareDialog(QStringLiteral("HEAD"), tr("The board against the last commit")); });
+        add(gitMenu, nullptr, "", QT_TR_NOOP("Merge the Board with Another Version..."), QKeySequence(), [this] { mergeBoard(); });
     }
     // The example projects that come with the program, from the folder beside it.
     {
@@ -2255,7 +2257,7 @@ void MainWindow::buildActions() {
             }
             BoardView::setMeanderCorners(static_cast<route::Corners>(cut->currentIndex()));
             const route::GroupMatch matched = route::matchGroup(changed, group, fromMm(amplitude->value()), static_cast<route::Corners>(cut->currentIndex()));
-            if (matched.signals.empty() && group.name.empty()) {
+            if (matched.members.empty() && group.name.empty()) {
                 statusBar()->showMessage(tr("None of these nets has a track yet."), 6000);
                 return;
             }
@@ -2266,7 +2268,7 @@ void MainWindow::buildActions() {
             }
             QString message = (group.byDelay ? tr("Time %1 ps: %2 signals folded, %3 could not be.") : tr("Length %1 mm: %2 nets folded, %3 could not be."))
                                   .arg(matched.target, 0, 'f', 2).arg(matched.tuned).arg(matched.failed);
-            for (const route::GroupMatch::Signal& signal : matched.signals) {
+            for (const route::GroupMatch::Signal& signal : matched.members) {
                 if (!signal.done) message += QStringLiteral(" %1: %2.").arg(QString::fromStdString(m_session.board.nets[static_cast<std::size_t>(signal.nets.front())].name), findings::inLanguage(signal.reason));
             }
             statusBar()->showMessage(message, 15000);
@@ -5705,6 +5707,113 @@ void MainWindow::compareDialog(const QString& revision, const QString& title) {
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout->addWidget(buttons);
     dialog.exec();
+}
+
+// Another version of the board into this one: of a merge of git that stopped at it, of another branch, or two files.
+void MainWindow::mergeBoard() {
+    const QString file = m_gitRoot.isEmpty() || m_path.isEmpty() ? QString() : QDir(m_gitRoot).relativeFilePath(QFileInfo(m_path).absoluteFilePath());
+    const auto shown = [&](const QString& revision) { return git::run({QStringLiteral("show"), revision + QLatin1Char(':') + file}, m_gitRoot); };
+    if (!file.isEmpty() && git::status(m_gitRoot).value(file) == QLatin1String("U")) {
+        // Git keeps the three versions of a file it could not merge: 1 the common one, 2 ours, 3 theirs.
+        const git::Result base = shown(QStringLiteral(":1")), ours = shown(QStringLiteral(":2")), theirs = shown(QStringLiteral(":3"));
+        if (base.ok() && ours.ok() && theirs.ok()) {
+            try {
+                m_session.checkpoint();
+                m_session.board = io::readBoard(ours.out.toStdString());
+            } catch (const std::exception& error) {
+                m_session.takeBack();
+                gitProblem(tr("Merge the Board"), findings::inLanguage(error.what()));
+                return;
+            }
+            if (!mergeTexts(base.out.toStdString(), theirs.out.toStdString(), tr("the version git brought"))) {
+                m_session.takeBack();
+                return;
+            }
+            if (!save()) return;
+            git::run({QStringLiteral("add"), QStringLiteral("--"), file}, m_gitRoot);
+            refreshGit();
+            statusBar()->showMessage(tr("The board is merged and saved. Commit and Push finishes the merge."), 12000);
+            return;
+        }
+    }
+    QDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("mergeFrom"));
+    dialog.setWindowTitle(tr("Merge the Board"));
+    auto* form = new QFormLayout(&dialog);
+    auto* branch = new QComboBox(&dialog);
+    branch->setObjectName(QStringLiteral("branch"));
+    if (!file.isEmpty()) for (const QString& name : gitBranches()) if (name != m_gitBranch) branch->addItem(name);
+    branch->addItem(tr("Files..."));
+    auto* theirsFile = new QLineEdit(&dialog);
+    auto* baseFile = new QLineEdit(&dialog);
+    theirsFile->setObjectName(QStringLiteral("theirs"));
+    baseFile->setObjectName(QStringLiteral("base"));
+    form->addRow(tr("Branch"), branch);
+    std::vector<QWidget*> rows;
+    for (const auto& [title, field] : {std::pair{tr("The other version"), theirsFile}, std::pair{tr("The version both began as"), baseFile}}) {
+        auto* row = new QWidget(&dialog);
+        auto* line = new QHBoxLayout(row);
+        line->setContentsMargins(0, 0, 0, 0);
+        auto* pick = new QToolButton(row);
+        pick->setText(QStringLiteral("..."));
+        QLineEdit* into = field;
+        connect(pick, &QToolButton::clicked, &dialog, [this, into] {
+            const QString path = QFileDialog::getOpenFileName(this, tr("Merge the Board"), m_path, tr("ctrlEDA boards (*.ctrlboard)"));
+            if (!path.isEmpty()) into->setText(path);
+        });
+        line->addWidget(field, 1);
+        line->addWidget(pick);
+        form->addRow(title, row);
+        rows.push_back(row);
+    }
+    const auto byFiles = [=] { for (QWidget* row : rows) row->setEnabled(branch->currentIndex() == branch->count() - 1); };
+    byFiles();
+    connect(branch, &QComboBox::currentIndexChanged, &dialog, byFiles);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted) return;
+    std::string base, theirs;
+    QString other = branch->currentText();
+    if (branch->currentIndex() == branch->count() - 1) {
+        try {
+            base = io::readTextFile(baseFile->text().toStdString());
+            theirs = io::readTextFile(theirsFile->text().toStdString());
+        } catch (const std::exception& error) {
+            QMessageBox::warning(this, tr("Merge the Board"), findings::inLanguage(error.what()));
+            return;
+        }
+        other = QFileInfo(theirsFile->text()).fileName();
+    } else {
+        const git::Result common = git::run({QStringLiteral("merge-base"), QStringLiteral("HEAD"), other}, m_gitRoot);
+        const git::Result before = shown(common.out.trimmed()), there = shown(other);
+        if (!common.ok() || !before.ok() || !there.ok()) {
+            gitProblem(tr("Merge the Board"), !common.ok() ? common.problem() : !there.ok() ? there.problem() : before.problem());
+            return;
+        }
+        base = before.out.toStdString(), theirs = there.out.toStdString();
+    }
+    m_session.checkpoint();
+    if (!mergeTexts(base, theirs, other)) {
+        m_session.takeBack();
+        return;
+    }
+    statusBar()->showMessage(tr("The board is merged. Look it over and save it."), 12000);
+}
+
+bool MainWindow::mergeTexts(const std::string& base, const std::string& theirs, const QString& other) {
+    try {
+        MergeDialog dialog(base, io::writeBoard(m_session.board), theirs, other, this);
+        if (dialog.exec() != QDialog::Accepted) return false;
+        m_session.board = io::readBoard(dialog.result().text);
+    } catch (const std::exception& error) {
+        QMessageBox::warning(this, tr("Merge the Board"), findings::inLanguage(error.what()));
+        return false;
+    }
+    m_schematic->openSheet({});
+    m_session.notify();
+    return true;
 }
 
 void MainWindow::branchesDialog() {

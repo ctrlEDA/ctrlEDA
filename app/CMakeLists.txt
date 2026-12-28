@@ -19,6 +19,7 @@ add_library(ctrleda_ui STATIC
   src/PartsTableDialog.cpp
   src/PartPins.cpp
   src/BlocksDialog.cpp
+  src/MergeDialog.cpp
   src/RulesPage.h
   src/LengthBox.cpp
   src/GerberViewer.h

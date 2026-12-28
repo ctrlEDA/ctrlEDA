@@ -21,6 +21,7 @@
 #include "ctrleda/core/Schematic.h"
 #include "ctrleda/io/AltiumImport.h"
 #include "ctrleda/io/BoardFile.h"
+#include "ctrleda/io/Merge.h"
 #include "ctrleda/io/ModelFile.h"
 #include "ctrleda/io/EagleImport.h"
 #include "ctrleda/io/EasyEdaImport.h"
@@ -52,6 +53,12 @@ void printUsage(std::ostream& out) {
         << "  ctrleda-cli footprint-graphics <folder or file>... --into <library.ctrllib>\n"
         << "                            Give the footprints of a library their silkscreen, fabrication outline,\n"
         << "                            courtyard and texts from KiCad footprints of the same name.\n"
+        << "  ctrleda-cli merge <common> <ours> <theirs> -o <merged.ctrlboard> [--ours | --theirs]\n"
+        << "                            Put two versions of a board together that began as one, part by part. Told what\n"
+        << "                            both sides changed differently, it ends with 1 (ours is taken); --ours and --theirs\n"
+        << "                            settle such places and end with 0. As a merge driver of git:\n"
+        << "                              git config merge.ctrleda.driver \"ctrleda-cli merge %O %A %B -o %A\"\n"
+        << "                              echo \"*.ctrlboard merge=ctrleda\" >> .gitattributes\n"
         << "  ctrleda-cli basic-models <folder> -o <file.ctrllib>   the basic library with 3D models from KiCad's STEP files\n"
         << "  ctrleda-cli basic-models --names                      the model files that command looks for\n"
         << "  ctrleda-cli --version  Print the version\n";
@@ -544,6 +551,43 @@ int main(int argc, char* argv[]) {
         ctrleda::mcp::Server server(session);
         server.run(std::cin, std::cout);
         return 0;
+    }
+    if (command == "merge") {
+        std::vector<std::string> files;
+        std::string output;
+        int settled = 0;   // 1: ours, 2: theirs
+        for (int i = 2; i < argc; ++i) {
+            const std::string_view argument = argv[i];
+            if (argument == "-o" && i + 1 < argc) output = argv[++i];
+            else if (argument == "--ours") settled = 1;
+            else if (argument == "--theirs") settled = 2;
+            else files.emplace_back(argument);
+        }
+        if (files.size() != 3 || output.empty()) {
+            printUsage(std::cerr);
+            return 2;
+        }
+        try {
+            std::string texts[3];
+            for (int i = 0; i < 3; ++i) texts[i] = ctrleda::io::readTextFile(files[static_cast<std::size_t>(i)]);
+            ctrleda::io::MergeResult merged = ctrleda::io::mergeBoards(texts[0], texts[1], texts[2]);
+            if (settled && !merged.conflicts.empty()) {
+                std::map<std::string, bool> choices;
+                for (const ctrleda::io::MergeConflict& conflict : merged.conflicts) choices[conflict.path] = settled == 2;
+                merged = ctrleda::io::mergeBoards(texts[0], texts[1], texts[2], choices);
+            }
+            ctrleda::io::writeTextFile(output, merged.text);
+            std::cerr << "changes taken over: " << merged.fromTheirs << '\n';
+            for (const std::string& name : merged.renamed) std::cerr << "both sides added a part of this name: " << name << '\n';
+            for (const ctrleda::io::MergeConflict& conflict : merged.conflicts) {
+                std::cerr << "changed on both sides: " << conflict.what << "\n  was:    " << conflict.base << "\n  ours:   " << conflict.ours << "\n  theirs: " << conflict.theirs
+                          << "\n  taken:  " << (conflict.tookTheirs ? "theirs" : "ours") << '\n';
+            }
+            return merged.conflicts.empty() || settled ? 0 : 1;
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            return 2;
+        }
     }
     if (command == "basic-models") {
         std::string folder, output;

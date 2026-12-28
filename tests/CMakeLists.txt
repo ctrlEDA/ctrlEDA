@@ -21,6 +21,7 @@ add_executable(ctrleda_tests
   test_drc.cpp
   test_stitch.cpp
   test_blocks.cpp
+  test_merge.cpp
   test_fabrication.cpp
   test_router.cpp
   test_schematic.cpp

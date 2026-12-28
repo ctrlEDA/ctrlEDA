@@ -46,6 +46,7 @@
 #include "ctrleda/core/PinSwap.h"
 #include "ctrleda/core/Stitch.h"
 #include "ctrleda/io/Blocks.h"
+#include "ctrleda/io/Merge.h"
 #include "ctrleda/core/Zones.h"
 #include "ctrleda/drc/Drc.h"
 #include "ctrleda/io/BoardFile.h"
@@ -3144,7 +3145,7 @@ struct Server::Impl {
                     if (group.byDelay || group.throughParts || std::any_of(group.nets.begin(), group.nets.end(), [](const std::string& name) { return name.find('>') != std::string::npos; })) {
                         const route::GroupMatch matched = route::matchGroup(board, group, args.contains("amplitude") ? length(args, "amplitude") : fromMm(1.5), cornersOf(text(args, "corners", "round")));
                         json list = json::array();
-                        for (const route::GroupMatch::Signal& signal : matched.signals) {
+                        for (const route::GroupMatch::Signal& signal : matched.members) {
                             json names = json::array();
                             for (int net : signal.nets) names.push_back(board.nets[static_cast<std::size_t>(net)].name);
                             json entry = {{"nets", names}, {"before", signal.before}, {"after", signal.after}, {"bumps", signal.bumps}};
@@ -5179,6 +5180,30 @@ struct Server::Impl {
                 if (list.empty()) throw ToolError("The schematic has no part " + reference);
                 if (!board.zones.empty()) fillZones(board);
                 return json{{"reference", reference}, {"pins", list}};
+            }});
+
+        add("board_merge", {"Put another version of this board into it: what was changed there since the common version is taken over part by part, for two "
+                            "people or two branches of git that worked on one board. What both changed differently is told; 'take_theirs' settles it.",
+            {{"base", str("File of the common version (.ctrlboard), as with 'git show <merge-base>:board.ctrlboard > file'")}, {"theirs", str("File of the other version")},
+             {"take_theirs", strings("The 'path' of the conflicts to settle with the other version; the rest keep what this board has. \"*\" for all.")}},
+            {"base", "theirs"}, true, [this](const json& args) {
+                const std::string base = io::readTextFile(text(args, "base")), theirs = io::readTextFile(text(args, "theirs")), ours = io::writeBoard(board);
+                io::MergeResult merged = io::mergeBoards(base, ours, theirs);
+                std::map<std::string, bool> choices;
+                if (args.contains("take_theirs")) {
+                    for (const json& entry : args["take_theirs"]) {
+                        if (!entry.is_string()) throw ParamError("'take_theirs' must be a list of texts");
+                        if (entry == "*") for (const io::MergeConflict& conflict : merged.conflicts) choices[conflict.path] = true;
+                        else choices[entry.get<std::string>()] = true;
+                    }
+                    merged = io::mergeBoards(base, ours, theirs, choices);
+                }
+                board = io::readBoard(merged.text);
+                json conflicts = json::array();
+                for (const io::MergeConflict& conflict : merged.conflicts) {
+                    conflicts.push_back({{"path", conflict.path}, {"what", conflict.what}, {"base", conflict.base}, {"ours", conflict.ours}, {"theirs", conflict.theirs}, {"taken", conflict.tookTheirs ? "theirs" : "ours"}});
+                }
+                return json{{"changes_taken_over", merged.fromTheirs}, {"renamed", merged.renamed}, {"conflicts", conflicts}};
             }});
 
         add("block_save", {"Keep a piece of the design as a reusable block: the current sheet (or what lies in an area of it) and, when its parts are on the "
