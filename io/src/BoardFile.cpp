@@ -1497,6 +1497,7 @@ std::string writeBoard(const Board& board) {
         for (const Dimension& dimension : board.dimensions) {
             j["dimensions"].push_back({{"name", dimension.name}, {"axis", std::string(1, dimension.axis)},
                                        {"from", anchorJson(dimension.from)}, {"to", anchorJson(dimension.to)}});
+            if (dimension.held) j["dimensions"].back()["held"] = dimension.value;
         }
     }
     std::string text = j.dump(1);
@@ -1971,6 +1972,7 @@ Board readBoard(const std::string& text) {
             dimension.axis = axis.empty() ? 'x' : axis[0];
             dimension.from = anchorFrom(d.at("from"));
             dimension.to = anchorFrom(d.at("to"));
+            if (d.contains("held") && d["held"].is_number()) dimension.held = true, dimension.value = d["held"].get<double>();
             board.dimensions.push_back(dimension);
         }
         checkBoard(board);

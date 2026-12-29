@@ -135,9 +135,14 @@ public:
     // layer, an agent): closed lines become the outline or an opening. What was taken stays here until it is read.
     core::EdgeTaken edgeTaken = core::EdgeNothing;
     void takeEdges();
+    // The dimensions of the 3D view that are held keep their value: what hangs on them follows. Those that cannot be
+    // kept, because others say something else, are named here.
+    void holdDimensions();
+    std::vector<std::string> brokenDimensions;
     void notify() {
         core::repeatSheets(board.schematic, editedSheet);
         takeEdges();
+        holdDimensions();
         core::refreshLayerDimensions(board);
         core::refreshBarcodes(board);
         refreshTeardrops();

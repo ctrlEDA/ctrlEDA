@@ -653,6 +653,127 @@ void setDimension(Board& board, const Dimension& dimension, double mm) {
                                  : "Neither end of this dimension can move");
 }
 
+bool dimensionKept(const Board& board, const Dimension& dimension) {
+    if (!dimension.held) return true;
+    try {
+        return std::abs(measure(board, dimension) - dimension.value) < 1e-5;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+HeldDimensions holdDimensions(Board& board, const Board* before) {
+    HeldDimensions result;
+    if (std::none_of(board.dimensions.begin(), board.dimensions.end(), [](const Dimension& d) { return d.held; })) return result;
+    for (const char axis : {'x', 'y', 'z'}) {
+        // The things as points on the axis, each held dimension a distance between two of them.
+        struct Thing {
+            DimAnchor anchor;
+            bool fixed = false, movedByHand = false, onlyStarts = true, known = false;
+            double shift = 0;   // by how much it is to move, mm
+            int group = -1;
+        };
+        struct Link {
+            std::size_t from, to;
+            double shift;       // what `to` has to move more than `from`
+            const Dimension* dimension;
+        };
+        std::vector<Thing> things;
+        std::vector<Link> links;
+        const auto thingOf = [&](const DimAnchor& anchor) {
+            DimAnchor owner = anchor;
+            if (anchor.kind == DimAnchor::Kind::Pad) owner = {DimAnchor::Kind::Footprint, anchor.name.substr(0, anchor.name.rfind('.')), {}};
+            for (std::size_t i = 0; i < things.size(); ++i) if (things[i].anchor.kind == owner.kind && things[i].anchor.name == owner.name) return i;
+            Thing thing;
+            thing.anchor = owner;
+            const auto along = [axis](Point p) { return axis == 'x' ? p.x : p.y; };
+            if (owner.kind == DimAnchor::Kind::Board) {
+                thing.fixed = true;
+            } else if (owner.kind == DimAnchor::Kind::Footprint) {
+                const Footprint& footprint = board.footprints[static_cast<std::size_t>(board.findFootprint(owner.name))];
+                thing.fixed = axis == 'z' || footprint.locked;
+                const int was = before ? before->findFootprint(owner.name) : -1;
+                thing.movedByHand = was >= 0 && along(before->footprints[static_cast<std::size_t>(was)].position) != along(footprint.position);
+            } else {
+                const MechPart& part = board.parts[static_cast<std::size_t>(board.findPart(owner.name))];
+                const int was = before ? before->findPart(owner.name) : -1;
+                if (was >= 0) {
+                    const MechPart& old = before->parts[static_cast<std::size_t>(was)];
+                    thing.movedByHand = axis == 'z' ? old.z != part.z : along(old.position) != along(part.position);
+                }
+            }
+            things.push_back(thing);
+            return things.size() - 1;
+        };
+        for (const Dimension& dimension : board.dimensions) {
+            if (!dimension.held || dimension.axis != axis) continue;
+            try {
+                const double missing = dimension.value - measure(board, dimension);
+                const std::size_t from = thingOf(dimension.from), to = thingOf(dimension.to);
+                things[to].onlyStarts = false;
+                links.push_back({from, to, missing, &dimension});
+            } catch (const std::exception&) {
+                result.broken.push_back(dimension.name);
+            }
+        }
+        // Those that hang together, one group after the other.
+        int groups = 0;
+        for (std::size_t first = 0; first < things.size(); ++first) {
+            if (things[first].group >= 0) continue;
+            things[first].group = groups;
+            for (bool more = true; more;) {
+                more = false;
+                for (const Link& link : links) {
+                    const int a = things[link.from].group, b = things[link.to].group;
+                    if ((a == groups) == (b == groups)) continue;
+                    things[link.from].group = things[link.to].group = groups;
+                    more = true;
+                }
+            }
+            ++groups;
+        }
+        for (int group = 0; group < groups; ++group) {
+            // Where it starts from: everything that cannot move, else what the hand moved, else where the dimensions begin.
+            const auto start = [&](const auto& which) {
+                bool any = false;
+                for (Thing& thing : things) if (thing.group == group && which(thing)) thing.known = any = true;
+                return any;
+            };
+            if (!start([](const Thing& t) { return t.fixed; })) {
+                const auto one = [&](const auto& which) {
+                    const auto found = std::find_if(things.begin(), things.end(), [&](const Thing& t) { return t.group == group && which(t); });
+                    if (found != things.end()) found->known = true;
+                    return found != things.end();
+                };
+                // Several moved together (a selection) keep their places if they can: it starts from the first.
+                if (!one([](const Thing& t) { return t.movedByHand; }) && !one([](const Thing& t) { return t.onlyStarts; })) one([](const Thing&) { return true; });
+            }
+            for (bool more = true; more;) {
+                more = false;
+                for (const Link& link : links) {
+                    Thing &a = things[link.from], &b = things[link.to];
+                    if (a.group != group || a.known == b.known) continue;
+                    if (a.known) b.shift = a.shift + link.shift, b.known = true;
+                    else a.shift = b.shift - link.shift, a.known = true;
+                    more = true;
+                }
+            }
+            bool fits = true;
+            for (const Link& link : links) {
+                if (things[link.from].group != group || std::abs(things[link.to].shift - things[link.from].shift - link.shift) < 1e-5) continue;
+                fits = false;
+                result.broken.push_back(link.dimension->name);
+            }
+            if (!fits) continue;
+            for (const Thing& thing : things) {
+                if (thing.group != group || std::abs(thing.shift) < 5e-7) continue;   // less than half a nanometre
+                if (moveAnchor(board, thing.anchor, axis, thing.shift)) ++result.moved;
+            }
+        }
+    }
+    return result;
+}
+
 Dimension dimensionBetween(const Board& board, DimAnchor first, Vec3 firstClick, DimAnchor second, Vec3 secondClick,
                            bool height) {
     Dimension dimension;
@@ -661,7 +782,7 @@ Dimension dimensionBetween(const Board& board, DimAnchor first, Vec3 firstClick,
         const double wanted = axisOf(click, dimension.axis);
         double best = 0;
         std::string edge;
-        for (const char* candidate : {"min", "centre", "max", "inner_min", "inner_max"}) {
+        for (const char* candidate : {"min", "centre", "max", "inner_min", "inner_max", "hole_min", "hole_max"}) {
             anchor.edge = candidate;
             double at;
             try {
@@ -670,7 +791,7 @@ Dimension dimensionBetween(const Board& board, DimAnchor first, Vec3 firstClick,
                 if (edge.empty() && std::string(candidate) == "max") {
                     throw;  // the thing itself is missing
                 }
-                continue;  // no walls: no inner edges
+                continue;  // no walls: no inner edges; no hole: none of that
             }
             if (edge.empty() || std::abs(at - wanted) < best) {
                 best = std::abs(at - wanted);

@@ -5862,13 +5862,27 @@ void BoardView::dimensionClick(QPoint point, bool height) {
             anchor.kind = DimAnchor::Kind::Board;
             break;
         default:
-            emit hint(tr("Dimension: click a part, the enclosure or the board."));
+            emit hint(tr("Dimension: click a part, a pad, the enclosure or the board."));
             return;
     }
     // Where the click landed: on what is drawn there, or on the board plane when it went through glass.
     const float depth = m_frame.depth[at];
     const Vec3 where = std::isfinite(depth) && pickKind(id) != Pick::Part ? camera().pointAt(point.x(), point.y(), depth)
                                                                            : camera().unproject(point.x(), point.y(), toMm(board.thickness));
+    // On the copper of a pad, or in its hole: the pad itself, not its part or the board.
+    if (anchor.kind != DimAnchor::Kind::Part) {
+        for (const Footprint& footprint : board.footprints) {
+            for (const Pad& pad : footprint.pads) {
+                if (pad.name.empty()) continue;
+                const bool front = (footprint.side == Side::Front) != pad.opposite, through = pad.drill > 0;
+                const double face = front ? toMm(board.thickness) : 0.0;
+                const bool onFace = std::abs(where.z - face) < 0.12 || (through && where.z > -0.12 && where.z < toMm(board.thickness) + 0.12);
+                if (!onFace || distance(Vec2{where.x * 1e6, where.y * 1e6}, padShape(footprint, pad)) > 0) continue;
+                anchor.kind = DimAnchor::Kind::Pad;
+                anchor.name = footprint.reference + "." + pad.name;
+            }
+        }
+    }
     if (!m_dimensionStarted) {
         m_dimensionStarted = true;
         m_dimensionFrom = anchor;
@@ -5899,19 +5913,26 @@ void BoardView::dimensionClick(QPoint point, bool height) {
     m_selection = {Selection::Kind::Dimension, static_cast<int>(board.dimensions.size()) - 1};
     emit selectionChanged();
     finishEdit();
-    emit hint(tr("Dimension %1 added. Double-click it to give it a value.").arg(QString::fromStdString(dimension.name)));
+    emit hint(tr("Dimension %1 added. Double-click it to give it a value, or to keep it when other things move.").arg(QString::fromStdString(dimension.name)));
 }
 
-bool BoardView::setDimensionValue(int index, double mm, QString* error) {
+bool BoardView::setDimensionValue(int index, double mm, QString* error, std::optional<bool> hold) {
     Board& board = m_session.board;
     if (index < 0 || index >= static_cast<int>(board.dimensions.size())) {
         return false;
     }
     m_session.checkpoint();
     try {
-        setDimension(board, board.dimensions[index], mm);
+        Dimension& dimension = board.dimensions[static_cast<std::size_t>(index)];
+        setDimension(board, dimension, mm);
+        if (hold) dimension.held = *hold;
+        dimension.value = mm;
+        // The other held ones follow, or say that this cannot be.
+        const std::string name = dimension.name;
+        const HeldDimensions held = holdDimensions(board);
+        if (std::find(held.broken.begin(), held.broken.end(), name) != held.broken.end()) throw std::runtime_error("This dimension contradicts others that are held, or things that cannot move");
     } catch (const std::exception& problem) {
-        m_session.forgetCheckpoint();
+        m_session.takeBack();
         if (error) {
             *error = findings::inLanguage(problem.what());
         }

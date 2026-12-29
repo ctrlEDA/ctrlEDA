@@ -64,6 +64,17 @@ double measure(const Board& board, const Dimension& dimension);
 // board) so the dimension shows `mm`. Throws when nothing can move.
 void setDimension(Board& board, const Dimension& dimension, double mm);
 
+// Whether a held dimension shows its value (to a hundredth of a micrometre); true for one that is not held.
+bool dimensionKept(const Board& board, const Dimension& dimension);
+// Moves footprints and parts so that every held dimension shows its value again. What hangs on the board or on a
+// locked footprint follows that; what only hangs together follows the one that was moved since `before` (null: not
+// known), else the one the dimensions start from. Things whose dimensions contradict each other stay where they are.
+struct HeldDimensions {
+    int moved = 0;
+    std::vector<std::string> broken;   // the names of those that cannot be kept
+};
+HeldDimensions holdDimensions(Board& board, const Board* before = nullptr);
+
 // The dimension two clicks ask for: from the thing clicked first to the one
 // clicked second. It runs along X or Y, whichever the two clicked points
 // are farther apart in, or along Z when `height` is set. At each thing it

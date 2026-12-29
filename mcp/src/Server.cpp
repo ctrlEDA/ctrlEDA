@@ -580,6 +580,13 @@ void Session::takeEdges() {
     if (!board.zones.empty()) core::fillZones(board);   // the copper keeps away from the new edge
 }
 
+void Session::holdDimensions() {
+    const core::HeldDimensions held = core::holdDimensions(board, undoStack.empty() ? nullptr : &undoStack.back());
+    brokenDimensions = held.broken;
+    if (held.moved > 0 && !board.zones.empty() && !board.teardrops) core::fillZones(board);   // with teardrops poured after them
+    if (held.moved > 0 && board.teardrops) teardropsFor = 0;
+}
+
 void Session::refreshTeardrops() {
     if (!board.teardrops) {
         teardropsFor = 0;
@@ -1178,7 +1185,14 @@ struct Server::Impl {
         } catch (const std::exception& error) {
             result["broken"] = error.what();
         }
+        if (dimension.held) result["held_at"] = round3(dimension.value), result["kept"] = dimensionKept(board, dimension);
         return result;
+    }
+
+    // The other held dimensions follow the new one; one that contradicts them is not taken (the edit is given up).
+    void holdOrRefuse(const std::string& name) {
+        const HeldDimensions held = core::holdDimensions(board);
+        if (std::find(held.broken.begin(), held.broken.end(), name) != held.broken.end()) throw ToolError("The dimension '" + name + "' contradicts others that are held, or things that cannot move");
     }
 
     Dimension& dimensionOf(const std::string& name) {
@@ -7284,7 +7298,8 @@ struct Server::Impl {
              {"to", str("board, a footprint reference, a pad (reference.pad, J1.3) or a part name")},
              {"to_edge", {{"type", "string"}, {"enum", {"centre", "min", "max", "inner_min", "inner_max", "hole_min", "hole_max"}}}},
              {"axis", {{"type", "string"}, {"enum", {"x", "y", "z"}}}},
-             {"value", num("Distance in mm to set at once")}},
+             {"value", num("Distance in mm to set at once")},
+             {"hold", boolean("Keep the distance from now on: what is at 'to' follows when something it hangs on moves. Default false.")}},
             {"from", "to", "axis"}, true, [this](const json& args) {
                 Dimension dimension;
                 dimension.name = text(args, "name", "");
@@ -7307,26 +7322,33 @@ struct Server::Impl {
                     if (args.contains("value")) {
                         setDimension(board, dimension, number(args, "value"));
                     }
-                    measure(board, dimension);
+                    dimension.value = measure(board, dimension);
                 } catch (const std::exception& error) {
                     throw ToolError(error.what());
                 }
+                dimension.held = args.value("hold", false);
                 board.dimensions.push_back(dimension);
+                holdOrRefuse(dimension.name);
                 return dimensionJson(dimension);
             }});
 
         add("dimension_set", {"Give a dimension a value: the thing at its 'to' end moves (or the one at 'from' "
                               "when 'to' is the board) until the dimension shows the value. Tracks do not move "
-                              "with a footprint.",
-            {{"name", str("Name of the dimension")}, {"value", num("Distance in mm")}}, {"name", "value"}, true,
+                              "with a footprint. With hold=true the distance is kept from now on, with false no more; then 'value' may be left out.",
+            {{"name", str("Name of the dimension")}, {"value", num("Distance in mm")}, {"hold", boolean("Keep the distance when other things move")}}, {"name"}, true,
             [this](const json& args) {
-                const Dimension dimension = dimensionOf(text(args, "name"));
+                const std::string name = text(args, "name");
+                if (!args.contains("value") && !args.contains("hold")) throw ToolError("Give 'value', 'hold' or both");
+                Dimension& dimension = dimensionOf(name);
                 try {
-                    setDimension(board, dimension, number(args, "value"));
+                    if (args.contains("value")) setDimension(board, dimension, number(args, "value"));
+                    dimension.held = args.value("hold", dimension.held);
+                    dimension.value = args.contains("value") ? number(args, "value") : measure(board, dimension);
                 } catch (const std::exception& error) {
                     throw ToolError(error.what());
                 }
-                return dimensionJson(dimension);
+                holdOrRefuse(name);
+                return dimensionJson(dimensionOf(name));
             }});
 
         add("dimension_remove", {"Remove a dimension. Nothing moves.",

@@ -155,6 +155,7 @@ struct DimensionDrawing {
     Vec3 fromRef, toRef;    // where the leading lines start
     std::string text;
     bool valid = false;     // false when a thing it names is gone
+    bool held = false, kept = true;   // held at a value, and whether it shows it
 };
 DimensionDrawing dimensionDrawing(const core::Board& board, int index);
 

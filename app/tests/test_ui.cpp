@@ -2958,6 +2958,46 @@ private slots:
         QVERIFY(session.board.vias.empty());
     }
 
+    void aDimensionIsKeptWhenOtherThingsMove() {
+        MainWindow window;
+        ctrleda::mcp::Session& session = window.session();
+        session.board = sample();
+        session.board.dimensions.push_back({"D1", {DimAnchor::Kind::Footprint, "R1", "centre"}, {DimAnchor::Kind::Footprint, "R2", "centre"}, 'x'});
+        session.notify();
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        const Point first = session.board.footprints[0].position;
+        const auto answer = [&](double mm, bool hold) {
+            QTimer::singleShot(0, &window, [&, mm, hold] {
+                auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                QCOMPARE(dialog->objectName(), QString("dimensionValue"));
+                dialog->findChild<QDoubleSpinBox*>("value")->setValue(mm);
+                dialog->findChild<QCheckBox*>("hold")->setChecked(hold);
+                picture(dialog, "dimension-value.png");
+                dialog->accept();
+            });
+            emit window.findChild<BoardView*>()->dimensionActivated(0);
+        };
+        answer(12, true);
+        QVERIFY(session.board.dimensions[0].held);
+        QCOMPARE(session.board.footprints[1].position.x, first.x + fromMm(12));
+        // An agent, a typed number, a drag: whatever moves R1 takes R2 along, and one undo takes both back.
+        session.checkpoint();
+        session.board.footprints[0].position.x += fromMm(3);
+        session.notify();
+        QCOMPARE(session.board.footprints[1].position.x, first.x + fromMm(15));
+        QVERIFY(session.undo());
+        QCOMPARE(session.board.footprints[0].position.x, first.x);
+        QCOMPARE(session.board.footprints[1].position.x, first.x + fromMm(12));
+        // Let go, it is only a measure again.
+        answer(12, false);
+        QVERIFY(!session.board.dimensions[0].held);
+        session.board.footprints[0].position.x += fromMm(3);
+        session.notify();
+        QCOMPARE(session.board.footprints[1].position.x, first.x + fromMm(12));
+    }
+
     void oneButtonTurnsTheBoardInto3dWhereDimensionsMoveParts() {
         ctrleda::mcp::Session session;
         session.board = sample();
@@ -3052,6 +3092,54 @@ private slots:
         QVERIFY(std::abs(measure(board, made) - toMm(r1.x)) < 1e-6);
         QVERIFY(view.setDimensionValue(static_cast<int>(board.dimensions.size()) - 1, 6.0));
         QCOMPARE(board.footprints[0].position.x, fromMm(6.0));
+        // Kept from now on: the part dragged away comes back along the dimension, and goes where it is put across it.
+        QVERIFY(view.setDimensionValue(static_cast<int>(board.dimensions.size()) - 1, 6.0, nullptr, true));
+        QVERIFY(board.dimensions.back().held);
+        const Point heldAt = board.footprints[0].position;
+        view.boardChanged();   // there is no window here to say so
+        QVERIFY(!view.grab().isNull());
+        const QPoint take = on3d(toMm(heldAt.x) + 0.35, toMm(heldAt.y), top), put = on3d(toMm(heldAt.x) + 4.35, toMm(heldAt.y) + 2, top);   // beside the line of the dimension
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, take);
+        QTest::mouseMove(&view, (take + put) / 2);
+        QTest::mouseMove(&view, put);
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, put);
+        QCOMPARE(view.selection().kind, BoardView::Selection::Kind::Footprint);
+        QCOMPARE(board.footprints[0].position.x, heldAt.x);
+        QVERIFY(board.footprints[0].position.y > heldAt.y + fromMm(1));
+        picture(&view, "held-dimension.png");
+        view.setViewAngle(0, 90);
+        QVERIFY(session.undo());
+        QCOMPARE(board.footprints[0].position, heldAt);
+        view.boardChanged();
+        // One against it is refused and changes nothing.
+        QString refused;
+        board.dimensions.push_back(board.dimensions.back());
+        board.dimensions.back().name = "Against", board.dimensions.back().held = false;
+        QVERIFY(!view.setDimensionValue(static_cast<int>(board.dimensions.size()) - 1, 9.0, &refused, true));
+        QVERIFY(!refused.isEmpty());
+        QCOMPARE(board.footprints[0].position, heldAt);
+        board.dimensions.pop_back();
+        view.boardChanged();
+        // A click on the copper of a pad takes the pad.
+        {
+            Footprint bare;
+            bare.reference = "TP1", bare.position = {fromMm(15), fromMm(4)};
+            Pad pad;
+            pad.name = "1", pad.shape = PadShape::Rect, pad.width = pad.height = fromMm(3);
+            bare.pads.push_back(pad);
+            board.footprints.push_back(bare);
+            view.boardChanged();
+            view.setTool(BoardView::Tool::Dimension);
+            QVERIFY(!view.grab().isNull());
+            QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier, on3d(0.6, 4, toMm(board.thickness)));
+            QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier, on3d(15, 4.2, toMm(board.thickness)));
+            QCOMPARE(board.dimensions.back().to.kind, DimAnchor::Kind::Pad);
+            QCOMPARE(QString::fromStdString(board.dimensions.back().to.name), QString("TP1.1"));
+            QCOMPARE(QString::fromStdString(board.dimensions.back().to.edge), QString("centre"));
+            board.dimensions.pop_back();
+            board.footprints.pop_back();
+            view.boardChanged();
+        }
         view.setViewAngle(-30, 50);
 
         // Back in 2D the enclosure cannot be selected: it is not there.

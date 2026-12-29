@@ -179,7 +179,7 @@ Lengths are in millimetres, X goes right, Y up, angles counter-clockwise.
 | `render_svg` | A picture of the board. |
 | `mech_add`, `mech_update`, `mech_remove`, `mech_list` | Mechanical parts seen only in 3D: a block, an enclosure made to measure, an STL model. |
 | `enclosure_boards` | Several boards in one enclosure: which place this board takes, the other boards, the connectors that belong to the enclosure (`save_as`). |
-| `dimension_add`, `dimension_set`, `dimension_remove`, `dimension_list` | Dimensions between the board, parts and mechanical parts; a value moves the thing at its end. |
+| `dimension_add`, `dimension_set`, `dimension_remove`, `dimension_list` | Dimensions between the board, parts and mechanical parts; a value moves the thing at its end, and with `hold` it is kept when other things move. |
 | `models_from_library` | Gives the parts on the board the 3D models of the library. |
 | `collisions_check` | Collisions of part bodies, enclosure, models and board. |
 | `render_3d` | A 3D picture of the board in PNG, from any angle, with a section and transparency. |

@@ -426,6 +426,8 @@ DimensionDrawing dimensionDrawing(const Board& board, int index) {
         char text[32];
         std::snprintf(text, sizeof text, "%.2f", to - from);
         drawing.text = text;
+        drawing.held = dimension.held, drawing.kept = dimensionKept(board, dimension);
+        if (drawing.held) drawing.text = drawing.kept ? "= " + drawing.text : drawing.text + " \xE2\x89\xA0 " + [&] { std::snprintf(text, sizeof text, "%.2f", dimension.value); return std::string(text); }();
         drawing.valid = true;
     } catch (const std::exception&) {
         drawing.valid = false;
@@ -766,7 +768,7 @@ Scene buildScene(const Board& board, const SceneOptions& options) {
                 continue;
             }
             const std::uint32_t id = pickId(Pick::Dimension, static_cast<int>(i));
-            const std::uint32_t colour = tint(kDimension, id);
+            const std::uint32_t colour = tint(d.kept ? kDimension : 0xe5484d, id);
             scene.lines.push_back({d.from, d.to, colour, 1.6f, id});
             scene.lines.push_back({d.fromRef, d.from, colour, 1, id});
             scene.lines.push_back({d.toRef, d.to, colour, 1, id});
