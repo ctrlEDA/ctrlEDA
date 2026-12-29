@@ -36,6 +36,7 @@ add_executable(ctrleda_tests
   test_directives.cpp
   test_chains.cpp
   test_jobs.cpp
+  test_partsource.cpp
   test_pads_binary.cpp
   test_fabrication.cpp
   test_router.cpp

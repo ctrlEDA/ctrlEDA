@@ -240,6 +240,8 @@ jobs:
           sudo apt-get -o Acquire::Retries=5 install -y libfuse2t64 desktop-file-utils || true
           # ngspice goes into the AppImage when it can be had (packaging/linux/appimage.sh).
           sudo apt-get -o Acquire::Retries=5 install -y ngspice || true
+          # For parts from a database over ODBC.
+          sudo apt-get -o Acquire::Retries=5 install -y libodbc2 || true
           packaging/linux/appimage.sh
           # The packed program starts and draws its window without a screen.
           image=$(ls appimage-out/*.AppImage)

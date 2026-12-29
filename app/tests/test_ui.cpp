@@ -82,6 +82,12 @@
 #include "ctrleda/core/Length.h"
 #include "BoardSetup.h"
 #include "JobsDialog.h"
+#include "PartSources.h"
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QScopeGuard>
 #include "RulesPage.h"
 #include "LayerForms.h"
 #include "Stitchings.h"
@@ -9465,6 +9471,109 @@ private slots:
         fill([](QDialog* dialog) { dialog->findChild<QCheckBox*>("directive")->setChecked(true); });
         QVERIFY(properties::editText(nullptr, session, sheet, 0));
         QVERIFY(sheet.texts[0].directive);
+    }
+
+    void partsComeFromADatabaseAndFromAServer() {
+        const QTemporaryDir place;
+        qputenv("CTRLEDA_USER_LIBRARY", place.filePath("own/own.ctrllib").toUtf8());
+        const auto back = qScopeGuard([] { qunsetenv("CTRLEDA_USER_LIBRARY"); });
+        ctrleda::mcp::Session session;
+        // A server that knows two parts: one told in the list, one asked for by itself. It lets in only with the token.
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        QStringList asked;
+        connect(&server, &QTcpServer::newConnection, &server, [&] {
+            QTcpSocket* socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+                const QString request = QString::fromUtf8(socket->readAll()), path = request.section(' ', 1, 1);
+                asked << path;
+                QByteArray body, state = "200 OK";
+                if (!request.contains("Authorization: Token secret", Qt::CaseInsensitive)) state = "401 Unauthorized";
+                else if (path == "/v1/categories.json") body = R"([{"id": "1", "name": "Resistors"}])";
+                else if (path == "/v1/parts/category/1.json") body = R"([{"id": "7", "name": "R-10k"}, {"id": "8", "name": "R-1k", "symbolIdStr": "Device:R", "fields": {"value": {"value": "1k"}}}])";
+                else if (path == "/v1/parts/7.json") body = R"({"id": "7", "symbolIdStr": "Device:R", "fields": {"value": {"value": "10k"}, "footprint": {"value": "Resistor_SMD:R_0603"}, "MPN": {"value": "X"}}})";
+                else state = "404 Not Found";
+                socket->write("HTTP/1.1 " + state + "\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+        ctrleda::io::PartSource web;
+        web.kind = ctrleda::io::PartSource::Kind::Web, web.name = "Server", web.token = "secret";
+        web.url = "http://127.0.0.1:" + std::to_string(server.serverPort());
+        sources::Fetched fetched = sources::fetch(web, place.path());
+        QVERIFY2(fetched.error.isEmpty(), qPrintable(fetched.error));
+        QCOMPARE(fetched.parts.size(), std::size_t{2});
+        QCOMPARE(fetched.parts[0].name, std::string("R-10k"));   // the answer for the part alone has no name
+        QCOMPARE(asked.count("/v1/parts/8.json"), 0);
+        web.token = "wrong";
+        QVERIFY(!sources::fetch(web, place.path()).error.isEmpty());
+        // Its file, and the library the parts are kept in.
+        web.token = "secret";
+        const QString file = place.filePath("company.kicad_httplib");
+        ctrleda::io::writeTextFile(file.toStdString(), ctrleda::io::writePartSource(web));
+        bool good = false;
+        const QStringList lines = sources::refresh(file, sources::symbolsFor(session, file), &good);
+        QVERIFY2(good, qPrintable(lines.join(' ')));
+        const auto kept = ctrleda::io::readLibrarySymbols(ctrleda::io::readTextFile(sources::libraryFile(file).toStdString()));
+        QCOMPARE(kept.size(), std::size_t{2});
+        QCOMPARE(kept[0].footprint, std::string("R_0603"));
+        session.addLibraries(ctrleda::mcp::Session::readLibraryFolder(place.filePath("own").toStdString()));
+        QVERIFY(session.symbols.count("R-10k"));
+        QVERIFY(!sources::symbolsFor(session, file).count("R-10k"));   // it is made anew, not of itself
+
+        if (!QSqlDatabase::isDriverAvailable("QSQLITE")) QSKIP("Qt has no driver for SQLite here");
+        if (qEnvironmentVariableIsSet("CTRLEDA_TRY_SOURCE")) {   // a source of one's own, to look at what comes
+            bool good = false;
+            qInfo().noquote() << sources::refresh(qEnvironmentVariable("CTRLEDA_TRY_SOURCE"), session.symbols, &good).join('\n');
+        }
+        const QString data = place.filePath("parts.sqlite");
+        {
+            QSqlDatabase database = QSqlDatabase::addDatabase("QSQLITE", "make");
+            database.setDatabaseName(data);
+            QVERIFY(database.open());
+            QSqlQuery query(database);
+            QVERIFY(query.exec("CREATE TABLE \"My Resistors\" (\"Part ID\" TEXT, Symbols TEXT, Footprints TEXT, Description TEXT, MPN TEXT, Value TEXT)"));
+            QVERIFY(query.exec("INSERT INTO \"My Resistors\" VALUES ('RES-1', 'Device:R', 'Resistor_SMD:R_0402', 'Small', 'M1', '4k7'), ('RES-2', 'Device:Missing', '', '', '', NULL)"));
+        }
+        QSqlDatabase::removeDatabase("make");
+        // Set in its window: the tables are read, the columns take their places by their names.
+        ctrleda::io::PartSource source;
+        source.name = "Stock";
+        PartSourceDialog dialog(source, place.path());
+        dialog.show();
+        dialog.findChild<QLineEdit*>("path")->setText("${CWD}/parts.sqlite");
+        dialog.findChild<QPushButton*>("addTable")->click();
+        dialog.findChild<QPushButton*>("tryIt")->click();
+        auto* table = dialog.findChild<QComboBox*>("table");
+        QVERIFY2(table->findText("My Resistors") >= 0, qPrintable(dialog.findChild<QLabel*>("message")->text()));
+        table->setCurrentIndex(table->findText("My Resistors"));
+        emit table->activated(table->currentIndex());
+        QCOMPARE(dialog.findChild<QComboBox*>("key")->currentText(), QString("Part ID"));
+        QCOMPARE(dialog.findChild<QComboBox*>("symbols")->currentText(), QString("Symbols"));
+        dialog.findChild<QPushButton*>("allColumns")->click();
+        QCOMPARE(dialog.findChild<QTableWidget*>("columns")->rowCount(), 2);   // MPN and Value
+        dialog.findChild<QPushButton*>("tryIt")->click();
+        QVERIFY2(dialog.findChild<QLabel*>("message")->text().contains('2'), qPrintable(dialog.findChild<QLabel*>("message")->text()));
+        picture(&dialog, "part-source.png");
+        const QString base = place.filePath("stock.kicad_dbl");
+        ctrleda::io::writeTextFile(base.toStdString(), ctrleda::io::writePartSource(dialog.source()));
+        // All of them fetched in the window of the sources.
+        PartSourcesDialog all(session);
+        all.show();
+        all.refreshAll({base});
+        QTRY_VERIFY_WITH_TIMEOUT(!all.busy(), 10000);
+        QVERIFY(all.changed());
+        const auto stock = ctrleda::io::readLibrarySymbols(ctrleda::io::readTextFile(sources::libraryFile(base).toStdString()));
+        QCOMPARE(stock.size(), std::size_t{1});
+        QCOMPARE(stock[0].name, std::string("RES-1"));
+        QCOMPARE(stock[0].value, std::string("4k7"));
+        QCOMPARE(stock[0].fields.at("mpn"), std::string("M1"));
+        QTRY_VERIFY(all.findChild<QPlainTextEdit*>("log")->toPlainText().contains("Device:Missing"));
+        picture(&all, "part-sources.png");
+        // A file that is not there does not become an empty database.
+        source.path = "gone.sqlite";
+        QVERIFY(!sources::fetch(source, place.path()).error.isEmpty());
+        QVERIFY(!QFileInfo::exists(place.filePath("gone.sqlite")));
     }
 
     void jobsAreSetAndRunInTheirWindow() {

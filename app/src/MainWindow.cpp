@@ -141,6 +141,7 @@
 #include "BarcodeDialog.h"
 #include "MergeDialog.h"
 #include "PartPins.h"
+#include "PartSources.h"
 #include "PartsTableDialog.h"
 #include "Properties.h"
 #include "Shapes.h"
@@ -656,6 +657,7 @@ void MainWindow::librariesRead(std::vector<std::vector<mcp::Session::LibraryFile
                                       : QStringLiteral(" ") + tr("Not found: %1").arg(missing.join(QStringLiteral(", ")))),
                              8000);
     emit librariesReady();
+    fetchPartSources();
 }
 
 // The folders the libraries are read from, kept in the settings.
@@ -859,6 +861,7 @@ void MainWindow::buildActions() {
     });
     add(file, nullptr, "books", QT_TR_NOOP("Library Packs..."), {}, [this] { libraryPacks(); });
     add(file, nullptr, "folder-open", QT_TR_NOOP("Library Folders..."), {}, [this] { editLibraryFolders(); });
+    add(file, nullptr, "database", QT_TR_NOOP("Parts from a Database or a Server..."), {}, [this] { partSources(); });
     add(fromKicad, nullptr, "import", QT_TR_NOOP("Import KiCad Footprints..."), {}, [this] { importFootprints(); });
     add(fromKicad, nullptr, "import", QT_TR_NOOP("Import KiCad Symbols..."), {}, [this] { importSymbols(); });
     add(fromKicad, nullptr, "import", QT_TR_NOOP("Import KiCad Netlist..."), {}, [this] { importNetlist(); });
@@ -9665,6 +9668,40 @@ void MainWindow::libraryPacks(const QString& wanted) {
     LibraryPacksDialog dialog(folder, this, wanted);
     dialog.exec();
     if (dialog.changed()) readLibraries();
+}
+
+void MainWindow::partSources() {
+    PartSourcesDialog dialog(m_session, this);
+    dialog.exec();
+    if (dialog.changed()) readLibraries();
+}
+
+void MainWindow::fetchPartSources() {
+    const Settings settings = Settings::load();
+    // Not in the tests, which bring their own libraries.
+    if (m_partSourcesFetched || !settings.partSourcesAtStart || settings.partSources.isEmpty() || qEnvironmentVariableIsSet("CTRLEDA_LIBRARIES")) return;
+    m_partSourcesFetched = true;
+    std::vector<std::pair<QString, std::map<std::string, core::SymbolDef>>> work;
+    for (const QString& file : settings.partSources) work.emplace_back(file, sources::symbolsFor(m_session, file));
+    auto told = std::make_shared<std::pair<bool, QStringList>>(false, QStringList());
+    QThread* thread = QThread::create([work = std::move(work), told] {
+        for (const auto& [file, symbols] : work) {
+            const QByteArray before = [&] { QFile kept(sources::libraryFile(file)); return kept.open(QIODevice::ReadOnly) ? kept.readAll() : QByteArray(); }();
+            bool good = false;
+            const QStringList lines = sources::refresh(file, symbols, &good);
+            QFile kept(sources::libraryFile(file));
+            if (good && kept.open(QIODevice::ReadOnly) && kept.readAll() != before) told->first = true;   // read again only when something is new
+            if (!good) told->second << lines;
+        }
+    });
+    m_libraryThreads.push_back(thread);
+    connect(thread, &QThread::finished, this, [this, thread, told] {
+        m_libraryThreads.removeAll(thread);
+        thread->deleteLater();
+        if (told->first) readLibraries();
+        if (!told->second.isEmpty()) statusBar()->showMessage(told->second.join(QStringLiteral("  ")), 15000);
+    });
+    thread->start();
 }
 
 // The installed packs against the lists of their sources, quietly and once a day.

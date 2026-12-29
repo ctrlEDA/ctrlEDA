@@ -74,6 +74,8 @@ Settings Settings::load() {
         QSettings().setValue(QStringLiteral("look/workshop"), true);
     }
     settings.libraryFolders = stored.value(QStringLiteral("libraries/folders"), settings.libraryFolders).toStringList();
+    settings.partSources = stored.value(QStringLiteral("libraries/partSources")).toStringList();
+    settings.partSourcesAtStart = stored.value(QStringLiteral("libraries/partSourcesAtStart"), true).toBool();
     settings.autosaveMinutes = std::clamp(stored.value(QStringLiteral("saving/autosaveMinutes"), settings.autosaveMinutes).toInt(), 0, 60);
     settings.mcpPort = stored.value(QStringLiteral("mcp/port"), settings.mcpPort).toInt();
     settings.mcpEnabled = stored.value(QStringLiteral("mcp/enabled"), settings.mcpEnabled).toBool();
@@ -106,6 +108,8 @@ void Settings::save() const {
     stored.setValue(QStringLiteral("drawing/fontChosen"), true);   // chosen with osifont already the default
     stored.setValue(QStringLiteral("drawing/changes"), drawingChanges);
     stored.setValue(QStringLiteral("libraries/folders"), libraryFolders);
+    stored.setValue(QStringLiteral("libraries/partSources"), partSources);
+    stored.setValue(QStringLiteral("libraries/partSourcesAtStart"), partSourcesAtStart);
     stored.setValue(QStringLiteral("saving/autosaveMinutes"), autosaveMinutes);
     stored.setValue(QStringLiteral("mcp/port"), mcpPort);
     stored.setValue(QStringLiteral("mcp/enabled"), mcpEnabled);

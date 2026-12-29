@@ -42,6 +42,8 @@ done
 
 # Qt and everything else from outside the system into the bundle.
 macdeployqt "$app" -executable="$app/Contents/MacOS/ctrleda-cli" -always-overwrite
+# Of the database drivers of Qt only SQLite: the others ask for clients of databases that are not here.
+find "$app/Contents/PlugIns/sqldrivers" -name '*.dylib' ! -name 'libqsqlite.dylib' -delete 2>/dev/null || true
 # macdeployqt leaves out libraries that only another library asks for (brotli's common part, in 0.6.0): each one
 # still named outside the bundle is copied in and named inside it, until none is left.
 frameworks="$app/Contents/Frameworks"

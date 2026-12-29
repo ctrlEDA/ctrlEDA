@@ -39,6 +39,9 @@ std::vector<core::SymbolDef> importKicadSymbols(const std::string& text);
 // files read as one library, so that a symbol may extend one in another file.
 std::vector<core::SymbolDef> importKicadSymbolFolder(const std::vector<std::string>& texts);
 
+// The name a field of KiCad has here: Datasheet is datasheet, "Manufacturer Part Number" is mpn; others stay.
+std::string kicadFieldName(const std::string& name);
+
 // What a schematic says about the board: the parts and how their pins are joined.
 struct NetlistComponent {
     std::string reference;
