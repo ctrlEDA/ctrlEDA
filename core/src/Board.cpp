@@ -1770,9 +1770,15 @@ void sizeIfMicro(const Board& board, Via& via) {
     via.drill = board.rules.microViaDrill;
 }
 
-TrackSurround trackSurround(const Board& board, int copperLayer) {
+TrackSurround trackSurround(const Board& board, int copperLayer, double frequency) {
     TrackSurround around;
-    const std::vector<Board::StackLayer> stack = stackupOf(board);
+    std::vector<Board::StackLayer> stack = stackupOf(board);
+    if (frequency <= 0) frequency = board.signalFrequency;
+    for (Board::StackLayer& layer : stack) {
+        if (layer.copper) continue;
+        const std::complex<double> there = calc::permittivityAt(layer.epsilon, layer.loss, layer.measuredAt, frequency);
+        layer.epsilon = there.real(), layer.loss = -there.imag() / there.real();
+    }
     const int coppers = static_cast<int>((stack.size() + 1) / 2);
     if (copperLayer < 0 || copperLayer >= coppers) return around;
     const std::size_t at = static_cast<std::size_t>(copperLayer) * 2;
@@ -1781,7 +1787,7 @@ TrackSurround trackSurround(const Board& board, int copperLayer) {
     if (copperLayer == 0 || copperLayer == coppers - 1) {
         const Board::StackLayer& under = stack[copperLayer == 0 ? at + 1 : at - 1];
         around.height = under.thickness;
-        around.epsilon = under.epsilon;
+        around.epsilon = under.epsilon, around.loss = under.loss;
         return around;
     }
     const Board::StackLayer& above = stack[at - 1];
@@ -1791,7 +1797,25 @@ TrackSurround trackSurround(const Board& board, int copperLayer) {
     around.nearer = std::min(above.thickness, below.thickness);
     around.epsilon = (above.epsilon * static_cast<double>(above.thickness) + below.epsilon * static_cast<double>(below.thickness)) /
                      static_cast<double>(above.thickness + below.thickness);
+    around.loss = (above.loss * static_cast<double>(above.thickness) + below.loss * static_cast<double>(below.thickness)) / static_cast<double>(above.thickness + below.thickness);
     return around;
+}
+
+TrackLine trackLine(const Board& board, int copperLayer, Coord width, double frequency, Coord coplanar) {
+    TrackLine line;
+    if (frequency <= 0) frequency = board.signalFrequency;
+    const TrackSurround around = trackSurround(board, copperLayer, frequency);
+    if (around.height <= 0 || width <= 0) return line;
+    Board there;   // the same build with the dielectrics as they are at this frequency
+    there.copperLayers = board.copperLayers, there.thickness = board.thickness, there.stackup = board.stackup, there.signalFrequency = frequency;
+    line.ohms = trackImpedance(there, copperLayer, width, coplanar);
+    line.epsilon = around.epsilon, line.loss = around.loss;
+    const double w = toMm(width), h = toMm(around.height), t = toMm(around.copper);
+    const double effective = around.stripline ? around.epsilon : calc::microstripPermittivity(w, h, around.epsilon, frequency);
+    line.delay = 1000.0 / 299.792458 * std::sqrt(effective);
+    const calc::Losses losses = around.stripline ? calc::striplineLosses(w, h, t, around.epsilon, around.loss, frequency) : calc::microstripLosses(w, h, t, around.epsilon, around.loss, frequency);
+    line.copperLoss = losses.copper, line.dielectricLoss = losses.dielectric;
+    return line;
 }
 
 std::vector<Track> trackPieces(const Board& board, int net, int layer, Point a, Point b, Coord usual) {

@@ -578,6 +578,17 @@ const char* const kSentences[] = {
     QT_TRANSLATE_NOOP("Findings", "Paste opening larger than the pad by"),
     QT_TRANSLATE_NOOP("Findings", "Paste opening larger than the pad by, as a part of its size"),
     QT_TRANSLATE_NOOP("Findings", "Mask openings may run into each other"),
+    QT_TRANSLATE_NOOP("Findings", "Only whole matrices are read from Touchstone files"),
+    QT_TRANSLATE_NOOP("Findings", "Touchstone files with G or H parameters are not read"),
+    QT_TRANSLATE_NOOP("Findings", "The reference impedance of the file is no number"),
+    QT_TRANSLATE_NOOP("Findings", "This is no Touchstone file: \"%1\" is no number"),
+    QT_TRANSLATE_NOOP("Findings", "There are no numbers in this file"),
+    QT_TRANSLATE_NOOP("Findings", "How many ports the file has is told by its name: .s1p, .s2p ..."),
+    QT_TRANSLATE_NOOP("Findings", "This file has too many ports"),
+    QT_TRANSLATE_NOOP("Findings", "Y and Z parameters are read for one port only"),
+    QT_TRANSLATE_NOOP("Findings", "There are too few numbers in this file for its ports"),
+    QT_TRANSLATE_NOOP("Findings", "The build of the board (its stackup) does not fit its layers and was left out."),
+    QT_TRANSLATE_NOOP("Findings", "How the dielectrics change with the frequency needs KiCad 11 and was left out."),
 };
 
 struct Sentence {

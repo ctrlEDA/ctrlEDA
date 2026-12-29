@@ -1,6 +1,7 @@
 #include "Folders.h"
 #include "Findings.h"
 #include "SimulationWindow.h"
+#include "SmithWindow.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -681,9 +682,24 @@ SimulationWindow::SimulationWindow(ctrleda::mcp::Session& session, QWidget* pare
             out << row.join(QLatin1Char(',')) << '\n';
         }
     });
+    m_smith = new QPushButton(tr("Smith Chart"), right);
+    m_smith->setObjectName(QStringLiteral("smith"));
+    m_smith->setToolTip(tr("What each voltage source looks into, over the frequency, as an impedance on a Smith chart"));
+    m_smith->setVisible(false);
+    connect(m_smith, &QPushButton::clicked, this, [this] {
+        const auto seen = ctrleda::io::sourceImpedances(m_session.board.schematic, m_result);
+        if (seen.empty()) {
+            m_status->setText(tr("For the Smith chart the current of a source, i(V1), and the voltages of its pins must be among the results."));
+            return;
+        }
+        auto* window = new SmithWindow(this);
+        for (const auto& [name, parameters] : seen) window->addMeasured(QString::fromStdString(name), parameters);
+        window->show();
+    });
     under->addWidget(m_phase);
     under->addWidget(m_separate);
     under->addStretch(1);
+    under->addWidget(m_smith);
     under->addWidget(csv);
     resultColumn->addLayout(under);
     split->setStretchFactor(1, 1);
@@ -909,10 +925,12 @@ bool SimulationWindow::run() {
         }
         m_results->setCurrentWidget(m_table);
         m_phase->setVisible(false);
+        m_smith->setVisible(false);
     } else {
         m_plot->setResult(m_result);
         m_results->setCurrentWidget(m_plot);
         m_phase->setVisible(m_result.complex);
+        m_smith->setVisible(m_result.complex && several.empty());
     }
     return true;
 }

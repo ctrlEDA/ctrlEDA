@@ -45,6 +45,8 @@ SimResult parseSpiceRaw(const std::string& text);
 // A number as SPICE writes it: "1u", "10k", "2.2meg", "100n", "1e-3", "5V" (letters after a suffix are
 // let be). False for text that is no number.
 bool spiceNumber(const std::string& text, double& value);
+// The same for a frequency: nobody means millihertz, so 100M and 100 MHz are a hundred million like 100meg.
+bool spiceFrequency(const std::string& text, double& hertz);
 
 // Where ngspice is: on the PATH, or in its usual places on Windows; empty when not found.
 std::string findNgspice();

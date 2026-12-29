@@ -506,6 +506,8 @@ std::string stackupText(const core::Board& board, const std::string& name) {
     for (const Board::StackLayer& layer : core::stackupOf(board)) {
         text << (layer.copper ? "copper      " : "dielectric  ") << number(toMm(layer.thickness)) << " mm";
         if (!layer.copper) text << "  er " << number(layer.epsilon);
+        if (!layer.copper && layer.loss > 0) text << "  loss " << number(layer.loss);
+        if (!layer.copper && layer.measuredAt > 0) text << "  at " << number(layer.measuredAt / 1e9) << " GHz";
         if (!layer.name.empty()) text << "  " << layer.name;
         text << "\n";
     }

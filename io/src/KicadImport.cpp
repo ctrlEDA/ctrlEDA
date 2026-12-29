@@ -2998,6 +2998,56 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
     // KiCad's grid origin, where the grid of the board runs through.
     if (const Node* setup = root.child("setup")) {
         if (const Node* origin = setup->child("grid_origin")) board.gridOrigin = place(plain(*origin));
+        // What the board is built of. KiCad counts the masks into the thickness of the board, ctrlEDA what lies between its faces.
+        if (const Node* built = setup->child("stackup")) {
+            std::vector<Board::StackLayer> stack;
+            for (const Node& item : built->items) {
+                if (item.head() != "layer") continue;
+                const Node* type = item.child("type");
+                const std::string kind = type ? type->value(0) : std::string();
+                Board::StackLayer layer;
+                layer.copper = kind == "copper";
+                if (!layer.copper && kind != "core" && kind != "prepreg" && item.value(0).rfind("dielectric", 0) != 0) continue;
+                // A dielectric of several sheets lists them after each other, with "addsublayer" between them.
+                struct Sheet { Coord thickness = 0; double epsilon = 4.5, loss = 0, frequency = 0; bool model = false; std::string material; };
+                std::vector<Sheet> sheets(1);
+                for (const Node& part : item.items) {
+                    if (!part.isList) {
+                        if (part.text == "addsublayer") sheets.emplace_back();
+                        continue;
+                    }
+                    Sheet& sheet = sheets.back();
+                    if (part.head() == "thickness") sheet.thickness = fromMm(part.number(0));
+                    else if (part.head() == "epsilon_r") sheet.epsilon = part.number(0);
+                    else if (part.head() == "loss_tangent") sheet.loss = std::clamp(part.number(0), 0.0, 1.0);
+                    else if (part.head() == "material") sheet.material = part.value(0);
+                    else if (part.head() == "spec_frequency") sheet.frequency = std::clamp(part.number(0), 0.0, 1e12);
+                    else if (part.head() == "dielectric_model") sheet.model = part.value(0) == "djordjevic_sarkar";
+                }
+                double permittivity = 0, loss = 0;
+                for (const Sheet& sheet : sheets) {
+                    layer.thickness += sheet.thickness;
+                    permittivity += sheet.epsilon * static_cast<double>(sheet.thickness), loss += sheet.loss * static_cast<double>(sheet.thickness);
+                    // KiCad writes no frequency when it is its usual one, 1 GHz.
+                    if (sheet.model && layer.measuredAt == 0) layer.measuredAt = sheet.frequency > 0 ? sheet.frequency : 1e9;
+                }
+                if (layer.copper) {
+                    layer.name = board.layerName(static_cast<int>(stack.size()) / 2);
+                } else if (layer.thickness > 0) {
+                    layer.epsilon = sheets.size() == 1 ? sheets[0].epsilon : permittivity / static_cast<double>(layer.thickness);
+                    layer.loss = sheets.size() == 1 ? sheets[0].loss : loss / static_cast<double>(layer.thickness);
+                    const std::string& material = sheets[0].material;
+                    layer.name = material.empty() || material == "FR4" || material == "Not specified" ? (kind == "prepreg" ? "prepreg" : "core") : material;
+                }
+                stack.push_back(layer);
+            }
+            if (stackupProblem(stack, board.copperLayers).empty()) {
+                setStackup(board, stack);
+                if (board.stackup == defaultStackup(board.copperLayers, board.thickness)) board.stackup.clear();
+            } else if (!stack.empty()) {
+                note("The build of the board (its stackup) does not fit its layers and was left out.");
+            }
+        }
         // KiCad 5 and before keep the design rules in the board file (KiCad 6 in the .kicad_pro, read
         // by importKicadProject): the smallest track, via and drill, the micro vias.
         const auto mm = [&](const char* name, Coord& into) {

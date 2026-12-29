@@ -557,9 +557,11 @@ BoardSetup::BoardSetup(const Board& board, QWidget* parent)
                                      "so the layers cross each other and block each other less."), layersPage));
 
     // What the board is built of, from the front to the back.
-    m_stack = new QTableWidget(0, 4, layersPage);
+    m_stack = new QTableWidget(0, 6, layersPage);
     m_stack->setObjectName(QStringLiteral("stackup"));
-    m_stack->setHorizontalHeaderLabels({tr("Layer"), tr("Kind"), tr("Thickness (mm)"), tr("Permittivity")});
+    m_stack->setHorizontalHeaderLabels({tr("Layer"), tr("Kind"), tr("Thickness (mm)"), tr("Permittivity"), tr("Loss tangent"), tr("Measured at (GHz)")});
+    m_stack->setToolTip(tr("With a loss tangent and the frequency both were measured at, a dielectric changes with the frequency as real ones do (Djordjevic and Sarkar)"));
+    m_stack->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_stack->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_stack->verticalHeader()->hide();
     auto* total = new QLabel(layersPage);
@@ -582,6 +584,15 @@ BoardSetup::BoardSetup(const Board& board, QWidget* parent)
     stackRow->addWidget(total, 1);
     stackRow->addWidget(usual);
     layersForm->addRow(stackRow);
+    m_signals = new QDoubleSpinBox(layersPage);
+    m_signals->setObjectName(QStringLiteral("signalFrequency"));
+    m_signals->setRange(0, 1000);
+    m_signals->setDecimals(3);
+    m_signals->setSuffix(tr(" GHz"));
+    m_signals->setSpecialValueText(tr("As the dielectrics were measured"));
+    m_signals->setValue(board.signalFrequency / 1e9);
+    m_signals->setToolTip(tr("Impedances and delays are counted with the dielectrics as they are at this frequency"));
+    layersForm->addRow(tr("Frequency of the signals"), m_signals);
     tabs->addTab(scrolled(layersPage), tr("Layers"));
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
@@ -609,7 +620,10 @@ void BoardSetup::showStack(const std::vector<Board::StackLayer>& stack) {
         kind->setData(Qt::UserRole, layer.copper);
         kind->setFlags(kind->flags() & ~Qt::ItemIsEditable);
         auto* epsilon = new QTableWidgetItem(layer.copper ? QString() : QString::number(layer.epsilon, 'g', 6));
+        auto* loss = new QTableWidgetItem(layer.loss > 0 ? QString::number(layer.loss, 'g', 6) : QString());
+        auto* measured = new QTableWidgetItem(layer.measuredAt > 0 ? QString::number(layer.measuredAt / 1e9, 'g', 9) : QString());
         if (layer.copper) {
+            for (QTableWidgetItem* none : {loss, measured}) none->setFlags(none->flags() & ~Qt::ItemIsEditable);
             // The copper layers are those of the board; only what lies between them has a name to give.
             name->setFlags(name->flags() & ~Qt::ItemIsEditable);
             epsilon->setFlags(epsilon->flags() & ~Qt::ItemIsEditable);
@@ -618,6 +632,8 @@ void BoardSetup::showStack(const std::vector<Board::StackLayer>& stack) {
         m_stack->setItem(at, 1, kind);
         m_stack->setItem(at, 2, new QTableWidgetItem(QString::number(toMm(layer.thickness), 'g', 9)));
         m_stack->setItem(at, 3, epsilon);
+        m_stack->setItem(at, 4, loss);
+        m_stack->setItem(at, 5, measured);
     }
 }
 
@@ -639,6 +655,15 @@ std::vector<Board::StackLayer> BoardSetup::stackup(QString* problem) const {
             const double epsilon = m_stack->item(at, 3)->text().trimmed().replace(',', '.').toDouble(&fine);
             layer.epsilon = fine ? epsilon : 0;
             if (problem && layer.epsilon < 1) *problem = tr("Build of the board: the dielectric %1 needs a permittivity of 1 at least.").arg(shown);
+            // Nothing written: not known.
+            const auto number = [&](int column, double most) {
+                const QString text = m_stack->item(at, column)->text().trimmed().replace(',', '.');
+                bool read = false;
+                const double value = text.toDouble(&read);
+                if (problem && !text.isEmpty() && (!read || value < 0 || value > most)) *problem = tr("Build of the board: the dielectric %1 needs a loss tangent from 0 to 1 and a frequency from 0 to 1000 GHz.").arg(shown);
+                return read && value >= 0 && value <= most ? value : 0.0;
+            };
+            layer.loss = number(4, 1), layer.measuredAt = number(5, 1000) * 1e9;
         }
         if (problem && layer.thickness <= 0) *problem = tr("Build of the board: the layer %1 needs a thickness.").arg(shown);
         stack.push_back(layer);
@@ -647,6 +672,8 @@ std::vector<Board::StackLayer> BoardSetup::stackup(QString* problem) const {
     if (stack == defaultStackup(m_copperLayers, m_thickness)) return {};
     return stack;
 }
+
+double BoardSetup::signalFrequency() const { return m_signals->value() * 1e9; }
 
 QDoubleSpinBox* BoardSetup::length(const QString& name) const { return findChild<QDoubleSpinBox*>(name); }
 

@@ -755,9 +755,15 @@ public:
         std::string name;      // "F.Cu", "prepreg", "core"
         Coord thickness = 0;
         double epsilon = 0;    // of a dielectric: its relative permittivity
+        double loss = 0;       // ... its loss tangent; 0 = not said
+        // ... the frequency both were measured at, Hz. With it they change with the frequency (calc::permittivityAt()).
+        double measuredAt = 0;
         bool operator==(const StackLayer&) const = default;
     };
     std::vector<StackLayer> stackup;
+    // The frequency of the signals, Hz: impedances and delays are counted with the dielectrics as they are there.
+    // 0 = as the datasheet says them.
+    double signalFrequency = 0;
     // What is seen in the 3D view only: enclosures and other mechanical
     // parts, and the dimensions between things.
     std::vector<MechPart> parts;
@@ -947,7 +953,7 @@ struct PlacedGraphic {
     double rotation = 0;     // of a text, on the board
     std::string text;
 };
-struct Board;
+class Board;
 std::vector<PlacedGraphic> placedGraphics(const Board& board);
 // A text on the board with the fields of the title block filled in: ${REVISION}, ${DATE}, ${TITLE}, ${COMMENT1}...
 std::string boardText(const Board& board, const std::string& text);
@@ -1020,8 +1026,18 @@ struct TrackSurround {
     Coord nearer = 0;      // stripline: the dielectric to the nearer of the two planes
     Coord copper = 0;      // thickness of the layer itself
     double epsilon = 0;
+    double loss = 0;       // the loss tangent, weighed in the same way
 };
-TrackSurround trackSurround(const Board& board, int copperLayer);
+// At the frequency of the signals of the board, or at another one (Hz) when it is said.
+TrackSurround trackSurround(const Board& board, int copperLayer, double frequency = 0);
+// A track as a line for signals of a frequency (Hz): 0 = the frequency of the board.
+struct TrackLine {
+    double ohms = 0;
+    double delay = 0;         // ps for a millimetre
+    double copperLoss = 0, dielectricLoss = 0;   // dB for a metre
+    double epsilon = 0, loss = 0;                // of the dielectric there
+};
+TrackLine trackLine(const Board& board, int copperLayer, Coord width, double frequency = 0, Coord coplanar = 0);
 // Lays a straight track of a net from `a` to `b` on a layer, as wide as new tracks of the net are
 // there (trackWidthOn) - or `width` when given. Where it runs through an area that has a track
 // width of its own, the piece inside is that wide: the track is parted at the edge of the area.

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <utility>
 
 namespace ctrleda::core::calc {
@@ -143,6 +144,69 @@ inline double differentialCoplanar(double widthMm, double pairGapMm, double grou
     const double air = part(squared(inner / ground), squared(outer / ground)) + 1.3 * t / groundGapMm + 1.3 * 2 * t / pairGapMm;
     const double filled = part(squared(sinhRatio(inner, ground)), squared(sinhRatio(outer, ground)));
     return std::min(2 * 376.730 / std::sqrt((air + er * filled) * (air + filled)), 2 * coplanar(widthMm, groundGapMm, heightMm, copperMm, er));
+}
+
+// The permittivity of a dielectric over the frequency, after Djordjevic and Sarkar ("Wideband frequency-domain
+// characterization of FR-4 and time-domain causality", 2001): from the permittivity and the loss tangent the datasheet
+// says at one frequency, with losses about the same from 1 kHz to 1 THz. The imaginary part is what is lost, below 0.
+// Without a loss, or without a frequency they were measured at, both stay as they are.
+inline std::complex<double> permittivityAt(double er, double lossTangent, double measuredHz, double frequencyHz) {
+    if (lossTangent <= 0 || measuredHz <= 0 || frequencyHz <= 0) return {er, -er * std::max(0.0, lossTangent)};
+    static constexpr double low = 1e3, high = 1e12;
+    const auto part = [](double f) { f = std::max(low, std::min(f, high)); return std::log(std::complex<double>(high, f) / std::complex<double>(low, f)); };
+    const std::complex<double> there = part(measuredHz);
+    const double slope = -lossTangent * er / there.imag();
+    return er + slope * (part(frequencyHz) - there) - std::complex<double>(0, lossTangent * er);
+}
+
+// How deep a current runs into copper at a frequency, in millimetres.
+inline double skinDepth(double frequencyHz) { return frequencyHz > 0 ? 1000 * std::sqrt(1.72e-8 / (3.14159265358979323846 * frequencyHz * 4e-7 * 3.14159265358979323846)) : 1e9; }
+// The resistance of a square of copper that thick at a frequency, in ohms.
+inline double sheetResistance(double copperMm, double frequencyHz) { return 1.72e-8 / (std::max(1e-6, std::min(copperMm > 0 ? copperMm : 1e9, skinDepth(frequencyHz))) / 1000); }
+
+// The effective permittivity of a microstrip: part of its field is in the air over it. With a frequency the field draws
+// into the board the more the higher it is, after Kirschning and Jansen.
+inline double microstripPermittivity(double widthMm, double heightMm, double er, double frequencyHz = 0) {
+    if (widthMm <= 0 || heightMm <= 0 || er < 1) return 0;
+    const double u = widthMm / heightMm;
+    double eff = (er + 1) / 2 + (er - 1) / 2 / std::sqrt(1 + 12 / u);
+    if (u < 1) eff += (er - 1) / 2 * 0.04 * (1 - u) * (1 - u);
+    if (frequencyHz <= 0) return eff;
+    const double fh = frequencyHz / 1e9 * heightMm;   // GHz mm
+    const double p1 = 0.27488 + u * (0.6315 + 0.525 / std::pow(1 + 0.0157 * fh, 20)) - 0.065683 * std::exp(-8.7513 * u);
+    const double p2 = 0.33622 * (1 - std::exp(-0.03442 * er));
+    const double p3 = 0.0363 * std::exp(-4.6 * u) * (1 - std::exp(-std::pow(fh / 38.7, 4.97)));
+    const double p4 = 1 + 2.751 * (1 - std::exp(-std::pow(er / 15.916, 8)));
+    return er - (er - eff) / (1 + p1 * p2 * std::pow((0.1844 + p3 * p4) * fh, 1.5763));
+}
+
+// What a track loses on a metre, in decibels: in the copper (smooth copper; a rough one loses more) and in the dielectric.
+struct Losses {
+    double copper = 0, dielectric = 0;
+    double all() const { return copper + dielectric; }
+};
+// A microstrip, the copper after Hammerstad and Jensen.
+inline Losses microstripLosses(double widthMm, double heightMm, double copperMm, double er, double lossTangent, double frequencyHz) {
+    Losses losses;
+    const double eff = microstripPermittivity(widthMm, heightMm, er, frequencyHz), air = microstrip(widthMm, heightMm, copperMm, 1);
+    if (eff <= 0 || air <= 0 || frequencyHz <= 0) return losses;
+    const double crowd = std::exp(-1.2 * std::pow(air / 376.730, 0.7));   // the current stands at the edges
+    losses.copper = 8.685889638 * std::sqrt(eff) * sheetResistance(copperMm, frequencyHz) * crowd / (air * widthMm / 1000);
+    if (er > 1) losses.dielectric = 8.685889638 * 3.14159265358979323846 * frequencyHz / 299792458.0 * er / std::sqrt(eff) * (eff - 1) / (er - 1) * lossTangent;
+    return losses;
+}
+// A stripline, after Cohn's rule for the copper as in Pozar's book.
+inline Losses striplineLosses(double widthMm, double betweenMm, double copperMm, double er, double lossTangent, double frequencyHz) {
+    Losses losses;
+    const double ohms = stripline(widthMm, betweenMm, copperMm, er), pi = 3.14159265358979323846;
+    if (ohms <= 0 || frequencyHz <= 0) return losses;
+    const double w = widthMm / 1000, b = betweenMm / 1000, t = std::clamp(copperMm, 0.001, betweenMm / 2) / 1000, rs = sheetResistance(copperMm, frequencyHz);
+    const double a = std::sqrt(er) * ohms < 120
+        ? 2.7e-3 * rs * er * ohms / (30 * pi * (b - t)) * (1 + 2 * w / (b - t) + (b + t) / (pi * (b - t)) * std::log((2 * b - t) / t))
+        : 0.16 * rs / (ohms * b) * (1 + b / (0.5 * w + 0.7 * t) * (0.5 + 0.414 * t / w + std::log(4 * pi * w / t) / (2 * pi)));
+    losses.copper = 8.685889638 * a;
+    losses.dielectric = 8.685889638 * pi * frequencyHz / 299792458.0 * std::sqrt(er) * lossTangent;
+    return losses;
 }
 
 }  // namespace ctrleda::core::calc

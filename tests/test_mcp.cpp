@@ -528,6 +528,29 @@ TEST_CASE("The build of the board is read and set through the MCP tools") {
     call(server, "redo");
     REQUIRE(call(server, "stackup_set", {{"reset", true}})["own"] == false);
     REQUIRE(call(server, "stackup_get")["layers"][1]["thickness"] == 0.2);
+    // Dielectrics that change with the frequency, and a track as a line there.
+    json real = layers;
+    for (json& layer : real) if (layer["kind"] == "dielectric") layer["loss_tangent"] = 0.02, layer["measured_at_ghz"] = 1;
+    call(server, "stackup_set", {{"layers", real}});
+    const json line = call(server, "impedance_width", {{"layer", "F.Cu"}, {"width", 0.2}, {"frequency_ghz", 10}});
+    CHECK(line["at"]["epsilon"].get<double>() < 4.1);
+    CHECK(line["at"]["dielectric_loss_db_per_m"].get<double>() > 10);
+    CHECK(call(server, "stackup_set", {{"signal_frequency_ghz", 10}})["own"] == true);
+    const json there = call(server, "stackup_get");
+    CHECK(there["signal_frequency_ghz"] == 10);
+    CHECK(there["layers"][1]["loss_tangent"] == 0.02);
+    CHECK(there["tracks"][0]["epsilon"].get<double>() < 4.1);
+    call(server, "stackup_set", {{"layers", layers}, {"signal_frequency_ghz", 0}});
+
+    const std::string chart = (std::filesystem::temp_directory_path() / "ctrleda-smith.svg").string();
+    const json smith = call(server, "smith_chart", {{"load", {25, -30}}, {"frequency", "868 MHz"}, {"parts", json::array({{{"kind", "series_l"}, {"value", "10n"}}})}, {"svg", chart}});
+    CHECK(smith["frequency"].get<double>() == 868e6);
+    CHECK(smith["matches"].size() >= 2);
+    CHECK(smith["seen_by_source"]["impedance"][1].get<double>() > 24);
+    CHECK(std::filesystem::file_size(chart) > 1000);
+    std::filesystem::remove(chart);
+    callExpectingToolError(server, "smith_chart", json::object());
+    callExpectingToolError(server, "smith_chart", {{"touchstone", "/nowhere/x.s1p"}});
 }
 
 TEST_CASE("A differential pair is laid in one stroke through the MCP tools") {

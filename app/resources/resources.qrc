@@ -27,6 +27,7 @@
     <file alias="brd-rule-area.svg">icons/brd-rule-area.svg</file>
     <file alias="brd-meander.svg">icons/brd-meander.svg</file>
     <file alias="calculator.svg">icons/calculator.svg</file>
+    <file alias="smith.svg">icons/smith.svg</file>
     <file alias="brd-unroute.svg">icons/brd-unroute.svg</file>
     <file alias="group.svg">icons/group.svg</file>
     <file alias="ungroup.svg">icons/ungroup.svg</file>
