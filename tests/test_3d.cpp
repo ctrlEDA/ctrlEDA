@@ -343,6 +343,100 @@ TEST_CASE("Collisions are found between bodies, parts and the board", "[3d]") {
         REQUIRE(found.size() == 1);
         CHECK(found[0].first == "board");
     }
+    SECTION("parts read from STL files are taken by their shape, against components, the board and each other") {
+        const auto stl = [](const std::string& name, const std::vector<std::array<float, 6>>& blocks) {
+            MechPart part;
+            part.name = name;
+            part.kind = MechPart::Kind::Mesh;
+            auto points = std::make_shared<std::vector<float>>();
+            for (const auto& b : blocks) {   // from x y z, size x y z
+                const auto block = test::blockModel(b[3], b[4], b[5]);
+                for (std::size_t i = 0; i < block->vertices.size(); i += 3) {
+                    points->push_back(block->vertices[i] + b[0] + b[3] / 2);
+                    points->push_back(block->vertices[i + 1] + b[1] + b[4] / 2);
+                    points->push_back(block->vertices[i + 2] + b[2]);
+                }
+            }
+            part.mesh = points;
+            return part;
+        };
+        board.footprints.clear();
+        // Two angles of two arms each, fitted into each other: the boxes around them share nearly all their room.
+        board.parts = {stl("one", {{0, 0, 20, 10, 2, 3}, {0, 0, 20, 2, 10, 3}}), stl("two", {{3, 8, 20, 10, 2, 3}, {11, 3, 20, 2, 7, 3}})};
+        CHECK(findCollisions(board).empty());
+        board.parts[1].position.x = -fromMm(2);   // its long arm reaches into the upright one
+        auto found = findCollisions(board);
+        REQUIRE(found.size() == 1);
+        CHECK(found[0].first == "one");
+        CHECK(found[0].second == "two");
+        CHECK(found[0].at.x == Approx(1.5).margin(0.6));
+        // One wholly in the solid of the other, and one that only lies on it.
+        board.parts = {stl("solid", {{0, 0, 20, 10, 10, 10}}), stl("core", {{4, 4, 24, 2, 2, 2}})};
+        CHECK(findCollisions(board).size() == 1);
+        board.parts[1].z = fromMm(6);
+        CHECK(findCollisions(board).empty());
+        // A block of our own in the solid.
+        MechPart block;
+        block.name = "block";
+        block.position = {fromMm(5), fromMm(5)}, block.z = fromMm(24);
+        block.sizeX = block.sizeY = block.sizeZ = fromMm(2);
+        board.parts = {stl("solid", {{0, 0, 20, 10, 10, 10}}), block};
+        CHECK(findCollisions(board).size() == 1);
+
+        // The board by its true outline: a pillar in the notch of an L, in a cutout, against the edge, through it.
+        board.outline = {{0, 0}, {fromMm(40), 0}, {fromMm(40), fromMm(15)}, {fromMm(20), fromMm(15)}, {fromMm(20), fromMm(30)}, {0, fromMm(30)}};
+        board.cutouts = {{{fromMm(5), fromMm(5)}, {fromMm(12), fromMm(5)}, {fromMm(12), fromMm(12)}, {fromMm(5), fromMm(12)}}};
+        board.parts = {stl("pillar", {{0, 0, -5, 3, 3, 20}})};
+        const auto at = [&](double x, double y) {
+            board.parts[0].position = {fromMm(x), fromMm(y)};
+            return findCollisions(board).size();
+        };
+        CHECK(at(30, 20) == 0);
+        CHECK(at(7, 7) == 0);
+        CHECK(at(20, 20) == 0);
+        CHECK(at(40, 5) == 0);
+        CHECK(at(19, 20) == 1);
+        CHECK(at(10, 7) == 1);
+        CHECK(at(30, 5) == 1);
+        // A plate much larger than the board, through the middle of its thickness and under it.
+        board.parts = {stl("plate", {{-100, -100, 0.8F, 300, 300, 5}})};
+        CHECK(findCollisions(board).size() == 1);
+        board.parts = {stl("plate", {{-100, -100, -5, 300, 300, 5}})};
+        CHECK(findCollisions(board).empty());
+
+        // A component in the free corner of an angle, inside the box around it.
+        board = smallBoard();
+        board.parts = {stl("angle", {{0, 0, 0, 20, 2, 5}, {0, 0, 0, 2, 20, 5}})};
+        const Point middle = board.footprints[1].position;
+        board.parts[0].position = {middle.x - fromMm(6), middle.y - fromMm(6)};
+        board.parts[0].z = fromMm(1.6);
+        CHECK(findCollisions(board).empty());
+        board.parts[0].position.x += fromMm(3);
+        found = findCollisions(board);
+        REQUIRE(found.size() == 1);
+        CHECK(found[0].first == "U1");
+    }
+    SECTION("two scans of 100 000 triangles are compared at once") {
+        const auto ball = [](double radius, double x) {
+            auto points = std::make_shared<std::vector<float>>();
+            const int n = 224;
+            const auto corner = [&](int i, int j) {
+                const double u = 3.14159265358979 * i / n, v = 2 * 3.14159265358979 * j / n;
+                for (const double c : {x + radius * std::sin(u) * std::cos(v), radius * std::sin(u) * std::sin(v), 60 + radius * std::cos(u)}) points->push_back(static_cast<float>(c));
+            };
+            for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) corner(i, j), corner(i + 1, j), corner(i + 1, j + 1), corner(i, j), corner(i + 1, j + 1), corner(i, j + 1);
+            MechPart part;
+            part.name = "ball" + std::to_string(radius);
+            part.kind = MechPart::Kind::Mesh, part.mesh = points;
+            return part;
+        };
+        board.parts = {ball(20, 0), ball(19.5, 39.6)};   // beside each other with 0.1 mm between them
+        CHECK(findCollisions(board).empty());
+        board.parts[1] = ball(19.5, 39.3);
+        CHECK(findCollisions(board).size() == 1);
+        board.parts[1] = ball(19, 0);                     // one in the other
+        CHECK(findCollisions(board).size() == 1);
+    }
     SECTION("a mesh through a component") {
         MechPart mesh;
         mesh.name = "fin";

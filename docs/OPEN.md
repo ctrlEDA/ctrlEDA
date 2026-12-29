@@ -44,7 +44,6 @@ One list of what is missing, limited or unverified in ctrlEDA. Every item has a 
 | V-07 | S | Verify IPC-2581 and ODB++ in a manufacturer's program; so far checked against the schema. |
 | T-03 | M | STEP export has surfaces of triangles, not the original curved ones, because the library keeps meshes. |
 | T-04 | M | Dimensions that keep their value when other things move; choosing a pad by a click in 3D. |
-| T-06 | S | Collisions compare the shape of one part with the box of the other, not shape with shape. |
 
 ## Import
 
