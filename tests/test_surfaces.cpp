@@ -50,6 +50,15 @@ void box(Mesh3& mesh, double size, bool inside) {
 
 double dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 
+double volumeOf(const Mesh3& mesh) {
+    double room = 0;
+    for (std::size_t t = 0; t < mesh.triangles(); ++t) {
+        const float* v = &mesh.vertices[t * 9];
+        room += (v[0] * (double(v[4]) * v[8] - double(v[5]) * v[7]) - v[1] * (double(v[3]) * v[8] - double(v[5]) * v[6]) + v[2] * (double(v[3]) * v[7] - double(v[4]) * v[6])) / 6;
+    }
+    return room;
+}
+
 int count(const SolidModel& model, Surface3::Kind kind) {
     int n = 0;
     for (const Body3& body : model.bodies) {
@@ -177,16 +186,39 @@ TEST_CASE("The board as STEP has components with round surfaces and solids", "[3
     CHECK(text.find("POLY_LOOP") == std::string::npos);
     // Read back, the pin fills the room its shape has: less than the triangles left out by a smoother reading.
     const auto back = step::readStep(path);
-    double room = 0;
-    for (std::size_t t = 0; t < back->triangles(); ++t) {
-        const float* v = &back->vertices[t * 9];
-        room += (v[0] * (double(v[4]) * v[8] - double(v[5]) * v[7]) - v[1] * (double(v[3]) * v[8] - double(v[5]) * v[6]) + v[2] * (double(v[3]) * v[7] - double(v[4]) * v[6])) / 6;
-    }
+    const double room = volumeOf(*back);
     const double pi = 3.14159265358979;
     const double foot = pi * 0.4 / 3 * (0.36 + 0.6 + 1), shank = pi * 2.6, collar = pi * 4, neck = pi * 1.5, head = 2 * pi / 3;
     // The rounded edge: a disc of 1.5 and the quarter ring around it.
     const double rounded = pi * 1.5 * 1.5 * 0.5 + 2 * pi * (1.5 * pi * 0.25 / 4 + 0.125 / 3);
     CHECK(room - 20 * 20 * 1.6 == Catch::Approx(foot + shank + collar + rounded + neck + head).epsilon(0.02));
     CHECK(back->max[2] == Catch::Approx(1.6 + 7).margin(0.01));
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("Holes that run into each other or over the edge leave a proper solid of the board", "[3d][step]") {
+    if (!step::available()) {
+        SUCCEED("This build has no Open CASCADE");
+        return;
+    }
+    Board board;
+    board.setRectangularOutline(fromMm(30), fromMm(20));
+    const auto hole = [&](double x, double y, double drill) { board.vias.push_back({0, {fromMm(x), fromMm(y)}, fromMm(drill + 0.4), fromMm(drill)}); };
+    hole(10, 10, 2);
+    hole(11.2, 10, 2);     // over the one before
+    hole(10, 10.1, 1);     // inside it
+    hole(20, 0, 2);        // half of it off the board
+    hole(20, 10, 2);       // on its own
+    board.cutouts.push_back({{fromMm(24), fromMm(4)}, {fromMm(28), fromMm(4)}, {fromMm(28), fromMm(8)}, {fromMm(24), fromMm(8)}});
+    hole(24, 6, 1);        // half of it in the cut-out
+    const std::string path = (std::filesystem::temp_directory_path() / "ctrleda-overlap.step").string();
+    CHECK(step::writeBoardStep(board, path, false).holes == 7);
+    const auto back = step::readStep(path);
+    const double pi = 3.14159265358979, lens = 2 * std::acos(0.6) - 0.6 * std::sqrt(4 - 1.44);
+    const double left = 30 * 20 - (2 * pi - lens) - pi / 2 - pi - 16 - pi * 0.25 / 2;
+    CHECK(volumeOf(*back) == Catch::Approx(left * 1.6).epsilon(0.0005));
+    const SolidModel model = findSurfaces(*back);
+    REQUIRE(model.bodies.size() == 1);
+    CHECK(model.bodies[0].closed);
     std::filesystem::remove(path);
 }

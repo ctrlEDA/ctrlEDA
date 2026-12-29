@@ -1,5 +1,6 @@
 #include "ctrleda/step/Step.h"
 
+#include "ctrleda/core/Geometry.h"
 #include "ctrleda/core/Surfaces.h"
 
 #include "ctrleda/core/Model3d.h"
@@ -21,6 +22,7 @@
 #include <stdexcept>
 
 #ifdef CTRLEDA_HAVE_OCCT
+#include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
@@ -58,6 +60,7 @@
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopTools_DataMapOfShapeInteger.hxx>
+#include <TopTools_ListOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
 #include <XCAFDoc_ColorTool.hxx>
@@ -579,19 +582,27 @@ BoardStepResult writeBoardStep(const core::Board& board, const std::string& path
         std::vector<Point> outline = board.outline;
         if (!turnsLeft(outline)) std::reverse(outline.begin(), outline.end());
         BRepBuilderAPI_MakeFace face(wireOf(outline), true);
-        for (std::vector<Point> cutout : board.cutouts) {
+        // Holes with room around them are bounds of the face. Those that run into each other or over the edge of the board
+        // would make a face whose bounds cross: they are taken out of the finished plate one after the other.
+        struct Opening {
+            Vec2 a, b;
+            double radius = 0;
+            const std::vector<Point>* corners = nullptr;   // of a cut-out
+            TopoDS_Wire wire;                              // left turning
+        };
+        std::vector<Opening> openings;
+        for (const std::vector<Point>& cutout : board.cutouts) {
             if (cutout.size() < 3) continue;
-            if (turnsLeft(cutout)) std::reverse(cutout.begin(), cutout.end());
-            face.Add(wireOf(cutout));
-            ++result.holes;
+            std::vector<Point> corners = cutout;
+            if (!turnsLeft(corners)) std::reverse(corners.begin(), corners.end());
+            openings.push_back({{}, {}, 0, &cutout, wireOf(corners)});
         }
         const auto drill = [&](Point at, Coord diameter) {
             if (diameter <= 0) return;
             gp_Circ circle(gp_Ax2(gp_Pnt(toMm(at.x), toMm(at.y), 0), gp_Dir(0, 0, 1)), toMm(diameter) / 2);
             TopoDS_Wire wire = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circle).Edge()).Wire();
-            wire.Reverse();
-            face.Add(wire);
-            ++result.holes;
+            const Vec2 middle{static_cast<double>(at.x), static_cast<double>(at.y)};
+            openings.push_back({middle, middle, static_cast<double>(diameter) / 2, nullptr, wire});
         };
         // A slot: two half circles joined by its long sides.
         const auto mill = [&](Point a, Point b, Coord width) {
@@ -604,10 +615,7 @@ BoardStepResult writeBoardStep(const core::Board& board, const std::string& path
             wire.Add(BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(b2, bEnd, b1).Value()).Edge());
             wire.Add(BRepBuilderAPI_MakeEdge(b1, a1).Edge());
             wire.Add(BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(a1, aEnd, a2).Value()).Edge());
-            TopoDS_Wire hole = wire.Wire();
-            hole.Reverse();
-            face.Add(hole);
-            ++result.holes;
+            openings.push_back({{static_cast<double>(a.x), static_cast<double>(a.y)}, {static_cast<double>(b.x), static_cast<double>(b.y)}, static_cast<double>(width) / 2, nullptr, wire.Wire()});
         };
         for (const Footprint& footprint : board.footprints) {
             for (const Pad& pad : footprint.pads) {
@@ -623,8 +631,75 @@ BoardStepResult writeBoardStep(const core::Board& board, const std::string& path
         for (const Via& via : board.vias) {
             if (viaIsThrough(board, via)) drill(via.position, via.drill);  // a blind or buried via is not a hole through the board
         }
+        result.holes = static_cast<int>(openings.size());
+        const auto corner = [](const std::vector<Point>& ring, std::size_t i) {
+            const Point p = ring[i % ring.size()];
+            return Vec2{static_cast<double>(p.x), static_cast<double>(p.y)};
+        };
+        // How near an opening comes to the line of a polygon, and whether two openings meet.
+        const auto toRing = [&](const Opening& o, const std::vector<Point>& ring) {
+            double least = 1e300;
+            const std::size_t own = o.corners ? o.corners->size() : 1;
+            for (std::size_t k = 0; k < own; ++k) {
+                const Vec2 a = o.corners ? corner(*o.corners, k) : o.a, b = o.corners ? corner(*o.corners, k + 1) : o.b;
+                for (std::size_t i = 0; i < ring.size(); ++i) least = std::min(least, segmentDistance(a, b, corner(ring, i), corner(ring, i + 1)));
+            }
+            return least - o.radius;
+        };
+        constexpr double kApart = 100;   // 0.1 um
+        const auto within = [&](const Opening& o, const std::vector<Point>& ring) { return insidePolygon(o.corners ? corner(*o.corners, 0) : o.a, ring); };
+        const auto meet = [&](const Opening& a, const Opening& b) {
+            if (a.corners && b.corners) return toRing(a, *b.corners) < kApart || within(a, *b.corners) || within(b, *a.corners);
+            if (a.corners || b.corners) {
+                const Opening &hole = a.corners ? b : a, &cutout = a.corners ? a : b;
+                return toRing(hole, *cutout.corners) < kApart || within(hole, *cutout.corners);
+            }
+            return segmentDistance(a.a, a.b, b.a, b.b) < a.radius + b.radius + kApart;
+        };
+        struct Room {
+            double left, right, low, high;
+        };
+        std::vector<Room> rooms;
+        for (const Opening& o : openings) {
+            Room room{std::min(o.a.x, o.b.x) - o.radius, std::max(o.a.x, o.b.x) + o.radius, std::min(o.a.y, o.b.y) - o.radius, std::max(o.a.y, o.b.y) + o.radius};
+            if (o.corners) {
+                room = {1e300, -1e300, 1e300, -1e300};
+                for (const Point p : *o.corners) {
+                    const double x = static_cast<double>(p.x), y = static_cast<double>(p.y);
+                    room = {std::min(room.left, x), std::max(room.right, x), std::min(room.low, y), std::max(room.high, y)};
+                }
+            }
+            rooms.push_back(room);
+        }
+        std::vector<char> alone(openings.size(), 1);
+        for (std::size_t i = 0; i < openings.size(); ++i) {
+            if (toRing(openings[i], board.outline) < kApart || !within(openings[i], board.outline)) alone[i] = 0;
+            for (std::size_t k = i + 1; k < openings.size(); ++k) {
+                if (rooms[i].left > rooms[k].right + kApart || rooms[k].left > rooms[i].right + kApart || rooms[i].low > rooms[k].high + kApart || rooms[k].low > rooms[i].high + kApart) continue;
+                if (meet(openings[i], openings[k])) alone[i] = alone[k] = 0;
+            }
+        }
+        for (std::size_t i = 0; i < openings.size(); ++i) if (alone[i]) face.Add(TopoDS::Wire(openings[i].wire.Reversed()));
         if (!face.IsDone()) throw std::runtime_error("The outline of the board does not make a face");
-        const TopoDS_Shape body = BRepPrimAPI_MakePrism(face.Face(), gp_Vec(0, 0, toMm(board.thickness))).Shape();
+        const double thick = toMm(board.thickness);
+        TopoDS_Shape body = BRepPrimAPI_MakePrism(face.Face(), gp_Vec(0, 0, thick)).Shape();
+        TopTools_ListOfShape plate, tools;
+        plate.Append(body);
+        for (std::size_t i = 0; i < openings.size(); ++i) {
+            if (alone[i]) continue;
+            gp_Trsf below;
+            below.SetTranslation(gp_Vec(0, 0, -1));
+            const TopoDS_Shape plug = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(openings[i].wire, true).Face(), gp_Vec(0, 0, thick + 2)).Shape();
+            tools.Append(plug.Moved(TopLoc_Location(below)));
+        }
+        if (!tools.IsEmpty()) {
+            BRepAlgoAPI_Cut cut;
+            cut.SetArguments(plate);
+            cut.SetTools(tools);
+            cut.Build();
+            if (!cut.IsDone() || cut.HasErrors()) throw std::runtime_error("The holes of the board that run into each other could not be taken out of it");
+            body = cut.Shape();
+        }
 
         Handle(TDocStd_Document) document = new TDocStd_Document("ctrleda");
         Handle(XCAFDoc_ShapeTool) shapes = XCAFDoc_DocumentTool::ShapeTool(document->Main());
