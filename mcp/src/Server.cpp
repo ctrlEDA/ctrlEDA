@@ -1039,6 +1039,9 @@ struct Server::Impl {
                        {"footprint", footprint.name}, {"at", mmPoint(footprint.position)},
                        {"rotation", footprint.rotation},
                        {"side", footprint.side == Side::Front ? "front" : "back"}, {"pads", pads}};
+        if (const int index = board.findFootprint(footprint.reference); index >= 0) {
+            if (const std::set<std::string> classes = partClassesOf(board, index); !classes.empty()) result["part_classes"] = classes;
+        }
         if (footprint.doNotPlace) {
             result["do_not_place"] = true;
         }
@@ -1326,6 +1329,12 @@ struct Server::Impl {
         }
         for (const SchCheckType& known : schematicCheckTypes()) checks[known.type] = severityName(schematicSeverityOf(board.rules, known.type));
         rules["checks"] = checks;
+        for (const PartClass& one : board.rules.partClasses) {
+            json entry = {{"name", one.name}};
+            for (const auto& [key, content] : {std::pair<const char*, const std::string*>{"references", &one.references}, {"footprint", &one.footprint}, {"side", &one.side}, {"rotation", &one.rotation}, {"sheet", &one.sheet}, {"field", &one.field}, {"condition", &one.condition}}) if (!content->empty()) entry[key] = *content;
+            rules["part_classes"].push_back(entry);
+        }
+        if (board.rules.sheetsAreClasses) rules["sheets_are_part_classes"] = true;
         for (const auto& [pair, weight] : board.rules.pinPairs) rules["pin_pairs"].push_back({pair.first, pair.second, severityName(weight)});
         return rules;
     }
@@ -1939,6 +1948,8 @@ struct Server::Impl {
              {"min_spokes", num("How many spokes at least join a pad with thermal relief to the pour. Default 2")},
              {"min_text_height", num("Least height of a text on the silkscreen; 0 = not checked. Default 0.8")},
              {"min_text_pen", num("Thinnest stroke of a text on the silkscreen; 0 = not checked. Default 0.08")},
+             {"part_classes", {{"type", "array"}, {"items", {{"type", "object"}}}, {"description", "All classes of parts, for conditions such as A.hasComponentClass('POWER'): [{\"name\", \"references\": \"R1, C*\", \"footprint\", \"side\": \"front\" or \"back\", \"rotation\", \"sheet\", \"field\": \"Name=pattern\", \"condition\"}]; what is given must all be so"}}},
+             {"sheets_are_part_classes", boolean("The parts of every sheet inside are a class with the name of the sheet")},
              {"pin_pairs", {{"type", "array"}, {"items", {{"type", "array"}, {"items", {{"type", "string"}}}}}, {"description", "What two types of pins on one net of the schematic mean, [[\"output\", \"tri_state\", \"ignore\"]]: input, output, bidirectional, tri_state, passive, unspecified, power_in, power_out, open_collector; error, warning or ignore"}}},
              {"checks", {{"type", "object"}, {"description", "Kind of finding to error, warning or ignore, for example {\"silk_over_pad\": \"ignore\"}"}}}},
             {}, true, [this](const json& args) {
@@ -2060,6 +2071,19 @@ struct Server::Impl {
                         } else {
                             r.severity[type] = parseSeverity(name);
                         }
+                    }
+                }
+                r.sheetsAreClasses = args.value("sheets_are_part_classes", r.sheetsAreClasses);
+                if (args.contains("part_classes")) {
+                    if (!args["part_classes"].is_array()) throw ParamError("'part_classes' must be a list");
+                    r.partClasses.clear();
+                    for (const json& entry : args["part_classes"]) {
+                        if (!entry.is_object()) throw ParamError("Every class of parts is an object with a name");
+                        const auto of = [&](const char* key) { return entry.contains(key) ? entry[key].is_string() ? entry[key].get<std::string>() : entry[key].dump() : std::string(); };
+                        const PartClass one{of("name"), of("references"), of("footprint"), of("side"), of("rotation"), of("sheet"), of("field"), of("condition")};
+                        if (const std::string wrong = partClassProblem(one); !wrong.empty()) throw ToolError(wrong);
+                        if (!one.side.empty() && one.side != "front" && one.side != "back") throw ToolError("The side of a class of parts is front or back");
+                        r.partClasses.push_back(one);
                     }
                 }
                 if (args.contains("pin_pairs")) {
@@ -6050,7 +6074,8 @@ struct Server::Impl {
              {"filled", boolean("rect, circle, polygon: filled lightly. Default false.")},
              {"x1", num("X of the start, of one corner or of the middle of the circle, in mm")}, {"y1", num("Y of it")},
              {"x2", num("X of the end or of the opposite corner (line, rect)")}, {"y2", num("Y of it")},
-             {"radius", num("Radius of the circle in mm")}},
+             {"radius", num("Radius of the circle in mm")},
+             {"area", {{"type", "object"}, {"description", "rect, polygon: a rule area. {\"net_class\": of the nets in it, \"part_class\": class of its parts for rules with conditions, \"do_not_place\": true}"}}}},
             {"kind"}, true, [this](const json& args) {
                 const std::string kind = text(args, "kind");
                 SymbolGraphic drawing;
@@ -6089,6 +6114,12 @@ struct Server::Impl {
                     const bool hex = drawing.colour.size() == 7 && drawing.colour[0] == '#' && drawing.colour.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos;
                     if (!drawing.colour.empty() && !hex) throw ParamError("'colour' must be like #1e90ff");
                 }
+                if (args.contains("area")) {
+                    if (!args["area"].is_object()) throw ParamError("'area' must be an object");
+                    if (kind != "rect" && kind != "polygon") throw ToolError("Only a rect or a polygon can be a rule area");
+                    drawing.area = true, drawing.netClass = args["area"].value("net_class", std::string()), drawing.partClass = args["area"].value("part_class", std::string());
+                    drawing.notPlaced = args["area"].value("do_not_place", false);
+                }
                 sch().drawings.push_back(drawing);
                 return json{{"drawings", sch().drawings.size()}};
             }});
@@ -6096,7 +6127,8 @@ struct Server::Impl {
         add("sch_text", {"Write a note on the sheet: a title of a block, a remark. It has no part in the nets.",
             {{"text", str("The note")}, {"x", num("X in mm")}, {"y", num("Y in mm")},
              {"size", num("Height of the letters in mm. Default 1.8.")},
-             {"rotation", num("0 or 90 degrees. Default 0.")}, {"bold", boolean("Bold letters")}, {"italic", boolean("Slanted letters")}},
+             {"rotation", num("0 or 90 degrees. Default 0.")}, {"bold", boolean("Bold letters")}, {"italic", boolean("Slanted letters")},
+             {"net_class", boolean("The text is the name of a net class: the net of the wire or pin at x, y is of it (after sch_to_board on the board too). Default false.")}},
             {"text", "x", "y"}, true, [this](const json& args) {
                 SchText note;
                 note.text = text(args, "text");
@@ -6108,6 +6140,7 @@ struct Server::Impl {
                 note.rotation = whole(args, "rotation", 0) == 90 ? 90 : 0;
                 note.bold = args.value("bold", false);
                 note.italic = args.value("italic", false);
+                note.directive = args.value("net_class", false);
                 sch().texts.push_back(note);
                 return json{{"texts", sch().texts.size()}};
             }});

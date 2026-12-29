@@ -1,4 +1,5 @@
 #include "ctrleda/io/Outputs.h"
+#include "ctrleda/core/Directives.h"
 #include "ctrleda/io/SheetLayout.h"
 
 #include <nlohmann/json.hpp>
@@ -939,6 +940,14 @@ std::string renderSchematicSvg(const Schematic& schematic, const DrawingStyle& s
             } else {
                 svg << "<circle cx=\"" << X(drawing.a.x) << "\" cy=\"" << Y(drawing.a.y) << "\" r=\"" << number(static_cast<double>(drawing.radius) / 1e6) << "\"" << own << "/>\n";
             }
+            // What a rule area says, inside its upper left corner.
+            if (const std::vector<Point> ring = core::areaCorners(drawing); !ring.empty()) {
+                Point corner = ring[0];
+                for (Point p : ring) corner = {std::min(corner.x, p.x), std::max(corner.y, p.y)};
+                const std::string says = core::areaText(drawing);
+                if (!says.empty()) svg << "<text x=\"" << number((static_cast<double>(corner.x) - minX) / 1e6 + 0.6) << "\" y=\"" << number((maxY - static_cast<double>(corner.y)) / 1e6 + 1.8) << "\" font-size=\"1.4\" font-style=\"italic\" stroke=\"none\" fill=\""
+                                       << (drawing.colour.empty() ? DrawingStyle::orElse(style.notes, style.text) : xml(drawing.colour)) << "\">" << xml(says) << "</text>\n";
+            }
         }
         svg << "</g>\n";
     }
@@ -1181,7 +1190,8 @@ std::string renderSchematicSvg(const Schematic& schematic, const DrawingStyle& s
     for (const SchText& text : schematic.texts) {
         const double x = (static_cast<double>(text.at.x) - minX) / 1e6, y = (maxY - static_cast<double>(text.at.y)) / 1e6;
         const double size = static_cast<double>(text.size) / 1e6;
-        double below = 0;
+        if (text.directive) svg << "<circle cx=\"" << number(x) << "\" cy=\"" << number(y) << "\" r=\"0.45\"/>\n";   // the wire it speaks of
+        double below = text.directive ? -0.5 : 0;
         for (const std::string& line : core::linesOf(text.text)) {
             if (!line.empty()) {
                 svg << "<text x=\"" << number(x) << "\" y=\"" << number(y + below) << "\" font-size=\"" << number(size) << "\"";

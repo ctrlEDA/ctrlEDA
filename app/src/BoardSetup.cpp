@@ -301,6 +301,44 @@ BoardSetup::BoardSetup(const Board& board, QWidget* parent)
     checksLayout->addWidget(m_checks);
     tabs->addTab(scrolled(checksPage), tr("Rule Check"));
 
+    // Classes of parts, for rules with conditions.
+    auto* partsPage = new QWidget(tabs);
+    auto* partsLayout = new QVBoxLayout(partsPage);
+    auto* partsNote = new QLabel(tr("Parts that belong to a class, for rules with conditions: A.hasComponentClass('POWER'). What is written in a row must all be so; rows of one name add up. A part of the schematic can also name its class in the field Component Class, or stand in a rule area."), partsPage);
+    partsNote->setWordWrap(true);
+    partsLayout->addWidget(partsNote);
+    m_partClasses = new QTableWidget(0, 8, partsPage);
+    m_partClasses->setObjectName(QStringLiteral("partClasses"));
+    m_partClasses->setHorizontalHeaderLabels({tr("Class"), tr("References"), tr("Footprint"), tr("Side"), tr("Rotation"), tr("Sheet"), tr("Field = value"), tr("Condition")});
+    m_partClasses->horizontalHeader()->setStretchLastSection(true);
+    const auto partRow = [this](const PartClass& one) {
+        const int row = m_partClasses->rowCount();
+        m_partClasses->insertRow(row);
+        const std::string* texts[] = {&one.name, &one.references, &one.footprint, nullptr, &one.rotation, &one.sheet, &one.field, &one.condition};
+        for (int column = 0; column < 8; ++column) if (texts[column]) m_partClasses->setItem(row, column, new QTableWidgetItem(QString::fromStdString(*texts[column])));
+        auto* side = new QComboBox(m_partClasses);
+        side->addItems({QString(), tr("front"), tr("back")});
+        side->setCurrentIndex(one.side == "front" ? 1 : one.side == "back" ? 2 : 0);
+        m_partClasses->setCellWidget(row, 3, side);
+    };
+    for (const PartClass& one : rules.partClasses) partRow(one);
+    partsLayout->addWidget(m_partClasses);
+    auto* partButtons = new QHBoxLayout;
+    auto* morePart = new QPushButton(tr("Add a Class"), partsPage);
+    morePart->setObjectName(QStringLiteral("addPartClass"));
+    connect(morePart, &QPushButton::clicked, this, [partRow] { partRow({}); });
+    auto* lessPart = new QPushButton(tr("Remove"), partsPage);
+    connect(lessPart, &QPushButton::clicked, this, [this] { if (m_partClasses->currentRow() >= 0) m_partClasses->removeRow(m_partClasses->currentRow()); });
+    partButtons->addWidget(morePart);
+    partButtons->addWidget(lessPart);
+    partButtons->addStretch(1);
+    partsLayout->addLayout(partButtons);
+    m_sheetClasses = new QCheckBox(tr("The parts of every sheet are a class with the name of the sheet"), partsPage);
+    m_sheetClasses->setObjectName(QStringLiteral("sheetClasses"));
+    m_sheetClasses->setChecked(rules.sheetsAreClasses);
+    partsLayout->addWidget(m_sheetClasses);
+    tabs->addTab(scrolled(partsPage), tr("Classes of Parts"));
+
     // Which kinds of pins may be joined: a click on a square goes from fine to a warning, an error and back.
     auto* pairsPage = new QWidget(tabs);
     auto* pairsLayout = new QVBoxLayout(pairsPage);
@@ -600,6 +638,16 @@ Rules BoardSetup::rules(QString* problem) const {
     }
 
     rules.pinPairs = m_pinPairs;
+    rules.partClasses.clear();
+    for (int row = 0; row < m_partClasses->rowCount(); ++row) {
+        const auto of = [&](int column) { return m_partClasses->item(row, column) ? m_partClasses->item(row, column)->text().trimmed().toStdString() : std::string(); };
+        const int side = static_cast<QComboBox*>(m_partClasses->cellWidget(row, 3))->currentIndex();
+        const PartClass one{of(0), of(1), of(2), side == 1 ? "front" : side == 2 ? "back" : "", of(4), of(5), of(6), of(7)};
+        if (one == PartClass{}) continue;
+        if (const std::string wrong = partClassProblem(one); !wrong.empty() && problem) *problem = tr("Classes of parts, row %1: %2").arg(row + 1).arg(QString::fromStdString(wrong));
+        rules.partClasses.push_back(one);
+    }
+    rules.sheetsAreClasses = m_sheetClasses->isChecked();
     rules.severity.clear();
     for (const ctrleda::drc::CheckType& known : ctrleda::drc::checkTypes()) {
         const QComboBox* weight = weightOf(QString::fromLatin1(known.type));

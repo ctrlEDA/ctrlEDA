@@ -49,6 +49,10 @@ Versions are numbered MAJOR.MINOR.PATCH. Before version 1.0, MINOR means new fea
 - **Two more checks**: copper that runs out into a sharp point which may come loose, and a footprint that says it is soldered on the surface or through holes while its pads say otherwise (off by default).
 - **What a pad is for**: castellated, for heat, a test point, a mark, press-fit, mechanical. The edge of the board may go through a castellated pad. It is a column of the pads in the library editor, and comes with an import of KiCad.
 - **Filled shapes of copper keep their corners**: they were rounded by half the thinnest stroke.
+- **Net classes written on the sheet**: a text with "Net class of the wire it stands on" gives its net, or all nets of a bus, a class on the board.
+- **Rule areas**: a frame or a polygon on the sheet gives the nets in it a class, its parts a class of parts, or leaves its parts out. Around the box of a sheet it speaks of the parts on that sheet.
+- **Classes of parts** for rules with conditions, `A.hasComponentClass('POWER')`: by the field Component Class, by a rule area, or in Board Setup by reference, footprint, side, sheet, field or a condition. They come with an import of KiCad.
+- **Import of KiCad**: what a board file says of its parts (part number, manufacturer and other fields) is taken too, also without a schematic.
 
 ### Checked against KiCad's own test designs
 - **Nets of a KiCad schematic**: compared with the netlists KiCad keeps for its tests, and now the same. Entries of two signals that leave a bus at one point stay two nets; a bus goes into a sheet under another name; a bus with a global name joins sheets; a name with a line over it, `~{RST}`, is no bus; a plain name of the top sheet stays apart from a global one spelled the same; supplies that hold on their own sheet only; references of a sheet used twice in files of KiCad 6; net names made of a field of the sheet.

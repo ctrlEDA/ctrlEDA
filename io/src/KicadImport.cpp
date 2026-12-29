@@ -1,5 +1,6 @@
 #include "ctrleda/io/KicadImport.h"
 #include "ctrleda/core/SchCheck.h"
+#include "ctrleda/core/Directives.h"
 
 #include "ctrleda/core/PinSwap.h"
 #include "ctrleda/core/Teardrops.h"
@@ -1087,6 +1088,9 @@ Footprint footprintFromNode(const Node& root, bool onBack, double placedAt) {
         }
         if (item.head() == "duplicate_pad_numbers_are_jumpers") footprint.sameNamesJoined = item.value(0) == "yes";
         if (item.head() == "jumper_pad_groups") footprint.jumpers = jumperGroups(item);
+        if (item.head() == "component_classes") {
+            for (const Node& one : item.items) if (one.head() == "class") footprint.partClasses.insert(one.value(0));
+        }
         if (item.head() == "attr") {
             footprint.maskBridges = std::any_of(item.items.begin(), item.items.end(), [](const Node& n) { return !n.isList && n.text == "allow_soldermask_bridges"; });
             for (const Node& word : item.items) {
@@ -1501,6 +1505,7 @@ NetlistReport applyNetlist(Board& board, const Netlist& netlist, const std::map<
         Footprint& footprint = board.footprints[index];
         footprint.value = component.value;
         footprint.doNotPlace = component.doNotPlace;
+        footprint.partClasses = component.partClasses;
         for (const std::string& key : footprint.schematicFields) {
             if (component.fields.count(key)) continue;
             footprint.fields.erase(key);
@@ -1544,6 +1549,9 @@ NetlistReport applyNetlist(Board& board, const Netlist& netlist, const std::map<
         }
     }
 
+    for (const NetlistNet& net : netlist.nets) {
+        if (const int index = board.findNet(net.name); index > 0) board.nets[static_cast<std::size_t>(index)].netClass = net.netClass;
+    }
     report.copper = copper.follow(board);
 
     for (const Footprint& footprint : board.footprints) {
@@ -1894,9 +1902,16 @@ Netlist schematicNetlist(const Schematic& schematic) {
         if (symbol.fields.count(kPinMapField)) mapped[symbol.reference] = &symbol;
         netlist.components.push_back(component);
     }
-    for (const SchNet& net : findSchematicNets(schematic).nets) {
+    const SchConnectivity nets = findSchematicNets(schematic);
+    const Directives says = directivesOf(schematic, nets);
+    for (NetlistComponent& component : netlist.components) {
+        if (says.notPlaced.count(component.reference)) component.doNotPlace = true;
+        if (const auto classes = says.partClasses.find(component.reference); classes != says.partClasses.end()) component.partClasses = classes->second;
+    }
+    for (const SchNet& net : nets.nets) {
         NetlistNet entry;
         entry.name = net.name;
+        if (const auto said = says.netClasses.find(net.name); said != says.netClasses.end()) entry.netClass = said->second;
         for (const auto& [reference, pin] : net.pins) {
             if (!reference.empty() && reference.front() == '#') continue;
             // One pin of a symbol can stand for several pads of the footprint.
@@ -2065,6 +2080,8 @@ struct SchReader {
             if (validBusAliasName(item.value(0)) && !members.empty()) schematic.busAliases[item.value(0)] = members;
         }
         std::vector<Point> junctions;
+        struct Flag { Point at; std::string netClass, partClass; };
+        std::vector<Flag> flags;
         for (const Node& item : root.items) {
             const std::string& kind = item.head();
             const std::size_t drawnBefore = schematic.drawings.size();
@@ -2241,18 +2258,54 @@ struct SchReader {
                     if (const Node* header = border->child("header")) table.header = header->value(0) != "no";
                 }
                 schematic.tables.push_back(table);
-            } else if (kind == "rule_area" || kind == "netclass_flag" || kind == "directive_label") {
-                note("Rule areas and directives on the sheet are left out.");
+            } else if (kind == "rule_area" && item.child("polyline") && item.child("polyline")->child("pts")) {
+                SymbolGraphic area;
+                area.kind = SymbolGraphic::Kind::Polygon, area.area = true;
+                for (const Node& point : item.child("polyline")->child("pts")->items) if (point.head() == "xy") area.points.push_back(schPoint(point));
+                if (area.points.size() >= 4 && area.points.front() == area.points.back()) area.points.pop_back();
+                if (const Node* dnp = item.child("dnp")) area.notPlaced = dnp->value(0) == "yes";
+                if (area.points.size() >= 3) {
+                    area.a = area.points.front();
+                    schematic.drawings.push_back(std::move(area));
+                }
+            } else if ((kind == "netclass_flag" || kind == "directive_label") && item.child("at")) {
+                Flag flag;
+                flag.at = schPoint(*item.child("at"));
+                for (const Node& property : item.items) {
+                    if (property.head() != "property" || property.value(1).empty()) continue;
+                    std::string* into = lower(property.value(0)) == "netclass" ? &flag.netClass : property.value(0) == kPartClassField ? &flag.partClass : nullptr;
+                    if (into) *into += (into->empty() ? "" : ", ") + property.value(1);
+                }
+                flags.push_back(std::move(flag));
             }
             // The lines of what was drawn: solid where KiCad says nothing else.
             for (std::size_t d = drawnBefore; d < schematic.drawings.size(); ++d) {
                 SymbolGraphic& drawn = schematic.drawings[d];
+                if (drawn.area) continue;   // dashed
                 drawn.stroke = SymbolGraphic::Stroke::Solid;
                 readLook(item, drawn.width, drawn.colour, drawn.stroke);
                 const Node* fill = item.child("fill");
                 const Node* type = fill ? fill->child("type") : nullptr;
                 drawn.filled = type && type->value(0) != "none" && drawn.kind != SymbolGraphic::Kind::Line && drawn.kind != SymbolGraphic::Kind::Arc;
             }
+        }
+        // A directive on the border of a rule area says something of what is in the area, any other of the wire it is on.
+        for (const Flag& flag : flags) {
+            bool taken = false;
+            for (SymbolGraphic& area : schematic.drawings) {
+                const std::vector<Point> ring = areaCorners(area);
+                for (std::size_t i = 0; i < ring.size(); ++i) {
+                    if (distance(Shape::circle(toVec(flag.at), 0), Shape::capsule(toVec(ring[i]), toVec(ring[(i + 1) % ring.size()]), 0)) > 5'000) continue;
+                    const auto join = [](std::string& into, const std::string& more) { if (!more.empty()) into += (into.empty() ? "" : ", ") + more; };
+                    join(area.netClass, flag.netClass), join(area.partClass, flag.partClass);
+                    taken = true;
+                    break;
+                }
+            }
+            if (taken || flag.netClass.empty()) continue;
+            SchText written;
+            written.text = flag.netClass, written.at = flag.at, written.size = fromMm(1.27), written.italic = true, written.directive = true;
+            schematic.texts.push_back(std::move(written));
         }
         // KiCad joins crossing wires only where a junction dot sits; here a wire joins another
         // where it ends on it. So a wire is cut in two where a junction lies on its middle.
@@ -3076,6 +3129,14 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
             for (const Node& property : item.items) {
                 if (property.head() == "property" && property.value(0) == "Reference") part.reference = property.value(1);
                 if (property.head() == "property" && property.value(0) == "Value") part.value = property.value(1);
+                if (property.head() == "property" && !property.value(1).empty() && property.value(1) != "~" && property.value(1) != "-") {
+                    // What else is said of the part, under the names the schematic has.
+                    static const std::set<std::string> others = {"Reference", "Value", "Footprint", "ki_fp_filters", "ki_locked", "ki_keywords", "Sheetname", "Sheetfile", "exclude_from_bom", "exclude_from_board", "dnp"};
+                    if (!others.count(property.value(0))) {
+                        const std::string key = symbolFieldName(property.value(0));
+                        part.fields[key] = property.value(1), part.schematicFields.insert(key);
+                    }
+                }
                 if (property.head() == "fp_text" && property.value(0) == "reference") part.reference = property.value(1);
                 if (property.head() == "fp_text" && property.value(0) == "value") part.value = property.value(1);
                 if (property.head() == "attr") {
@@ -3397,6 +3458,39 @@ void readKicadProjectRules(const std::string& text, Board& board, KicadProjectRe
         const std::string weight = erc[kicad].get<std::string>();
         rules.severity[ours] = weight == "error" ? Severity::Error : weight == "ignore" ? Severity::Ignore : Severity::Warning;
     }
+    // Classes of parts; one with several conditions of which any will do is several of one name here.
+    if (project.contains("component_class_settings") && project["component_class_settings"].is_object()) {
+        const nlohmann::json& settings = project["component_class_settings"];
+        if (settings.contains("sheet_component_classes") && settings["sheet_component_classes"].is_object()) rules.sheetsAreClasses = settings["sheet_component_classes"].value("enabled", false);
+        for (const nlohmann::json& entry : settings.value("assignments", nlohmann::json::array())) {
+            if (!entry.is_object() || !entry.contains("component_class") || !entry["component_class"].is_string()) continue;
+            const bool any = entry.contains("conditions_operator") && entry["conditions_operator"].is_string() && entry["conditions_operator"] == "ANY";
+            const PartClass empty{entry["component_class"].get<std::string>(), {}, {}, {}, {}, {}, {}, {}};
+            PartClass all = empty;
+            bool said = false;
+            const nlohmann::json conditions = entry.value("conditions", nlohmann::json::object());
+            if (conditions.is_object()) for (const auto& [key, content] : conditions.items()) {
+                const std::string type = key.substr(0, key.find('-'));
+                const auto of = [&](const char* name) { return content.is_object() && content.contains(name) && content[name].is_string() ? content[name].get<std::string>() : std::string(); };
+                const std::string first = of("primary"), second = of("secondary");
+                PartClass one = empty;
+                PartClass& into = any ? one : all;
+                const auto also = [&](const std::string& condition) { into.condition = into.condition.empty() ? condition : "(" + into.condition + ") && (" + condition + ")"; };
+                if (first.empty()) continue;
+                if (type == "REFERENCE") into.references = first;
+                else if (type == "FOOTPRINT") into.footprint = first.substr(first.find(':') == std::string::npos ? 0 : first.find(':') + 1);
+                else if (type == "SIDE") into.side = first == "Front" ? "front" : first == "Back" ? "back" : "";
+                else if (type == "ROTATION") into.rotation = first == "Any" ? "" : first;
+                else if (type == "FOOTPRINT_FIELD") also("A.getField('" + first + "') == '" + second + "'");
+                else if (type == "CUSTOM") also(first);
+                else if (type == "SHEET_NAME") also("A.memberOfSheet('" + first + "')");
+                else continue;
+                said = true;
+                if (any) rules.partClasses.push_back(one);
+            }
+            if (!any || !said) rules.partClasses.push_back(all);
+        }
+    }
     // The table of pins that do not go together: 0 fine, 1 a warning, 2 an error, for every two of KiCad's twelve types.
     if (project.contains("erc") && project["erc"].is_object() && project["erc"].contains("pin_map") && project["erc"]["pin_map"].is_array()) {
         const nlohmann::json& table = project["erc"]["pin_map"];
@@ -3539,6 +3633,23 @@ Board importKicadProject(const std::string& path, KicadProjectReport* report) {
     }
     if (fs::exists(schematic)) {
         board.schematic = importKicadSchematic(schematic.string(), report);
+        // What the schematic says beside the circuit. Its nets are called otherwise than those of the board file: found by their pins.
+        const Netlist drawn = schematicNetlist(board.schematic);
+        for (const NetlistNet& net : drawn.nets) {
+            if (net.netClass.empty()) continue;
+            std::map<int, int> on;
+            for (const auto& [reference, pin] : net.pins) {
+                const int index = board.findFootprint(reference);
+                if (index < 0) continue;
+                for (const Pad& pad : board.footprints[static_cast<std::size_t>(index)].pads) if (pad.name == pin && pad.net > 0) ++on[pad.net];
+            }
+            const auto most = std::max_element(on.begin(), on.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+            if (most != on.end()) board.nets[static_cast<std::size_t>(most->first)].netClass = net.netClass;
+        }
+        for (const NetlistComponent& component : drawn.components) {
+            const int index = board.findFootprint(component.reference);
+            if (index >= 0) board.footprints[static_cast<std::size_t>(index)].partClasses.insert(component.partClasses.begin(), component.partClasses.end());
+        }
     } else if (report) {
         report->notes.push_back("The project has no schematic file.");
     }

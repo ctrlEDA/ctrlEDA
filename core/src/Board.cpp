@@ -1107,9 +1107,33 @@ Coord Board::trackWidthOf(int net) const {
     return netClass && netClass->trackWidth > 0 ? netClass->trackWidth : rules.trackWidth;
 }
 
+// Whether a list divided by commas has the name.
+static bool listHas(const std::string& list, const std::string& name) {
+    for (std::size_t from = 0; from <= list.size();) {
+        const std::size_t to = std::min(list.find(',', from), list.size());
+        const std::size_t first = list.find_first_not_of(' ', from);
+        if (first < to) {
+            const std::size_t last = list.find_last_not_of(' ', to - 1);
+            if (list.compare(first, last + 1 - first, name) == 0) return true;
+        }
+        from = to + 1;
+    }
+    return false;
+}
+
+bool Board::inClass(int net, const std::string& pattern) const {
+    const NetClass* first = classOf(net);
+    if (matchesPattern(first ? first->name : std::string("Default"), pattern)) return true;
+    if (net <= 0 || net >= static_cast<int>(nets.size())) return false;
+    return std::any_of(rules.classes.begin(), rules.classes.end(), [&](const NetClass& one) { return matchesPattern(one.name, pattern) && listHas(nets[static_cast<std::size_t>(net)].netClass, one.name); });
+}
+
 const NetClass* Board::classOf(int net) const {
     if (net <= 0 || net >= static_cast<int>(nets.size())) {
         return nullptr;
+    }
+    if (const std::string& said = nets[static_cast<std::size_t>(net)].netClass; !said.empty()) {
+        for (const NetClass& netClass : rules.classes) if (listHas(said, netClass.name)) return &netClass;
     }
     for (const NetClass& netClass : rules.classes) {
         for (const std::string& pattern : netClass.patterns) {

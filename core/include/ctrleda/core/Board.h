@@ -275,6 +275,7 @@ struct Footprint {
     // between them is asked for. By groups of names, or all pads that share a name.
     std::vector<std::vector<std::string>> jumpers;
     Mounting mounting = Mounting::Unsaid;
+    std::set<std::string> partClasses;   // the classes of parts the schematic puts it in; for all of them see partClassesOf()
     bool sameNamesJoined = false;
     // The openings of the mask over its pads may run into each other, as at a connector with a very fine pitch.
     bool maskBridges = false;
@@ -299,6 +300,7 @@ std::vector<std::vector<std::string>> netTiesFrom(const std::string& text);
 struct Net {
     std::string name;
     Coord trackWidth = 0;  // 0 = use Rules::trackWidth
+    std::string netClass = {};  // the class the schematic gives it (see Directives.h), before the patterns; of several, "HV, SLOW", the first the rules have
 };
 
 struct Track {
@@ -463,6 +465,20 @@ struct NetClass {
     bool operator==(const NetClass&) const = default;
 };
 
+// Parts that belong to a class of parts ("POWER"), for rules with conditions. What is said must all be so; what is empty
+// is not asked. Several of one name add up.
+struct PartClass {
+    std::string name;
+    std::string references;   // patterns divided by commas: "R1, C*"
+    std::string footprint;    // a pattern
+    std::string side;         // "front", "back"
+    std::string rotation;     // degrees
+    std::string sheet;        // a pattern of the sheet the part is drawn on
+    std::string field;        // "Field=pattern"
+    std::string condition;    // in the language of the rules, about A
+    bool operator==(const PartClass&) const = default;
+};
+
 // A clearance between two sides, each a pattern of net names, or a class as "@NAME": it stands in place of the
 // clearances of the classes and the board, wider or tighter. The first one that fits a pair of nets counts.
 struct PairClearance {
@@ -564,6 +580,8 @@ struct Rules {
     Coord minTextHeight = fromMm(0.8);
     Coord minTextPen = fromMm(0.08);
     std::vector<NetClass> classes;
+    std::vector<PartClass> partClasses;
+    bool sheetsAreClasses = false;   // the parts of every sheet inside are a class with the name of the sheet
     // Findings whose weight differs from the usual one, by the type of finding.
     std::map<std::string, Severity> severity;
     // What two kinds of pins on one net mean where it is not as usual (see pinPairWeight() in SchCheck.h): the names of
@@ -721,6 +739,8 @@ public:
     Coord trackWidthOn(int net, int layer) const;
     // The class of a net, or nullptr when it is in none.
     const NetClass* classOf(int net) const;
+    // By the name of a class: whether the net is in it, also when another class of the net comes first.
+    bool inClass(int net, const std::string& pattern) const;
     // The gap copper of this net keeps from other copper; between two nets the larger one counts.
     Coord clearanceOf(int net) const;
     // On a copper layer: rules for some layers only count there. Without one (-1) such a rule counts when it asks for

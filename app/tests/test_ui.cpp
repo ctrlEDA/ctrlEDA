@@ -9428,6 +9428,70 @@ private slots:
         QCOMPARE(session.undoStack.size(), steps + 1);
     }
 
+    void aFrameOnTheSheetBecomesARuleArea() {
+        ctrleda::mcp::Session session;
+        Schematic& sheet = session.board.schematic;
+        NetClass high;
+        high.name = "HV";
+        session.board.rules.classes.push_back(high);
+        SymbolGraphic frame;
+        frame.kind = SymbolGraphic::Kind::Rect, frame.a = {0, 0}, frame.b = {fromMm(50), fromMm(30)};
+        sheet.drawings.push_back(frame);
+        sheet.texts.push_back({"HV", {fromMm(10), fromMm(10)}});
+        const auto fill = [](std::function<void(QDialog*)> change) {
+            QTimer::singleShot(0, [change] {
+                auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                change(dialog);
+                dialog->accept();
+            });
+        };
+        fill([](QDialog* dialog) {
+            auto* net = dialog->findChild<QComboBox*>("areaNetClass");
+            QVERIFY(!net->isEnabled());
+            dialog->findChild<QCheckBox*>("area")->setChecked(true);
+            QVERIFY(net->isEnabled());
+            QCOMPARE(net->itemText(1), QStringLiteral("HV"));
+            net->setCurrentIndex(1);
+            dialog->findChild<QLineEdit*>("areaPartClass")->setText("POWER");
+            dialog->findChild<QCheckBox*>("areaNotPlaced")->setChecked(true);
+        });
+        QVERIFY(properties::editSheetDrawing(nullptr, session, sheet, 0));
+        QVERIFY(sheet.drawings[0].area && sheet.drawings[0].notPlaced);
+        QCOMPARE(sheet.drawings[0].netClass, std::string("HV"));
+        QCOMPARE(sheet.drawings[0].partClass, std::string("POWER"));
+        QVERIFY(ctrleda::io::renderSchematicSvg(sheet).find("HV  |  POWER  |  DNP") != std::string::npos);
+        fill([](QDialog* dialog) { dialog->findChild<QCheckBox*>("directive")->setChecked(true); });
+        QVERIFY(properties::editText(nullptr, session, sheet, 0));
+        QVERIFY(sheet.texts[0].directive);
+    }
+
+    void classesOfPartsAreATableInTheBoardSetup() {
+        Board board;
+        board.rules.partClasses = {{"POWER", "Q*", {}, "back", {}, {}, {}, {}}};
+        BoardSetup setup(board);
+        auto* table = setup.findChild<QTableWidget*>("partClasses");
+        QVERIFY(table);
+        QString problem;
+        QVERIFY(setup.rules(&problem).partClasses == board.rules.partClasses);
+        setup.findChild<QPushButton*>("addPartClass")->click();
+        QCOMPARE(table->rowCount(), 2);
+        QCOMPARE(setup.rules(&problem).partClasses.size(), std::size_t{1});   // an empty row is none
+        table->setItem(1, 0, new QTableWidgetItem("HOT"));
+        table->setItem(1, 7, new QTableWidgetItem("A.Reference =="));
+        setup.rules(&problem);
+        QVERIFY(problem.contains("HOT"));
+        problem.clear();
+        table->item(1, 7)->setText("A.Reference == 'U1'");
+        QCOMPARE(setup.rules(&problem).partClasses.size(), std::size_t{2});
+        QVERIFY(problem.isEmpty());
+        if (qEnvironmentVariableIsSet("CTRLEDA_SHOTS")) {
+            for (QTabWidget* tabs : setup.findChildren<QTabWidget*>()) for (int i = 0; i < tabs->count(); ++i) if (tabs->widget(i)->isAncestorOf(table)) tabs->setCurrentIndex(i);
+            setup.resize(1000, 600), setup.show(), QTest::qWait(100);
+            setup.grab().save(qEnvironmentVariable("CTRLEDA_SHOTS") + "/partclasses.png");
+        }
+    }
+
     void thePinsThatGoTogetherAreATableInTheBoardSetup() {
         Board board;
         BoardSetup setup(board);

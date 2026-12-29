@@ -15,6 +15,7 @@ add_library(ctrleda_core STATIC
   src/Schematic.cpp
   src/SchEdit.cpp
   src/SchCheck.cpp
+  src/Directives.cpp
   src/SheetObjects.cpp
   src/Length.cpp
   src/StrokeFont.cpp
