@@ -24,7 +24,6 @@ One list of what is missing, limited or unverified in ctrlEDA. Every item has a 
 
 | Mark | Size | What |
 | --- | --- | --- |
-| D-16 | M | Automatic placement: better results on dense boards. |
 | R-06 | L | Controlled impedance: check against a field solver and a manufacturer's calculator. |
 | R-07 | M | Autorouter on very dense boards (example ctrl32 eval S3: 43 × 23 mm, 96 parts). |
 | R-14 | S | Try the external router with FreeRouting itself; so far tested with a stand-in script. |

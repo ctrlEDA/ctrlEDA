@@ -2025,6 +2025,67 @@ TEST_CASE("Placing all parts anew leaves a connector that reaches over the edge 
     REQUIRE(again.footprints[0].position == Point{fromMm(2), fromMm(10)});
 }
 
+TEST_CASE("The automatic placement finds its way out of a place where no single change helps") {
+    // A ring of twenty chips wired to their neighbours, in a disorder: laid out well, no two wires cross.
+    Board board;
+    board.setRectangularOutline(fromMm(50), fromMm(40));
+    const int count = 20;
+    for (int i = 0; i < count; ++i) board.footprints.push_back(test::chip("U" + std::to_string(i + 1), 100 + 10 * i, 10));
+    for (int i = 0; i < count; ++i) {
+        const std::string net = "N" + std::to_string(i + 1);
+        test::connect(board, net, "U" + std::to_string(i * 7 % count + 1), "2");
+        test::connect(board, net, "U" + std::to_string((i + 1) * 7 % count + 1), "1");
+    }
+    const auto cost = [](const PlaceResult& result) { return result.wiresMm + 3 * result.crossings; };
+    PlaceOptions single;
+    // Stopped at once: what single changes give, all parts placed.
+    int asked = 0;
+    single.progress = [&asked](double) { return ++asked, false; };
+    Board before = board, after = board, again = board;
+    const PlaceResult one = autoPlace(before, single);
+    REQUIRE(asked == 1);
+    REQUIRE(one.placed == count);
+    PlaceOptions full;
+    double last = -1;
+    bool rising = true;
+    full.progress = [&](double share) {
+        rising = rising && share >= last && share <= 1;
+        last = share;
+        return true;
+    };
+    const PlaceResult best = autoPlace(after, full);
+    REQUIRE(best.placed == count);
+    REQUIRE(best.noRoom.empty());
+    REQUIRE(rising);
+    REQUIRE(last > 0.9);
+    INFO("single changes " << cost(one) << ", all at once " << cost(best) << ", crossings " << best.crossings);
+    REQUIRE(cost(best) < 0.9 * cost(one));
+    // Each has a place of its own, the channel kept, on the board.
+    for (std::size_t i = 0; i < after.footprints.size(); ++i) {
+        const PadBox a = padBounds(after.footprints[i]);
+        REQUIRE((a.left >= 0 && a.bottom >= 0 && a.right <= fromMm(50) && a.top <= fromMm(40)));
+        for (std::size_t k = 0; k < i; ++k) {
+            const PadBox b = padBounds(after.footprints[k]);
+            const Coord x = std::max(a.left - b.right, b.left - a.right), y = std::max(a.bottom - b.top, b.bottom - a.top);
+            REQUIRE(std::max(x, y) >= full.channel);
+        }
+    }
+    autoPlace(again, full);
+    for (std::size_t i = 0; i < again.footprints.size(); ++i) REQUIRE(again.footprints[i].position == after.footprints[i].position);
+
+    // A locked part stays, and the parts keep their side unless they may change it.
+    Board held = board;
+    held.footprints[0].position = {fromMm(25), fromMm(20)};
+    held.footprints[0].locked = true;
+    REQUIRE(autoPlace(held).flipped == 0);
+    REQUIRE(held.footprints[0].position == Point{fromMm(25), fromMm(20)});
+    PlaceOptions both;
+    both.bothSides = true;
+    Board sides = board;
+    const PlaceResult spread = autoPlace(sides, both);
+    REQUIRE(spread.flipped == std::count_if(sides.footprints.begin(), sides.footprints.end(), [](const Footprint& f) { return f.side == Side::Back; }));
+}
+
 TEST_CASE("The values of the fields of a transistor are read with their units, the Foster network too") {
     namespace loss = ctrleda::core::loss;
     REQUIRE(loss::quantity("7 mOhm at VGS 5 V") == Catch::Approx(0.007));

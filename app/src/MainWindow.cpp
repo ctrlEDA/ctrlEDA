@@ -2787,10 +2787,44 @@ void MainWindow::buildActions() {
         }
         options.rotate = QSettings().value(QStringLiteral("board/placeTurns"), false).toBool();
         options.bothSides = QSettings().value(QStringLiteral("board/placeBothSides"), false).toBool();
+        // The search takes seconds on a dense board: it runs in a thread of its own; Stop keeps the best found so far.
         core::Board changed = board;
-        QApplication::setOverrideCursor(Qt::WaitCursor);
-        const core::PlaceResult placed = core::autoPlace(changed, options);
-        QApplication::restoreOverrideCursor();
+        core::PlaceResult placed;
+        QString failure;
+        std::atomic<int> percent{0};
+        std::atomic<bool> stop{false}, finished{false};
+        options.progress = [&](double share) {
+            percent = static_cast<int>(share * 100);
+            return !stop.load();
+        };
+        QProgressDialog progress(tr("Placing parts..."), tr("Stop"), 0, 100, this);
+        progress.setObjectName(QStringLiteral("placeProgress"));
+        progress.setWindowTitle(tr("Place Parts Automatically"));
+        progress.setWindowModality(Qt::WindowModal);
+        progress.setMinimumDuration(500);
+        progress.setAutoReset(false);
+        progress.setAutoClose(false);
+        progress.setValue(0);
+        std::thread worker([&] {
+            try {
+                placed = core::autoPlace(changed, options);
+            } catch (const std::exception& error) {
+                failure = findings::inLanguage(error.what());
+            }
+            finished = true;
+        });
+        while (!finished.load()) {
+            QApplication::processEvents(QEventLoop::AllEvents, 50);
+            progress.setValue(std::min(percent.load(), 99));
+            if (progress.wasCanceled()) stop = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        worker.join();
+        progress.reset();
+        if (!failure.isEmpty()) {
+            QMessageBox::warning(this, tr("Place Parts Automatically"), failure);
+            return;
+        }
         if (placed.placed > 0) {
             m_session.checkpoint();
             m_session.board = changed;

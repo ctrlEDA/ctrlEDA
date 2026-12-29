@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+#include <string>
 #include <vector>
 
 #include "ctrleda/core/Board.h"
@@ -35,8 +37,11 @@ std::vector<int> arrayFootprint(Board& board, int index, int columns, int rows, 
 // tracks. Parts keep their side and their rotation; locked parts and parts not named stay and are
 // stood around. A part on supply nets only (a decoupling capacitor) goes to a supply pin of a chip that has
 // both its nets, one to a pin as far as they go. Then parts are moved, turned (when they may be) and
-// exchanged for as long as the connections grow shorter or cross less. It is a start to work on by hand,
-// not a finished layout.
+// exchanged for as long as the connections grow shorter or cross less, and then all of them at once: for a while
+// changes that make it worse are taken too and parts may overlap, less and less, before each gets a place of its
+// own again. That finds what single changes do not; when it is no better, it is taken back. It takes a few seconds
+// on a board of a hundred parts, about a quarter of a minute on one of four hundred. The same board gives the same
+// places every time. It is a start to work on by hand, not a finished layout.
 struct PlaceOptions {
     Coord channel = fromMm(0.6);   // free room kept between the rooms of two parts
     Coord grid = fromMm(0.5);      // the places tried lie on this grid
@@ -44,7 +49,10 @@ struct PlaceOptions {
     bool rotate = false;           // a part may be turned by 90 degrees when it then stands nearer to what it is wired to
     bool tighten = true;           // when not all find room, once more with a narrower channel, down to the gap between courtyards
     bool improve = true;           // move, turn and exchange the placed parts for shorter connections that cross less
-    bool bothSides = false;        // a surface-mount part with no room on its side goes to the other side
+    bool bothSides = false;        // a surface-mount part may go to the other side: with no room on its own, or for shorter connections
+    // Called now and then with how much of the search is done (0 to 1; it starts again with every narrower channel).
+    // False ends the search: the best places found until then are given.
+    std::function<bool(double)> progress;
 };
 struct PlaceResult {
     int placed = 0;

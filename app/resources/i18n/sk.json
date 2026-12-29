@@ -3198,6 +3198,7 @@
  "As NextPCB wants it": "Ako to chce NextPCB",
  "As Elecrow wants it": "Ako to chce Elecrow",
  "As Eurocircuits wants it": "Ako to chce Eurocircuits",
+ "Placing parts...": "Umiestňujem súčiastky...",
  "the end of a wire is off the 1.27 mm grid": "koniec vodiča je mimo mriežky 1,27 mm",
  "the copper drawn in %1 joins the pads %2 (%3) and %4 (%5); when it is meant so, name them as a net tie of the footprint": "meď nakreslená v %1 spája plôšky %2 (%3) a %4 (%5); ak je to zámer, uveďte ich ako spojenie sietí puzdra",
  "the outline of the board crosses itself": "obrys dosky križuje sám seba",
