@@ -5188,7 +5188,7 @@ QString MainWindow::foreignProject(const QString& path) {
         return projects.size() == 1 ? file.absolutePath() + QLatin1Char('/') + projects.first() : QString();
     };
     if (ending == QStringLiteral("kicad_pcb")) return kicad();
-    if (ending == QStringLiteral("kicad_pro")) return QFileInfo::exists(base + QStringLiteral(".kicad_pcb")) || QFileInfo::exists(base + QStringLiteral(".kicad_sch")) ? path : QString();
+    if (ending == QStringLiteral("kicad_pro")) return QFileInfo::exists(base + QStringLiteral(".kicad_pcb")) || QFileInfo::exists(base + QStringLiteral(".kicad_sch")) || io::namesKicadSheets(path.toStdString()) ? path : QString();
     if (ending == QStringLiteral("pro")) return QFileInfo::exists(base + QStringLiteral(".kicad_pcb")) || (QFileInfo::exists(base + QStringLiteral(".sch")) && startsWithText("eeschema")) ? path : QString();
     if (ending == QStringLiteral("kicad_sch") || (ending == QStringLiteral("sch") && startsWithText("EESchema"))) {
         const bool own = QFileInfo::exists(base + QStringLiteral(".kicad_pro")) || QFileInfo::exists(base + QStringLiteral(".pro")) || QFileInfo::exists(base + QStringLiteral(".kicad_pcb"));

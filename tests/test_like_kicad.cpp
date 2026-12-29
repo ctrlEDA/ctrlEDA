@@ -277,6 +277,37 @@ TEST_CASE("KiCad 6 keeps the references of a sheet used twice at the end of the 
     CHECK(schematic.boxes[1].copyOf.empty());
 }
 
+TEST_CASE("A KiCad project with several sheets at the top comes over whole", "[io][kicad]") {
+    const Folder folder("kicad-tops");
+    const auto page = [](const std::string& uuid, const std::string& reference, const std::string& id) {
+        return "(kicad_sch (version 20250114) (uuid " + uuid + ") (lib_symbols " + kPart + ")\n" + part(reference, 10, 10, id) +
+               "(label \"OUT\" (at 10 10 0)) (global_label \"${SHEETNAME}_ALL\" (at 30 10 0)))";
+    };
+    folder.write("first page.kicad_sch", page("aa", "TP1", "p1"));
+    folder.write("second.kicad_sch", page("bb", "TP2", "p2"));
+    const std::string project = folder.write("both.kicad_pro", R"({"schematic": {"top_level_sheets": [
+        {"filename": "first page.kicad_sch", "name": "Page1", "uuid": "aa"}, {"filename": "second.kicad_sch", "name": "Page2", "uuid": "s2"},
+        {"filename": "gone.kicad_sch", "name": "Page3", "uuid": "cc"}]}})");
+    io::KicadProjectReport report;
+    const Board board = io::importKicadProject(project, &report);
+    REQUIRE(board.schematic.boxes.size() == 2);
+    CHECK(board.schematic.boxes[0].name == "Page1");
+    CHECK(board.schematic.boxes[1].drawing.empty());
+    CHECK(board.schematic.children[1].symbols.at(0).reference == "TP2");
+    CHECK(board.schematic.children[1].labels.at(1).net == "Page2_ALL");
+    const SchConnectivity nets = findSchematicNets(board.schematic);
+    CHECK(netOf(nets, "TP1") == "Page1/OUT");   // the same plain name on two sheets: two nets, as in KiCad
+    CHECK(netOf(nets, "TP2") == "Page2/OUT");
+    CHECK(std::any_of(report.notes.begin(), report.notes.end(), [](const std::string& note) { return note.find("gone.kicad_sch") != std::string::npos; }));
+
+    // One sheet called otherwise than the project; a list whose files are not there is passed over.
+    const std::string other = folder.write("other.kicad_pro", R"({"schematic": {"top_level_sheets": [{"filename": "second.kicad_sch", "name": "Root", "uuid": "bb"}]}})");
+    CHECK(io::importKicadProject(other).schematic.symbols.at(0).reference == "TP2");
+    folder.write("old.kicad_sch", page("dd", "TP4", "p4"));
+    const std::string stale = folder.write("old.kicad_pro", R"({"schematic": {"top_level_sheets": [{"filename": "template.kicad_sch", "name": "Root", "uuid": "ee"}]}})");
+    CHECK(io::importKicadProject(stale).schematic.symbols.at(0).reference == "TP4");
+}
+
 TEST_CASE("A plain name of KiCad's top sheet stays apart from the global name spelled the same", "[io][kicad]") {
     const Folder folder("kicad-local");
     const std::string top = folder.write("top.kicad_sch", "(kicad_sch (version 20231120) (uuid aa) (lib_symbols " + kPart + ")\n" + part("TP1", 10, 10, "p1") + part("TP2", 50, 10, "p2") +
