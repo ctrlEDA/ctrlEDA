@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <stdexcept>
+#include <utility>
 
 namespace ctrleda::core {
 namespace {
@@ -749,17 +750,23 @@ struct Triangle {
     Vec3 v[3];
     Bounds3 b;
 };
-// The triangles of a footprint's model that reach into the room `within`, as they lie on the board, from low X to high.
-std::vector<Triangle> trianglesIn(const Board& board, const Footprint& footprint, Bounds3 within) {
+// Something with a surface of its own: the 3D model of a component, or a part read from an STL file.
+struct Body {
+    const Footprint* model = nullptr;
+    const MechPart* mesh = nullptr;
+};
+// The triangles of a body that reach into the room `within`, as they lie on the board, from low X to high.
+std::vector<Triangle> trianglesIn(const Board& board, const Body& body, Bounds3 within) {
     std::vector<Triangle> out;
     // The rooms compared are a little smaller than the bodies: their outer faces count all the same.
     within.min = {within.min.x - 1, within.min.y - 1, within.min.z - 1};
     within.max = {within.max.x + 1, within.max.y + 1, within.max.z + 1};
-    const std::vector<float>& m = footprint.model->vertices;
+    const std::vector<float>& m = body.model ? body.model->model->vertices : *body.mesh->mesh;
     for (std::size_t i = 0; i + 8 < m.size(); i += 9) {
         Triangle t;
         for (int k = 0; k < 3; ++k) {
-            const Vec3 p = t.v[k] = modelPoint(board, footprint, {m[i + 3 * k], m[i + 3 * k + 1], m[i + 3 * k + 2]});
+            const Vec3 local{m[i + 3 * k], m[i + 3 * k + 1], m[i + 3 * k + 2]};
+            const Vec3 p = t.v[k] = body.model ? modelPoint(board, *body.model, local) : partPoint(*body.mesh, local);
             if (k == 0) t.b = {p, p};
             t.b.min = {std::min(t.b.min.x, p.x), std::min(t.b.min.y, p.y), std::min(t.b.min.z, p.z)};
             t.b.max = {std::max(t.b.max.x, p.x), std::max(t.b.max.y, p.y), std::max(t.b.max.z, p.z)};
@@ -772,7 +779,7 @@ std::vector<Triangle> trianglesIn(const Board& board, const Footprint& footprint
     return out;
 }
 // Whether an edge of `a` goes through `b`. Surfaces that only lie on each other do not.
-bool edgeThrough(const Triangle& a, const Triangle& b) {
+bool edgeThrough(const Triangle& a, const Triangle& b, Vec3& where) {
     const auto cross = [](Vec3 u, Vec3 w) { return Vec3{u.y * w.z - u.z * w.y, u.z * w.x - u.x * w.z, u.x * w.y - u.y * w.x}; };
     const auto dot = [](Vec3 u, Vec3 w) { return u.x * w.x + u.y * w.y + u.z * w.z; };
     Vec3 n = cross(sub(b.v[1], b.v[0]), sub(b.v[2], b.v[0]));
@@ -793,50 +800,162 @@ bool edgeThrough(const Triangle& a, const Triangle& b) {
             const double reach = std::sqrt(dot(side, side));
             inside = reach < 1e-9 || dot(cross(side, sub(at, b.v[e])), n) / reach > kTouch;
         }
-        if (inside) return true;
-    }
-    return false;
-}
-// Whether the surfaces of two models go through each other.
-bool modelsCross(const Board& board, const Footprint& first, const Footprint& second, const Bounds3& a, const Bounds3& b) {
-    const std::vector<Triangle> one = trianglesIn(board, first, b), two = trianglesIn(board, second, a);
-    std::size_t begin = 0;
-    double widest = 0;
-    for (const Triangle& t : two) widest = std::max(widest, t.b.max.x - t.b.min.x);
-    for (const Triangle& t : one) {
-        while (begin < two.size() && two[begin].b.min.x + widest < t.b.min.x) ++begin;
-        for (std::size_t i = begin; i < two.size() && two[i].b.min.x < t.b.max.x; ++i) {
-            const Triangle& o = two[i];
-            if (o.b.max.x <= t.b.min.x || o.b.max.y <= t.b.min.y || o.b.min.y >= t.b.max.y || o.b.max.z <= t.b.min.z || o.b.min.z >= t.b.max.z) continue;
-            if (edgeThrough(t, o) || edgeThrough(o, t)) return true;
+        if (inside) {
+            where = at;
+            return true;
         }
     }
     return false;
 }
+// Whether the surfaces of two bodies go through each other.
+bool bodiesCross(const Board& board, const Body& first, const Body& second, const Bounds3& a, const Bounds3& b, Vec3& where) {
+    const std::vector<Triangle> one = trianglesIn(board, first, b), two = trianglesIn(board, second, a);
+    if (one.empty() || two.empty()) return false;
+    // The triangles of the second by the squares of the board they reach into: a scan of a whole case has 100 000.
+    const double low = std::max(a.min.x, b.min.x) - 1, right = std::min(a.max.x, b.max.x) + 1, near = std::max(a.min.y, b.min.y) - 1, far = std::min(a.max.y, b.max.y) + 1;
+    const int cells = std::clamp(static_cast<int>(std::sqrt(static_cast<double>(two.size()) / 2)), 1, 256);
+    const auto cell = [&](double v, double from, double to) { return std::clamp(static_cast<int>((v - from) / std::max(1e-9, to - from) * cells), 0, cells - 1); };
+    std::vector<std::vector<std::uint32_t>> grid(static_cast<std::size_t>(cells) * static_cast<std::size_t>(cells));
+    const auto each = [&](const Triangle& t, const auto& visit) {
+        for (int y = cell(t.b.min.y, near, far); y <= cell(t.b.max.y, near, far); ++y) {
+            for (int x = cell(t.b.min.x, low, right); x <= cell(t.b.max.x, low, right); ++x) if (visit(grid[static_cast<std::size_t>(y * cells + x)])) return true;
+        }
+        return false;
+    };
+    for (std::size_t i = 0; i < two.size(); ++i) each(two[i], [&](std::vector<std::uint32_t>& list) { list.push_back(static_cast<std::uint32_t>(i)); return false; });
+    std::vector<std::uint32_t> seen(two.size(), 0);
+    std::uint32_t turn = 0;
+    for (const Triangle& t : one) {
+        ++turn;
+        const bool hit = each(t, [&](const std::vector<std::uint32_t>& list) {
+            for (const std::uint32_t i : list) {
+                if (std::exchange(seen[i], turn) == turn) continue;
+                const Triangle& o = two[i];
+                if (o.b.max.x <= t.b.min.x || o.b.min.x >= t.b.max.x || o.b.max.y <= t.b.min.y || o.b.min.y >= t.b.max.y || o.b.max.z <= t.b.min.z || o.b.min.z >= t.b.max.z) continue;
+                if (edgeThrough(t, o, where) || edgeThrough(o, t, where)) return true;
+            }
+            return false;
+        });
+        if (hit) return true;
+    }
+    return false;
+}
+// Whether a point lies in a closed surface: a ray from it goes through it an odd number of times. On the surface it does not.
+bool pointInside(Vec3 from, const std::vector<Triangle>& body) {
+    // Along no axis, so that they meet no edge; two of them, for a surface that is not closed.
+    for (const Vec3 ray : {Vec3{0.5377, 0.6183, 0.5732}, Vec3{-0.4218, 0.3391, -0.8409}}) {
+        int through = 0;
+        for (const Triangle& o : body) {
+            const Vec3 u = sub(o.v[1], o.v[0]), w = sub(o.v[2], o.v[0]), s = sub(from, o.v[0]);
+            const Vec3 h = cross(ray, w);
+            const double d = dot(u, h);
+            if (std::abs(d) < 1e-12) continue;
+            const double p = dot(s, h) / d;
+            const Vec3 q = cross(s, u);
+            const double r = dot(ray, q) / d, along = dot(w, q) / d;
+            if (p < 0 || r < 0 || p + r > 1) continue;
+            if (std::abs(along) < 2 * kTouch) return false;
+            if (along > 0) ++through;
+        }
+        if (through % 2 == 0) return false;
+    }
+    return true;
+}
 // Whether a piece of the surface of `first` lies in the solid `second`: two bodies that share their faces do not go
 // through each other and are in each other all the same.
-bool modelInside(const Board& board, const Footprint& first, const Footprint& second, const Bounds3& b) {
+bool bodyInside(const Board& board, const Body& first, const Body& second, const Bounds3& b, Vec3& where) {
     const std::vector<Triangle> pieces = trianglesIn(board, first, b), body = trianglesIn(board, second, b);
-    const Vec3 ray{0.5377, 0.6183, 0.5732};   // along no axis, so that it meets no edge
     const std::size_t step = std::max<std::size_t>(1, pieces.size() / 200);
     for (std::size_t i = 0; i < pieces.size(); i += step) {
         const Triangle& t = pieces[i];
         const Vec3 from{(t.v[0].x + t.v[1].x + t.v[2].x) / 3, (t.v[0].y + t.v[1].y + t.v[2].y) / 3, (t.v[0].z + t.v[1].z + t.v[2].z) / 3};
-        int through = 0;
-        bool onSurface = false;
-        for (const Triangle& o : body) {
-            const Vec3 u = sub(o.v[1], o.v[0]), w = sub(o.v[2], o.v[0]), s = sub(from, o.v[0]);
-            const Vec3 h{ray.y * w.z - ray.z * w.y, ray.z * w.x - ray.x * w.z, ray.x * w.y - ray.y * w.x};
-            const double d = u.x * h.x + u.y * h.y + u.z * h.z;
-            if (std::abs(d) < 1e-12) continue;
-            const double p = (s.x * h.x + s.y * h.y + s.z * h.z) / d;
-            const Vec3 q{s.y * u.z - s.z * u.y, s.z * u.x - s.x * u.z, s.x * u.y - s.y * u.x};
-            const double r = (ray.x * q.x + ray.y * q.y + ray.z * q.z) / d, along = (w.x * q.x + w.y * q.y + w.z * q.z) / d;
-            if (p < 0 || r < 0 || p + r > 1) continue;
-            if (std::abs(along) < 2 * kTouch) onSurface = true;
-            else if (along > 0) ++through;
+        if (!pointInside(from, body)) continue;
+        where = from;
+        return true;
+    }
+    return false;
+}
+// Whether a surface reaches into the board itself, taken by its outline and its cutouts, not by the box around it.
+bool bodyInBoard(const Board& board, const Body& body, Vec3& where) {
+    const Bounds3 whole = boardBounds(board);
+    const double low = whole.min.z + kTouch, high = whole.max.z - kTouch;
+    std::vector<std::vector<Vec2>> rings;   // mm
+    const auto ring = [&](const std::vector<Point>& from) {
+        if (from.size() < 3) return;
+        std::vector<Vec2>& to = rings.emplace_back();
+        for (const Point p : from) to.push_back({toMm(p.x), toMm(p.y)});
+    };
+    ring(board.outline);
+    if (rings.empty()) return false;
+    for (const std::vector<Point>& cutout : board.cutouts) ring(cutout);
+    const auto inRing = [](Vec2 p, const std::vector<Vec2>& points) {
+        bool inside = false;
+        for (std::size_t i = 0, j = points.size() - 1; i < points.size(); j = i++) {
+            if ((points[i].y > p.y) != (points[j].y > p.y) && p.x < (points[j].x - points[i].x) * (p.y - points[i].y) / (points[j].y - points[i].y) + points[i].x) inside = !inside;
         }
-        if (!onSurface && through % 2 == 1) return true;
+        return inside;
+    };
+    // In the board, and further from its edge than things that only touch.
+    const auto inBoard = [&](Vec2 p) {
+        if (!inRing(p, rings.front())) return false;
+        for (std::size_t r = 0; r < rings.size(); ++r) {
+            if (r > 0 && inRing(p, rings[r])) return false;
+            for (std::size_t i = 0; i < rings[r].size(); ++i) {
+                const Vec2 a = rings[r][i], b = rings[r][(i + 1) % rings[r].size()];
+                const double dx = b.x - a.x, dy = b.y - a.y, length = dx * dx + dy * dy;
+                const double part = length > 0 ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / length, 0.0, 1.0) : 0;
+                if (std::hypot(p.x - a.x - part * dx, p.y - a.y - part * dy) <= kTouch) return false;
+            }
+        }
+        return true;
+    };
+    for (const Triangle& t : trianglesIn(board, body, whole)) {
+        // What of the triangle lies between the faces of the board.
+        std::vector<Vec3> piece(t.v, t.v + 3);
+        for (const double side : {1.0, -1.0}) {
+            const double limit = side > 0 ? low : -high;
+            std::vector<Vec3> kept;
+            for (std::size_t i = 0; i < piece.size(); ++i) {
+                const Vec3 p = piece[i], q = piece[(i + 1) % piece.size()];
+                const double hp = side * p.z - limit, hq = side * q.z - limit;
+                if (hp >= 0) kept.push_back(p);
+                if ((hp >= 0) != (hq >= 0)) {
+                    const double part = hp / (hp - hq);
+                    kept.push_back({p.x + (q.x - p.x) * part, p.y + (q.y - p.y) * part, p.z + (q.z - p.z) * part});
+                }
+            }
+            piece = std::move(kept);
+        }
+        if (piece.empty()) continue;
+        for (std::size_t i = 0; i < piece.size(); ++i) {
+            const Vec3 p = piece[i], q = piece[(i + 1) % piece.size()];
+            // The edge, cut where it crosses the edge of the board: each part of it is in the board or not.
+            std::vector<double> cuts{0, 1};
+            const double dx = q.x - p.x, dy = q.y - p.y;
+            for (const std::vector<Vec2>& points : rings) {
+                for (std::size_t k = 0; k < points.size(); ++k) {
+                    const Vec2 a = points[k], b = points[(k + 1) % points.size()];
+                    const double ex = b.x - a.x, ey = b.y - a.y, d = dx * ey - dy * ex;
+                    if (std::abs(d) < 1e-12) continue;
+                    const double along = ((a.x - p.x) * ey - (a.y - p.y) * ex) / d, across = ((a.x - p.x) * dy - (a.y - p.y) * dx) / d;
+                    if (along > 0 && along < 1 && across >= 0 && across <= 1) cuts.push_back(along);
+                }
+            }
+            std::sort(cuts.begin(), cuts.end());
+            for (std::size_t k = 0; k + 1 < cuts.size(); ++k) {
+                const double part = (cuts[k] + cuts[k + 1]) / 2;
+                if (!inBoard({p.x + dx * part, p.y + dy * part})) continue;
+                where = {p.x + dx * part, p.y + dy * part, p.z + (q.z - p.z) * part};
+                return true;
+            }
+        }
+        // A face larger than the board, over all of it.
+        std::vector<Vec2> flat;
+        for (const Vec3 p : piece) flat.push_back({p.x, p.y});
+        if (flat.size() >= 3 && inRing(rings.front().front(), flat)) {
+            where = {rings.front().front().x, rings.front().front().y, piece.front().z};
+            return true;
+        }
     }
     return false;
 }
@@ -921,14 +1040,16 @@ std::vector<Collision> findCollisions(const Board& board) {
         for (std::size_t j = i + 1; j < solids.size(); ++j) {
             const Solid& a = solids[i];
             const Solid& b = solids[j];
-            // A component stands on its board, and two meshes are not compared.
-            if ((a.name == "board" && b.onBoard) || (a.mesh && b.mesh)) {
+            // A component stands on its board.
+            if (a.name == "board" && b.onBoard) {
                 continue;
             }
             // What is meant to be in the enclosure is, the other boards too.
             const auto other = [&](const Solid& s) { return s.mesh && !others.empty() && s.mesh >= others.data() && s.mesh < others.data() + others.size(); };
             const auto around = [](const Solid& s) { return s.model && isEnclosure(*s.model); };
             if ((other(a) && around(b)) || (other(b) && around(a))) continue;
+            // Two other boards are checked where one of them is the board that is open.
+            if (other(a) && other(b)) continue;
             if (a.bounds.min.x >= b.bounds.max.x || b.bounds.min.x >= a.bounds.max.x ||
                 a.bounds.min.y >= b.bounds.max.y || b.bounds.min.y >= a.bounds.max.y ||
                 a.bounds.min.z >= b.bounds.max.z || b.bounds.min.z >= a.bounds.max.z) {
@@ -940,13 +1061,31 @@ std::vector<Collision> findCollisions(const Board& board) {
                 hit = true;
                 at = box.centre;
             };
+            // Both with a surface of their own: they go through each other, or one is in the other.
+            const auto bodyOf = [](const Solid& s) { return Body{s.model, s.mesh}; };
+            const auto shapesHit = [&] {
+                const Body first = bodyOf(a), second = bodyOf(b);
+                return bodiesCross(board, first, second, a.bounds, b.bounds, at) || bodyInside(board, first, second, b.bounds, at) || bodyInside(board, second, first, a.bounds, at);
+            };
             if (a.mesh || b.mesh) {
                 const Solid& mesh = a.mesh ? a : b;
-                for (const Box3& box : (a.mesh ? b : a).boxes) {
-                    if (meshHitsBox(*mesh.mesh, box)) {
-                        mark(box);
-                        break;
+                const Solid& rest = a.mesh ? b : a;
+                if (!mesh.mesh->mesh) continue;
+                if ((rest.model && !isEnclosure(*rest.model)) || rest.mesh) {
+                    hit = (!rest.mesh || rest.mesh->mesh) && shapesHit();
+                } else if (rest.model) {
+                    hit = bodiesCross(board, bodyOf(a), bodyOf(b), a.bounds, b.bounds, at);   // in an enclosure everything is
+                } else if (rest.name == "board" && rest.onBoard) {
+                    hit = bodyInBoard(board, bodyOf(mesh), at);
+                } else {
+                    for (const Box3& box : rest.boxes) {
+                        if (meshHitsBox(*mesh.mesh, box)) {
+                            mark(box);
+                            break;
+                        }
                     }
+                    // A block wholly in the solid of the mesh meets no face of it.
+                    if (!hit && !rest.boxes.empty() && pointInside(rest.boxes.front().centre, trianglesIn(board, bodyOf(mesh), mesh.bounds))) mark(rest.boxes.front());
                 }
             } else {
                 for (const Box3& first : a.boxes) {
@@ -975,8 +1114,7 @@ std::vector<Collision> findCollisions(const Board& board) {
                 // With both shapes known they have to go through each other or be in each other, not only in the box around
                 // the other; in an enclosure everything is.
                 if (hit && a.model && b.model && a.model->model && b.model->model) {
-                    hit = modelsCross(board, *a.model, *b.model, a.bounds, b.bounds) ||
-                          (!boxA && !boxB && (modelInside(board, *a.model, *b.model, b.bounds) || modelInside(board, *b.model, *a.model, a.bounds)));
+                    hit = boxA || boxB ? bodiesCross(board, bodyOf(a), bodyOf(b), a.bounds, b.bounds, at) : shapesHit();
                 }
             }
             if (hit) {
