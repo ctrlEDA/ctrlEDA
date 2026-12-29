@@ -35,9 +35,9 @@ std::shared_ptr<const core::Mesh3> readStep(const std::string& path, const Place
 std::shared_ptr<const core::Mesh3> readVrml(const std::string& text);
 
 // Writes the board as a STEP file for a mechanical CAD program: the board itself as one solid with its
-// cut-outs and every drilled hole, and - with `parts` - each component that has a 3D model as a block
-// of the room that model takes, named by its reference, and the enclosure and other blocks around
-// the board. Millimetres; the bottom face of the board is at z = 0. Throws std::runtime_error with a
+// cut-outs and every drilled hole, and - with `parts` - each component that has a 3D model with the
+// surfaces and solids found in its triangles (core/Surfaces.h), named by its reference, and the enclosure
+// and other blocks around the board. Millimetres; the bottom face of the board is at z = 0. Throws std::runtime_error with a
 // message for the user (also when this build cannot write STEP).
 struct BoardStepResult {
     int holes = 0;   // drilled holes and cut-outs through the board

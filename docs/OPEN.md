@@ -35,7 +35,8 @@ One list of what is missing, limited or unverified in ctrlEDA. Every item has a 
 | --- | --- | --- |
 | V-01 | S | Upload the tables for Seeed Fusion, NextPCB, Elecrow and Eurocircuits to these makers. They are made after what their pages say; the template files of NextPCB and Elecrow were not seen. |
 | V-07 | S | Verify IPC-2581 and ODB++ in a manufacturer's program; so far checked against the schema. |
-| T-03 | M | STEP export has surfaces of triangles, not the original curved ones, because the library keeps meshes. |
+| T-03 | S | STEP export: free-form surfaces of models stay flat faces, only planes, cylinders, cones, spheres and rings are found again. Open an exported board in SolidWorks, Fusion or FreeCAD; so far read back with Open CASCADE only. |
+| T-07 | S | STEP export: on STMBL 5.0 holes of the board overlap, and Open CASCADE calls the solid of the bare board invalid (its bounds cross). Overlapping holes should become one. |
 
 ## Import
 

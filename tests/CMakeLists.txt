@@ -47,6 +47,7 @@ add_executable(ctrleda_tests
   test_schematic.cpp
   test_zones.cpp
   test_3d.cpp
+  test_surfaces.cpp
   test_mcp.cpp
   test_consistency.cpp
 )
