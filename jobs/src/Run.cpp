@@ -342,7 +342,7 @@ JobResult runJob(const Board& given, const Job& job, const Around& around, Files
                 one(name + tag + "-placement" + (format == "csv" ? "" : "-" + format) + ".csv", format == "csv" ? io::placementCsv(shown) : io::placementCsv(shown, format));
             }
         } else if (what == "bom") {
-            const std::string csv = format == "jlcpcb" || format == "pcbway" ? io::bomCsv(board, format) : io::bomCsv(board);
+            const std::string csv = format == "csv" || format == "xlsx" ? io::bomCsv(board) : io::bomCsv(board, format);
             if (format == "xlsx") one(name + tag + "-bom.xlsx", io::xlsxFromCsv(csv));
             else one(name + tag + "-bom" + (format == "csv" ? "" : "-" + format) + ".csv", csv);
         } else if (what == "ipc2581") {

@@ -13058,6 +13058,19 @@ private slots:
         QVERIFY(!dialog.findChild<QWidget*>("accounts")->isVisible());
         auto* lines = dialog.findChild<QTableWidget*>("lines");
         QCOMPARE(lines->rowCount(), 2);
+        // Each assembler has its two files, written as a table or as a workbook.
+        const QList<QAction*> kinds = dialog.findChild<QPushButton*>("saveBom")->menu()->actions();
+        QCOMPARE(std::count_if(kinds.begin(), kinds.end(), [](QAction* action) { return action->menu() && action->menu()->actions().size() == 2; }), std::ptrdiff_t{6});
+        {
+            QTemporaryDir place;
+            dialog.writeTable("eurocircuits", place.filePath("a.csv"));
+            dialog.writeTable("nextpcb/placement", place.filePath("b.xlsx"));
+            QFile table(place.filePath("a.csv")), book(place.filePath("b.xlsx"));
+            QVERIFY(table.open(QIODevice::ReadOnly) && book.open(QIODevice::ReadOnly));
+            QVERIFY(table.readAll().startsWith("Reference Designator,Quantity,MPN"));
+            const QByteArray content = book.readAll();
+            QVERIFY(content.startsWith("PK") && content.contains("Mid X"));
+        }
         QVERIFY(lines->isColumnHidden(10));   // no offers: no prices to show
         QVERIFY(!lines->item(0, 1)->flags().testFlag(Qt::ItemIsEditable));
         // Typed once, it goes to both parts of the line, on the board and on whatever sheet they are.

@@ -62,7 +62,18 @@ std::string bomCsv(const core::Board& board);
 // field lcsc, or supplier_pn when it looks like one (C followed by digits). "pcbway": Designator, Quantity,
 // Value, Footprint, Package, MPN, DNP, Mount_Type, as PCBWay's own KiCad plugin writes it (Package and MPN
 // from the fields package and mpn; parts not placed in rows of their own with DNP Yes).
+// "seeed" (Seeed Fusion): Part/Designator, Manufacturer Part Number/Seeed SKU, Quantity, Part link; the field seeed
+// goes before mpn, parts not placed are left out. "nextpcb": Designator, Quantity, Manufacturer Part Number,
+// Procurement Type (DNP for parts not placed, C for those with the field customer_supplied), Customer Note.
+// "elecrow": Reference, MPN, Description, Quantity, Purchase Link, DNP, Customer supplied. "eurocircuits": Reference
+// Designator, Quantity, MPN, Manufacturer, Placed (YES/NO), Supplier, Supplier Part Number. "order", for the lists the
+// shops of suppliers read: Quantity, Part Number, Manufacturer, Supplier, Supplier Part Number, References.
 std::string bomCsv(const core::Board& board, const std::string& maker);
+// The assemblers whose tables the program knows: their word above, and their name.
+struct Assembler {
+    std::string id, name;
+};
+const std::vector<Assembler>& assemblers();
 
 // What the parts of a board cost for so many boards, from the offers: each line of the bill of materials
 // (equal parts, as in bomCsv; parts not placed, fiducials and bare holes left out) bought where it costs least
@@ -106,6 +117,10 @@ std::string placementCsv(const core::Board& board);
 // "jlcpcb": Designator, Mid X, Mid Y, Layer (Top/Bottom), Rotation - the CPL file of JLCPCB.
 // "pcbway": pos_x, pos_y, rotation, side (top/bottom), designator, mpn, pack, footprint, value, mount_type
 // (smt/tht) - as PCBWay's KiCad plugin writes it; through-hole parts too.
+// "seeed": Designator, X (mm), Y (mm), Rotation, Side; "nextpcb": Designator, Mid X, Mid Y, Layer, Rotation; "elecrow":
+// Designator, X, Y, Rotation, Side; "eurocircuits": Reference Designator, X (mm), Y (mm), Rotation, Side; the side is Top
+// or Bottom in all of them. The turns and shifts of the board's table (Board::placementRotations) go into that of
+// JLCPCB only.
 std::string placementCsv(const core::Board& board, const std::string& maker);
 
 // A CSV table as an Excel workbook (.xlsx) with one sheet: numbers stay numbers, everything else is text.

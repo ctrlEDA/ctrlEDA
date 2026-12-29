@@ -246,9 +246,16 @@ BomCostDialog::BomCostDialog(mcp::Session& session, QWidget* parent) : QDialog(p
     auto* save = new QPushButton(tr("Save"), this);
     save->setObjectName(QStringLiteral("saveBom"));
     auto* kinds = new QMenu(save);
-    const std::pair<const char*, QString> files[] = {{"", tr("Bill of Materials...")}, {"jlcpcb", tr("Bill of Materials for JLCPCB...")},
-                                                     {"pcbway", tr("Bill of Materials for PCBWay...")}, {"prices", tr("Table with Prices...")}};
+    const std::pair<const char*, QString> files[] = {{"", tr("Bill of Materials...")}, {"prices", tr("Table with Prices...")}, {"order", tr("List to Order from a Supplier...")}};
     for (const auto& [kind, title] : files) kinds->addAction(title, this, [this, name = QString::fromLatin1(kind)] { saveTable(name); });
+    kinds->addSeparator();
+    // Both files an assembler asks for, as it wants them.
+    for (const io::Assembler& maker : io::assemblers()) {
+        QMenu* menu = kinds->addMenu(tr("For %1").arg(QString::fromStdString(maker.name)));
+        const QString id = QString::fromStdString(maker.id);
+        menu->addAction(tr("Bill of Materials..."), this, [this, id] { saveTable(id); });
+        menu->addAction(tr("Placement File..."), this, [this, id] { saveTable(id + QStringLiteral("/placement")); });
+    }
     save->setMenu(kinds);
     auto* close = new QPushButton(tr("Close"), this);
     buttons->addWidget(fetch);
@@ -851,20 +858,28 @@ void BomCostDialog::exportOffers() {
 
 void BomCostDialog::saveTable(const QString& kind) {
     const bool prices = kind == QStringLiteral("prices");
-    const bool ours = prices || kind.isEmpty();   // a maker takes the table as it is told, as CSV
+    const QString maker = kind.section(QLatin1Char('/'), 0, 0);
+    const bool places = kind.endsWith(QStringLiteral("/placement"));
+    // A maker takes the table as it is told, as CSV; the placement of NextPCB has to be a workbook.
+    const bool ours = prices || kind.isEmpty() || kind == QStringLiteral("nextpcb/placement");
     QString name = QString::fromStdString(m_session.board.name);
     if (m_variant && m_variant->currentIndex() > 0) name += QLatin1Char('-') + m_variant->currentText();
-    name += prices ? QStringLiteral("-cost") : QStringLiteral("-bom") + (kind.isEmpty() ? QString() : QLatin1Char('-') + kind);
+    name += prices ? QStringLiteral("-cost") : (places ? QStringLiteral("-cpl") : QStringLiteral("-bom")) + (kind.isEmpty() ? QString() : QLatin1Char('-') + maker);
     name.replace(QRegularExpression(QStringLiteral("[\\\\/:*?\"<>|]+")), QStringLiteral("_"));
     QString chosen;
     QString path = QFileDialog::getSaveFileName(this, tr("Save"), inLastFolder(name + (ours ? QStringLiteral(".xlsx") : QStringLiteral(".csv"))),
-                                                ours ? tr("Workbooks (*.xlsx);;Tables (*.csv)") : tr("Tables (*.csv)"), &chosen);
+                                                ours ? tr("Workbooks (*.xlsx);;Tables (*.csv)") : tr("Tables (*.csv);;Workbooks (*.xlsx)"), &chosen);
     if (path.isEmpty()) return;
-    if (QFileInfo(path).suffix().isEmpty()) path += chosen.contains(QStringLiteral("csv")) || !ours ? QStringLiteral(".csv") : QStringLiteral(".xlsx");
+    if (QFileInfo(path).suffix().isEmpty()) path += chosen.contains(QStringLiteral("csv")) ? QStringLiteral(".csv") : QStringLiteral(".xlsx");
+    writeTable(kind, path);
+}
+
+void BomCostDialog::writeTable(const QString& kind, const QString& path) {
+    const bool prices = kind == QStringLiteral("prices"), places = kind.endsWith(QStringLiteral("/placement"));
     const core::Board board = listed();
-    const std::string table = prices ? io::bomCostCsv(io::costBom(board, m_session.board.offers, options())) : io::bomCsv(board, kind.toStdString());
+    const std::string table = places ? io::placementCsv(board, kind.section(QLatin1Char('/'), 0, 0).toStdString()) : prices ? io::bomCostCsv(io::costBom(board, m_session.board.offers, options())) : io::bomCsv(board, kind.toStdString());
     try {
-        io::writeTextFile(path.toStdString(), path.endsWith(QStringLiteral(".xlsx"), Qt::CaseInsensitive) ? io::xlsxFromCsv(table, prices ? "Cost" : "BOM") : table);
+        io::writeTextFile(path.toStdString(), path.endsWith(QStringLiteral(".xlsx"), Qt::CaseInsensitive) ? io::xlsxFromCsv(table, prices ? "Cost" : places ? "Placement" : "BOM") : table);
         m_summary->setText(tr("Written: %1").arg(QDir::toNativeSeparators(path)));
     } catch (const std::exception& error) {
         QMessageBox::warning(this, tr("Save"), findings::inLanguage(error.what()));

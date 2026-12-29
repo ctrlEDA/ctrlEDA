@@ -184,7 +184,7 @@ Lengths are in millimetres, X goes right, Y up, angles counter-clockwise.
 | `collisions_check` | Collisions of part bodies, enclosure, models and board. |
 | `render_3d` | A 3D picture of the board in PNG, from any angle, with a section and transparency. |
 | `export_fabrication` | Everything for production into one folder: Gerber, Excellon, BOM, placement files. |
-| `export_bom`, `export_placement` | The BOM (CSV) and the placement file (CSV or `.pos` for OpenPnP) one by one. |
+| `export_bom`, `export_placement` | The BOM (CSV) and the placement file (CSV or `.pos` for OpenPnP) one by one, also as JLCPCB, PCBWay, Seeed Fusion, NextPCB, Elecrow and Eurocircuits want them. |
 | `undo`, `redo` | A step back and forward. |
 
 The table is a selection; the server gives the whole list (over 140 tools) with their inputs through `tools/list`.

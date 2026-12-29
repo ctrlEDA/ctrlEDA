@@ -207,6 +207,29 @@ TEST_CASE("The netlist for the electrical test, the turned placement and the arc
         REQUIRE(pcbwayPlaces.find("R3") == std::string::npos);
         REQUIRE(io::assemblyExtras(assembled, "x").count("x-bom-pcbway.csv") == 1);
         REQUIRE(io::assemblyExtras(assembled, "x").count("x-pos-pcbway.csv") == 1);
+
+        // Those who go by the part number: two values of one number are one row, a part not placed is said so or left out.
+        assembled.placementRotations["*"] = 90;   // the table for JLCPCB
+        assembled.footprints[1].value = "10K 1%";
+        assembled.footprints[0].fields["datasheet"] = assembled.footprints[1].fields["datasheet"] = "https://example.com/r.pdf";
+        assembled.footprints[2].fields = {{"mpn", "X-1"}, {"manufacturer", "Maker, Ltd"}};
+        const std::string part = assembled.footprints[0].name;
+        CHECK(io::bomCsv(assembled, "seeed") == "Part/Designator,Manufacturer Part Number/Seeed SKU,Quantity,Part link\n\"R1,R2\",RC0603FR-0710KL,2,https://example.com/r.pdf\n");
+        CHECK(io::bomCsv(assembled, "nextpcb") == "Designator,Quantity,Manufacturer Part Number,Procurement Type,Customer Note\n\"R1,R2\",2,RC0603FR-0710KL,,\"10k, " + part + "\"\nR3,1,X-1,DNP,\"10k, " + part + "\"\n");
+        CHECK(io::bomCsv(assembled, "elecrow") == "Reference,MPN,Description,Quantity,Purchase Link,DNP,Customer supplied\n\"R1,R2\",RC0603FR-0710KL,\"10k, " + part + "\",2,https://example.com/r.pdf,,\nR3,X-1,\"10k, " + part + "\",1,,DNP,\n");
+        CHECK(io::bomCsv(assembled, "eurocircuits") == "Reference Designator,Quantity,MPN,Manufacturer,Placed,Supplier,Supplier Part Number\n\"R1,R2\",2,RC0603FR-0710KL,,YES,,C25744\nR3,1,X-1,\"Maker, Ltd\",NO,,\n");
+        CHECK(io::bomCsv(assembled, "order") == "Quantity,Part Number,Manufacturer,Supplier,Supplier Part Number,References\n2,RC0603FR-0710KL,,,C25744,\"R1,R2\"\n");
+        assembled.footprints[0].fields["seeed"] = "302010000";
+        CHECK(io::bomCsv(assembled, "seeed").find("R1,302010000,1,") != std::string::npos);
+        CHECK(io::placementCsv(assembled, "seeed").find("Designator,X (mm),Y (mm),Rotation,Side\n") == 0);
+        CHECK(io::placementCsv(assembled, "seeed").find("\nR2,12,4,0,Bottom\n") != std::string::npos);
+        CHECK(io::placementCsv(assembled, "nextpcb").find("\nR2,12,4,Bottom,0\n") != std::string::npos);
+        CHECK(io::placementCsv(assembled, "jlcpcb").find("\nR2,12,4,Bottom,90\n") != std::string::npos);
+        CHECK(io::placementCsv(assembled, "eurocircuits").find("R3") == std::string::npos);
+        for (const io::Assembler& maker : io::assemblers()) {
+            CHECK(io::bomCsv(assembled, maker.id) != io::bomCsv(assembled));
+            CHECK(io::placementCsv(assembled, maker.id) != io::placementCsv(assembled));
+        }
     }
 
     // The archive: a header for each file, the files as they are, the directory with their count at the end.

@@ -4604,11 +4604,14 @@ struct Server::Impl {
         add("export_bom", {"Bill of materials as CSV, equal parts grouped. Returns the text, or writes a file.",
             {{"path", str("File to write. Leave out to get the CSV text back.")},
              {"variant", str("Assembly variant (see variant_set). Leave out for the board as it is.")},
-             {"maker", {{"type", "string"}, {"enum", {"jlcpcb"}}, {"description", "The table as this assembler wants it: jlcpcb = Comment, Designator, Footprint, LCSC Part # (field lcsc or supplier_pn). Leave out for the full table."}}},
+             {"maker", {{"type", "string"}, {"enum", {"jlcpcb", "pcbway", "seeed", "nextpcb", "elecrow", "eurocircuits", "order"}}, {"description", "The table as this assembler wants it: jlcpcb = Comment, Designator, Footprint, LCSC Part # (field lcsc or supplier_pn); the others go by the field mpn. order = a list to order from a supplier: quantity and part numbers. Leave out for the full table."}}},
              {"format", {{"type", "string"}, {"enum", {"csv", "xlsx"}}, {"description", "xlsx writes an Excel workbook and needs 'path'. Default csv."}}}}, {}, false,
             [this](const json& args) {
                 const std::string maker = text(args, "maker", "");
-                if (!maker.empty() && maker != "jlcpcb") throw ParamError("'maker' must be jlcpcb");
+                const std::vector<io::Assembler>& known = io::assemblers();
+                if (!maker.empty() && maker != "order" && std::none_of(known.begin(), known.end(), [&](const io::Assembler& one) { return one.id == maker; })) {
+                    throw ParamError("'maker' must be jlcpcb, pcbway, seeed, nextpcb, elecrow, eurocircuits or order");
+                }
                 const std::string table = io::bomCsv(variantBoard(args), maker);
                 if (text(args, "format", "csv") == "xlsx") {
                     if (!args.contains("path")) throw ToolError("An Excel workbook is not text: give 'path' to write it to");
@@ -5237,7 +5240,7 @@ struct Server::Impl {
                                  "KiCad .pos text file that OpenPnP imports (File > Import Board > KiCAD .pos), "
                                  "one side per file. Returns the text, or writes a file.",
             {{"path", str("File to write. Leave out to get the text back.")},
-             {"format", {{"type", "string"}, {"enum", {"csv", "jlcpcb", "openpnp"}}, {"description", "jlcpcb = the CPL file of JLCPCB (Designator, Mid X, Mid Y, Layer, Rotation). Default csv."}}},
+             {"format", {{"type", "string"}, {"enum", {"csv", "jlcpcb", "pcbway", "seeed", "nextpcb", "elecrow", "eurocircuits", "openpnp"}}, {"description", "jlcpcb = the CPL file of JLCPCB (Designator, Mid X, Mid Y, Layer, Rotation); pcbway, seeed, nextpcb, elecrow and eurocircuits as those want it. Default csv."}}},
              {"side", {{"type", "string"}, {"enum", {"front", "back"}},
                        {"description", "Board side for the openpnp format. Default front."}}},
              {"variant", str("Assembly variant (see variant_set). Leave out for the board as it is.")}},
@@ -5248,11 +5251,11 @@ struct Server::Impl {
                 if (format == "csv") {
                     return deliver(args, "csv", io::placementCsv(board));
                 }
-                if (format == "jlcpcb") {
-                    return deliver(args, "csv", io::placementCsv(board, "jlcpcb"));
+                for (const io::Assembler& maker : io::assemblers()) {
+                    if (format == maker.id) return deliver(args, "csv", io::placementCsv(board, format));
                 }
                 if (format != "openpnp") {
-                    throw ParamError("'format' must be csv, jlcpcb or openpnp");
+                    throw ParamError("'format' must be csv, openpnp or an assembler: jlcpcb, pcbway, seeed, nextpcb, elecrow or eurocircuits");
                 }
                 const std::string side = text(args, "side", "front");
                 if (side != "front" && side != "back") {
