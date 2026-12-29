@@ -114,8 +114,8 @@ excluded with a note. Profiles of several manufacturers fill in their limits.
 
 ## 9. Outputs
 
-- **BOM:** CSV and XLSX with equal parts grouped, assembly variants, prices from suppliers with price breaks, templates for JLCPCB, PCBWay, Seeed Fusion, NextPCB, Elecrow, Eurocircuits
-  and PCBWay.
+- **BOM:** CSV and XLSX with equal parts grouped, assembly variants, prices from suppliers with price breaks, templates for JLCPCB, PCBWay,
+  Seeed Fusion, NextPCB, Elecrow and Eurocircuits.
 - **Placement:** CSV and `.pos` for OpenPnP, top and bottom apart, corrections of rotation by package, fiducials.
 - **Board:** Gerber X2, Excellon, the netlist IPC-D-356, a ZIP for the manufacturer, ODB++, IPC-2581, panels with V-cuts or
   tabs.
