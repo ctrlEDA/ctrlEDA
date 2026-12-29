@@ -9576,6 +9576,43 @@ private slots:
         QVERIFY(!QFileInfo::exists(place.filePath("gone.sqlite")));
     }
 
+    void aProjectGoesToKicad() {
+        const QTemporaryDir place;
+        MainWindow window;
+        window.show();
+        QVERIFY(window.openFile(QStringLiteral(CTRLEDA_EXAMPLES "/ctrl32-eval/ctrl32-eval-s3.ctrlboard")));
+        QStringList told;
+        QMessageBox::StandardButton answer = QMessageBox::Ok;
+        // The windows that come up, each answered.
+        const auto watch = [&] {
+            QTimer::singleShot(200, &window, [&] {
+                auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                QVERIFY(box);
+                told << box->text();
+                if (QAbstractButton* button = box->button(answer)) button->click(); else box->reject();
+            });
+        };
+        const QString path = place.filePath("out.kicad_pro");
+        watch();
+        QVERIFY(window.exportKicadProject(path, 9));
+        for (const char* ending : {"kicad_pro", "kicad_pcb", "kicad_sch"}) QVERIFY2(QFileInfo::exists(place.filePath(QString("out.") + ending)), ending);
+        QCOMPARE(told.size(), 1);
+        QVERIFY2(told[0].contains("KiCad 9"), qPrintable(told[0]));
+        // What is there already is not written over without asking.
+        const QDateTime was = QFileInfo(place.filePath("out.kicad_pcb")).lastModified();
+        answer = QMessageBox::Cancel;
+        watch();
+        QVERIFY(!window.exportKicadProject(path, 8));
+        QVERIFY2(told.last().contains("out.kicad_pcb"), qPrintable(told.last()));
+        QCOMPARE(QFileInfo(place.filePath("out.kicad_pcb")).lastModified(), was);
+        // And it opens here again.
+        const Board there = ctrleda::io::importKicadProject(path.toStdString());
+        QVERIFY(!there.footprints.empty());
+        QVERIFY(!there.schematic.symbols.empty());
+        const QList<QAction*> exports = window.findChild<QMenu*>("exportMenu")->actions();
+        QVERIFY(std::any_of(exports.begin(), exports.end(), [](QAction* action) { return action->text().contains("KiCad"); }));
+    }
+
     void jobsAreSetAndRunInTheirWindow() {
         const QTemporaryDir place;
         Board board = sample();

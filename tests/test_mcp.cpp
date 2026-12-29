@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 
+#include "ctrleda/io/KicadImport.h"
 #include "ctrleda/core/Length.h"
 #include "ctrleda/io/BoardFile.h"
 
@@ -677,6 +678,19 @@ TEST_CASE("A micro via through the MCP tools") {
     call(server, "rules_set", {{"micro_via_diameter", 0}, {"micro_via_drill", 0}});
     REQUIRE(session.board.rules.microViaDrill == 0);
     (void)rules;
+}
+
+TEST_CASE("The design goes to KiCad through the MCP tools") {
+    Server server;
+    TempFolder folder;
+    call(server, "board_new", {{"name", "a"}, {"width", 50}, {"height", 40}});
+    const std::string path = folder.file("kicad/a.kicad_pro");
+    const json written = call(server, "export_kicad", {{"path", path}, {"version", 7}});
+    CHECK(written["files"].size() == 3);
+    CHECK(ctrleda::io::importKicadProject(path).outline.size() == 4);
+    CHECK_FALSE(callExpectingToolError(server, "export_kicad", {{"path", path}}).empty());
+    CHECK(call(server, "export_kicad", {{"path", path}, {"replace", true}})["files"].size() == 3);
+    CHECK_FALSE(callExpectingToolError(server, "export_kicad", {{"path", path}, {"version", 3}, {"replace", true}}).empty());
 }
 
 TEST_CASE("A call that goes wrong is answered and the server goes on") {

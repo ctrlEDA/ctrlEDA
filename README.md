@@ -226,7 +226,7 @@ Drawings have their own colours (copper orange and turquoise copper on a slate b
 - the BOM `-bom.csv`
 - placement files: `-placement.csv` and `-top.pos`, `-bottom.pos` for OpenPnP (File → Import Board → KiCAD .pos)
 
-Further outputs: ODB++ (`export_odb`), IPC-2581 (`export_ipc2581`), STEP (`export_step`), DXF (`export_dxf`), Specctra DSN for another autorouter (`export_dsn`), a SPICE netlist (`export_spice`) and PDF from the window.
+Further outputs: ODB++ (`export_odb`), IPC-2581 (`export_ipc2581`), STEP (`export_step`), DXF (`export_dxf`), Specctra DSN for another autorouter (`export_dsn`), a SPICE netlist (`export_spice`), a project of KiCad 6 to 9 (`export_kicad`) and PDF from the window.
 
 ## Autorouter
 

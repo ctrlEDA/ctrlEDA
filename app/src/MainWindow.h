@@ -86,6 +86,8 @@ public:
     // Opens a copy left behind as the board of this window, unsaved, under the file it is a copy of.
     bool recoverCopy(const Recovery::Entry& entry);
 
+    // Writes the design as a project of KiCad; asks before it writes over files of the same names.
+    bool exportKicadProject(const QString& path, int version);
     bool openFile(const QString& path);
     // The same for a file of any program known here: a board of ctrlEDA is opened, a project of another one brought in.
     bool openAny(const QString& path);

@@ -55,6 +55,7 @@
 #include "ctrleda/io/Ipc2581.h"
 #include "ctrleda/io/Odb.h"
 #include "ctrleda/io/Jobs.h"
+#include "ctrleda/io/KicadExport.h"
 #include "ctrleda/io/KicadImport.h"
 #include "ctrleda/jobs/Run.h"
 #include "ctrleda/route/Tune.h"
@@ -5114,6 +5115,18 @@ struct Server::Impl {
                 const std::string zip = io::odbArchive(board, board.name.empty() ? "board" : board.name);
                 io::writeTextFile(text(args, "path"), zip);
                 return json{{"path", text(args, "path")}, {"bytes", zip.size()}};
+            }});
+
+        add("export_kicad", {"Write the design as a project of KiCad: .kicad_pro, .kicad_pcb, a .kicad_sch for every sheet and "
+                             ".kicad_dru for rules with conditions. Symbols and footprints lie in the files themselves. Poured "
+                             "copper comes without its fill: KiCad pours it with B. The notes say what that version cannot hold.",
+            {{"path", str("The .kicad_pro to write, for example out/amp.kicad_pro; the other files stand beside it.")},
+             {"version", integer("For which KiCad: 6, 7, 8 or 9. Default 8; newer ones read it too.")},
+             {"replace", boolean("Write over files that are there already. Default false.")}},
+            {"path"}, false, [this](const json& args) {
+                std::vector<std::string> notes;
+                const std::vector<std::string> files = io::writeKicadProject(board, text(args, "path"), args.value("version", 8), args.value("replace", false), &notes);
+                return json{{"files", files}, {"notes", notes}};
             }});
 
         add("export_fabrication", {"Write everything needed to have the board made and assembled into a "

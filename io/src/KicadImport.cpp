@@ -1,3 +1,4 @@
+#include "KicadChecks.h"
 #include "ctrleda/io/KicadImport.h"
 #include "ctrleda/io/Jobs.h"
 #include "ctrleda/core/SchCheck.h"
@@ -24,6 +25,7 @@
 #include <cmath>
 #include <cstdio>
 #include <algorithm>
+#include <array>
 #include <iterator>
 #include <map>
 #include <set>
@@ -1034,6 +1036,7 @@ Footprint footprintFromNode(const Node& root, bool onBack, double placedAt) {
                 const auto far = pad.forms.find(kFarForm);
                 setForm(pad, far == pad.forms.end() ? front : far->second);
                 pad.forms[kFarForm] = front, pad.forms.emplace(kInnerForms, front);
+                for (const int key : {kFarForm, kInnerForms}) if (pad.forms.at(key) == formOf(pad)) pad.forms.erase(key);   // as everywhere else
                 if (shut) pad.maskExpansion = -std::max(pad.width, pad.height);
             }
         }
@@ -2760,6 +2763,18 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
         }
     };
     std::vector<std::pair<std::size_t, std::size_t>> freePads;   // footprint and pad
+    // What each number in the file became, for the groups: footprints, tracks, vias, pours, keepouts or drawings, from the
+    // first to before the last.
+    struct Numbered { int kind; std::size_t first, last; };
+    std::map<std::string, Numbered> numbered;
+    const auto idOf = [](const Node& item) {
+        for (const char* key : {"uuid", "tstamp", "id"}) if (const Node* id = item.child(key)) return id->value(0);
+        return std::string();
+    };
+    const auto isLocked = [](const Node& item) {
+        const Node* locked = item.child("locked");
+        return (locked && locked->value(0) != "no") || std::any_of(item.items.begin(), item.items.end(), [](const Node& n) { return !n.isList && n.text == "locked"; });
+    };
 
     // The outline: what is drawn on Edge.Cuts, as chains of lines.
     struct Piece {
@@ -3121,11 +3136,18 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
                 }
             }
         }
-        Footprint sheet;
-        readFootprintGraphics(others, sheet);
-        for (FootprintGraphic graphic : sheet.graphics) {
-            settle(graphic);
-            board.drawings.push_back(graphic);
+        for (const Node& one : others.items) {
+            Node alone;
+            alone.isList = true;
+            alone.items = {one};
+            Footprint sheet;
+            readFootprintGraphics(alone, sheet);
+            const std::size_t first = board.drawings.size();
+            for (FootprintGraphic graphic : sheet.graphics) {
+                settle(graphic);
+                board.drawings.push_back(graphic);
+            }
+            if (const std::string id = idOf(one); !id.empty()) numbered[id] = {5, first, board.drawings.size()};
         }
     }
 
@@ -3154,8 +3176,19 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
         }
     }
 
+    const auto counts = [&] { return std::array<std::size_t, 5>{board.footprints.size(), board.tracks.size(), board.vias.size(), board.zones.size(), board.keepouts.size()}; };
+    std::array<std::size_t, 5> were = counts();
+    const Node* last = nullptr;
+    const auto number = [&] {   // what came of the item before
+        const std::array<std::size_t, 5> are = counts();
+        if (const std::string id = last ? idOf(*last) : std::string(); !id.empty()) {
+            for (int k = 0; k < 5; ++k) if (are[static_cast<std::size_t>(k)] > were[static_cast<std::size_t>(k)]) numbered[id] = {k, were[static_cast<std::size_t>(k)], are[static_cast<std::size_t>(k)]};
+        }
+        were = are;
+    };
     for (const Node& item : root.items) {
         const std::string& kind = item.head();
+        number(), last = &item;
         if ((kind == "footprint" || kind == "module") && item.child("at")) {
             const bool back = item.child("layer") && item.child("layer")->value(0) == "B.Cu";
             Footprint part = footprintFromNode(item, back, item.child("at")->number(2));
@@ -3171,8 +3204,7 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
             part.position = place(raw(at));
             part.rotation = at.number(2);
             part.side = back ? Side::Back : Side::Front;
-            if (const Node* locked = item.child("locked")) part.locked = locked->value(0) != "no";
-            part.locked = part.locked || std::any_of(item.items.begin(), item.items.end(), [](const Node& n) { return !n.isList && n.text == "locked"; });
+            part.locked = isLocked(item);
             for (const Node& property : item.items) {
                 if (property.head() == "property" && property.value(0) == "Reference") part.reference = property.value(1);
                 if (property.head() == "property" && property.value(0) == "Value") part.value = property.value(1);
@@ -3255,6 +3287,7 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
             track.layer = copperLayerOf(item);
             track.a = place(raw(*item.child("start")));
             track.b = place(raw(*item.child("end")));
+            track.locked = isLocked(item);
             track.width = item.child("width") ? fromMm(item.child("width")->number(0)) : fromMm(0.25);
             board.tracks.push_back(track);
             openOver(item, track);
@@ -3264,6 +3297,7 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
             track.net = netOf(item);
             track.layer = copperLayerOf(item);
             track.width = item.child("width") ? fromMm(item.child("width")->number(0)) : fromMm(0.25);
+            track.locked = isLocked(item);
             // One track that is an arc, as KiCad has it: from its start to its end through its middle.
             track.a = place(raw(*item.child("start")));
             track.b = place(raw(*item.child("end")));
@@ -3286,6 +3320,7 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
             Via via;
             via.net = netOf(item);
             via.position = place(raw(*item.child("at")));
+            via.locked = isLocked(item);
             via.diameter = item.child("size") ? fromMm(item.child("size")->number(0)) : fromMm(0.6);
             via.drill = item.child("drill") ? fromMm(item.child("drill")->number(0)) : fromMm(0.3);
             if (const Node* layers = item.child("layers"); layers && layers->items.size() >= 3) {
@@ -3380,6 +3415,33 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
                     zone.layer = layer;
                     board.zones.push_back(zone);
                     if (report) ++report->zones;
+                }
+            }
+        }
+    }
+    number();
+    // Groups, and groups in groups.
+    {
+        std::map<std::string, int> groups;
+        int free = board.freeGroup();
+        for (const Node& item : root.items) if (item.head() == "group" && !idOf(item).empty() && item.child("members")) groups[idOf(item)] = free++;
+        for (const Node& item : root.items) {
+            const auto group = item.head() == "group" ? groups.find(idOf(item)) : groups.end();
+            if (group == groups.end()) continue;
+            const Node& members = *item.child("members");
+            for (std::size_t i = 0; i + 1 < members.items.size(); ++i) {
+                if (const auto inner = groups.find(members.value(i)); inner != groups.end()) board.groupParents[inner->second] = group->second;
+                const auto found = numbered.find(members.value(i));
+                if (found == numbered.end()) continue;
+                for (std::size_t k = found->second.first; k < found->second.last; ++k) {
+                    switch (found->second.kind) {
+                        case 0: board.footprints[k].group = group->second; break;
+                        case 1: board.tracks[k].group = group->second; break;
+                        case 2: board.vias[k].group = group->second; break;
+                        case 3: board.zones[k].group = group->second; break;
+                        case 4: board.keepouts[k].group = group->second; break;
+                        default: board.drawings[k].group = group->second; break;
+                    }
                 }
             }
         }
@@ -3488,44 +3550,14 @@ void readKicadProjectRules(const std::string& text, Board& board, KicadProjectRe
     rules.diffPairSkew = 0;
 
     // How heavy each finding is to the maker of the board, and what he looked at and found in order.
-    static const std::pair<const char*, const char*> kinds[] = {
-        {"clearance", "clearance"}, {"shorting_items", "short"}, {"pth_inside_courtyard", "hole_in_courtyard"}, {"npth_inside_courtyard", "bare_hole_in_courtyard"},
-        {"malformed_courtyard", "courtyard_open"}, {"copper_outside_board", "outside_board"}, {"isolated_copper", "isolated_copper"}, {"padstack", "padstack"}, {"padstack_invalid", "padstack"},
-        {"through_hole_pad_without_hole", "padstack"}, {"microvia_crosses_core", "micro_via_core"}, {"microvia_spans_dielectrics", "micro_via_span"}, {"track_not_centered_on_via", "track_off_centre"},
-        {"hole_aspect_ratio", "hole_aspect"}, {"microvia_stack_depth", "via_stack"}, {"line_width", "line_width"}, {"microvia_drill_out_of_range", "via_drill"}, {"holes_co_located", "hole_to_hole"},
-        {"assertion_failure", "assertion"}, {"unconnected_items", "unconnected"}, {"copper_edge_clearance", "edge_clearance"},
-        {"invalid_outline", "open_outline"}, {"invalid_outline", "outline_crossing"}, {"hole_clearance", "hole_clearance"}, {"hole_clearance", "hole_clearance_own"}, {"track_width", "track_width"}, {"via_diameter", "via_diameter"},
-        {"drill_out_of_range", "via_drill"}, {"drill_out_of_range", "hole_size"}, {"annular_width", "annular_ring"}, {"hole_to_hole", "hole_to_hole"},
-        {"hole_near_hole", "hole_to_hole"}, {"courtyards_overlap", "courtyard_overlap"}, {"silk_over_copper", "silk_over_pad"},
-        {"track_dangling", "dangling_track"}, {"items_not_allowed", "keepout"}, {"items_not_allowed", "keepout_part"},
-        {"skew_out_of_range", "diff_pair_skew"}, {"length_out_of_range", "length_group"}, {"diff_pair_gap_out_of_range", "diff_pair_gap"},
-        {"diff_pair_uncoupled_length_too_long", "diff_pair_uncoupled"}, {"solder_mask_bridge", "mask_bridge"},
-        {"creepage", "creepage"}, {"via_dangling", "dangling_via"}, {"zone_has_empty_net", "zone_no_net"}, {"zones_intersect", "zones_overlap"},
-        {"starved_thermal", "starved_thermal"}, {"connection_width", "connection_width"}, {"text_height", "text_height"}, {"text_thickness", "text_thickness"},
-        {"mirrored_text_on_front_layer", "text_mirrored"}, {"text_on_edge_cuts", "text_on_edge"}, {"unresolved_variable", "unresolved_variable"},
-        {"silk_edge_clearance", "silk_edge"}, {"silk_overlap", "silk_text_overlap"}, {"duplicate_footprints", "duplicate_footprint"}, {"missing_courtyard", "missing_courtyard"},
-        {"missing_footprint", "missing_footprint"}, {"extra_footprint", "extra_footprint"}, {"net_conflict", "net_conflict"}, {"too_many_vias", "via_count"},
-        {"track_angle", "track_angle"}, {"track_segment_length", "track_segment"}, {"skew_out_of_range", "skew"}, {"length_out_of_range", "length"}, {"items_not_allowed", "disallowed"},
-        {"copper_sliver", "copper_sliver"}, {"footprint_type_mismatch", "footprint_type"}};
     mm(limits, "min_connection", rules.minConnection);
     mm(limits, "min_text_height", rules.minTextHeight);
     mm(limits, "min_text_thickness", rules.minTextPen);
     mm(limits, "min_silk_line_width", rules.minTextPen);   // as KiCad 10 calls it
     if (limits.contains("min_resolved_spokes") && limits["min_resolved_spokes"].is_number()) rules.minSpokes = std::clamp(limits["min_resolved_spokes"].get<int>(), 0, 4);
     // The same of the electrical check of the schematic.
-    static const std::pair<const char*, const char*> drawn[] = {
-        {"pin_not_connected", "unconnected_pin"}, {"pin_not_driven", "input_not_driven"}, {"power_pin_not_driven", "power_not_driven"}, {"pin_to_pin", "pin_conflict"}, {"pin_to_pin", "pin_unspecified"},
-        {"no_connect_connected", "no_connect_connected"}, {"no_connect_dangling", "no_connect_open"}, {"different_unit_net", "pin_two_nets"}, {"ground_pin_not_ground", "ground_pin"},
-        {"wire_dangling", "dangling_wire"}, {"unconnected_wire_endpoint", "dangling_wire"}, {"four_way_junction", "four_way"}, {"endpoint_off_grid", "off_grid"},
-        {"label_dangling", "loose_label"}, {"isolated_pin_label", "label_one_pin"}, {"label_multiple_wires", "label_multiple_wires"}, {"single_global_label", "global_label_single"},
-        {"same_local_global_label", "label_local_global"}, {"similar_labels", "similar_names"}, {"multiple_net_names", "two_names"}, {"unannotated", "not_annotated"},
-        {"unit_value_mismatch", "unit_values"}, {"different_unit_footprint", "unit_footprints"}, {"missing_unit", "unit_missing"}, {"missing_power_pin", "unit_missing_power"},
-        {"extra_units", "unit_unknown"}, {"hier_label_mismatch", "hierarchical_label_unconnected"}, {"net_not_bus_member", "bus_member"}, {"bus_to_net_conflict", "bus_net_mixed"},
-        {"bus_to_bus_conflict", "bus_no_shared"}, {"bus_definition_conflict", "alias_conflict"}, {"field_name_whitespace", "field_spaces"}, {"unresolved_variable", "text_variable"},
-        {"stacked_pin_name", "stacked_pin"}, {"lib_symbol_mismatch", "symbol_changed"}, {"lib_symbol_issues", "symbol_missing"}, {"footprint_link_issues", "footprint_missing"},
-        {"footprint_filter", "footprint_filter"}};
     const nlohmann::json erc = project.contains("erc") && project["erc"].is_object() ? project["erc"].value("rule_severities", nlohmann::json::object()) : nlohmann::json::object();
-    for (const auto& [kicad, ours] : drawn) {
+    for (const auto& [kicad, ours] : kicad::kSchematicChecks) {
         if (!erc.is_object() || !erc.contains(kicad) || !erc[kicad].is_string()) continue;
         const std::string weight = erc[kicad].get<std::string>();
         rules.severity[ours] = weight == "error" ? Severity::Error : weight == "ignore" ? Severity::Ignore : Severity::Warning;
@@ -3566,20 +3598,16 @@ void readKicadProjectRules(const std::string& text, Board& board, KicadProjectRe
     // The table of pins that do not go together: 0 fine, 1 a warning, 2 an error, for every two of KiCad's twelve types.
     if (project.contains("erc") && project["erc"].is_object() && project["erc"].contains("pin_map") && project["erc"]["pin_map"].is_array()) {
         const nlohmann::json& table = project["erc"]["pin_map"];
-        static const int usual[12][12] = {{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2}, {0, 2, 0, 1, 0, 0, 1, 0, 2, 2, 2, 2}, {0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 2}, {0, 1, 0, 0, 0, 0, 1, 1, 2, 1, 1, 2},
-                                          {0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}, {1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 2}, {0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 2},
-                                          {0, 2, 1, 2, 0, 0, 1, 0, 2, 2, 2, 2}, {0, 2, 0, 1, 0, 0, 1, 0, 2, 0, 0, 2}, {0, 2, 1, 1, 0, 0, 1, 0, 2, 0, 0, 2}, {2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2}};
-        static const std::pair<int, PinType> types[] = {{0, PinType::Input}, {1, PinType::Output}, {2, PinType::Bidirectional}, {3, PinType::TriState}, {4, PinType::Passive}, {6, PinType::Unspecified}, {7, PinType::PowerIn}, {8, PinType::PowerOut}, {9, PinType::OpenCollector}};
-        for (const auto& [i, a] : types) for (const auto& [j, b] : types) {
+        for (const auto& [i, a] : kicad::kPinTypes) for (const auto& [j, b] : kicad::kPinTypes) {
             const std::size_t row = static_cast<std::size_t>(i), column = static_cast<std::size_t>(j);
             if (j < i || row >= table.size() || !table[row].is_array() || column >= table[row].size() || !table[row][column].is_number_integer()) continue;
             const int said = table[row][column].get<int>();   // only what was changed there: the usual weights differ a little from ours
-            if (said != usual[i][j] && said >= 0 && said <= 2) setPinPairWeight(rules.pinPairs, a, b, said == 2 ? Severity::Error : said == 1 ? Severity::Warning : Severity::Ignore);
+            if (said != kicad::kPinPairs[i][j] && said >= 0 && said <= 2) setPinPairWeight(rules.pinPairs, a, b, said == 2 ? Severity::Error : said == 1 ? Severity::Warning : Severity::Ignore);
         }
     }
     const nlohmann::json weights = design.value("rule_severities", nlohmann::json::object());
     int silent = 0;
-    for (const auto& [kicad, ours] : kinds) {
+    for (const auto& [kicad, ours] : kicad::kBoardChecks) {
         if (!weights.is_object() || !weights.contains(kicad) || !weights[kicad].is_string()) continue;
         const std::string weight = weights[kicad].get<std::string>();
         if (weight == "error") rules.severity[ours] = Severity::Error;

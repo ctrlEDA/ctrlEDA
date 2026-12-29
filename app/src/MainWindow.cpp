@@ -164,6 +164,7 @@
 #include "ctrleda/io/Fabrication.h"
 #include "ctrleda/io/Ipc2581.h"
 #include "ctrleda/io/Odb.h"
+#include "ctrleda/io/KicadExport.h"
 #include "ctrleda/io/KicadImport.h"
 #include "ctrleda/route/Tune.h"
 #include "DocumentPage.h"
@@ -1160,6 +1161,16 @@ void MainWindow::buildActions() {
             QApplication::restoreOverrideCursor();
             QMessageBox::warning(this, tr("Export STEP"), findings::inLanguage(error.what()));
         }
+    });
+    add(exportMenu, nullptr, "export", QT_TR_NOOP("Export KiCad Project..."), {}, [this] {
+        QStringList versions;
+        for (auto version = io::kicadVersions().rbegin(); version != io::kicadVersions().rend(); ++version) versions << QStringLiteral("KiCad %1").arg(*version);
+        bool chosen = false;
+        const QString which = QInputDialog::getItem(this, tr("Export KiCad Project"), tr("For which KiCad? A newer one reads the files too."), versions, 1, false, &chosen);
+        if (!chosen) return;
+        const QString suggested = m_path.isEmpty() ? QString::fromStdString(m_session.board.name) : QFileInfo(m_path).completeBaseName();
+        const QString path = QFileDialog::getSaveFileName(this, tr("Export KiCad Project"), startFolder() + QLatin1Char('/') + suggested + QStringLiteral(".kicad_pro"), tr("KiCad project (*.kicad_pro)"), nullptr, QFileDialog::DontConfirmOverwrite);
+        if (!path.isEmpty()) exportKicadProject(path, which.section(QLatin1Char(' '), 1).toInt());
     });
     // An autorouter of another maker: the design goes out as Specctra DSN, its tracks come back as a session.
     add(exportMenu, nullptr, "export", QT_TR_NOOP("Export for an External Router (DSN)..."), {}, [this] {
@@ -6953,6 +6964,29 @@ bool MainWindow::importKicadProject(const QString& path) {
     }
     box.exec();
     return true;
+}
+
+bool MainWindow::exportKicadProject(const QString& path, int version) {
+    const QString title = tr("Export KiCad Project");
+    try {
+        const std::vector<std::string> there = io::kicadFilesThere(m_session.board, path.toStdString(), version);
+        if (!there.empty()) {
+            QStringList names;
+            for (const std::string& name : there) names << QString::fromStdString(name);
+            if (QMessageBox::warning(this, title, tr("These files are there already and would be written over: %1.").arg(names.join(QStringLiteral(", "))), QMessageBox::Save | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Save) return false;
+        }
+        std::vector<std::string> said;
+        const std::vector<std::string> written = io::writeKicadProject(m_session.board, path.toStdString(), version, true, &said);
+        QStringList notes;
+        for (const std::string& note : said) notes << QStringLiteral("• ") + findings::inLanguage(note);
+        QMessageBox box(QMessageBox::Information, title, tr("%1 files written for KiCad %2: %3").arg(written.size()).arg(version).arg(QDir::toNativeSeparators(QFileInfo(path).absolutePath())), QMessageBox::Ok, this);
+        if (!notes.isEmpty()) box.setInformativeText(notes.join(QStringLiteral("\n")));
+        box.exec();
+        return true;
+    } catch (const std::exception& error) {
+        QMessageBox::warning(this, title, findings::inLanguage(error.what()));
+        return false;
+    }
 }
 
 void MainWindow::importNetlist() {

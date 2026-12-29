@@ -4,7 +4,9 @@ add_library(ctrleda_io STATIC
   src/Jobs.cpp
   src/Ipc2581.cpp
   src/Odb.cpp
+  src/KicadBoardWrite.cpp
   src/KicadImport.cpp
+  src/KicadSchematicWrite.cpp
   src/KicadLegacy.cpp
   src/CadstarBoard.cpp
   src/CadstarSchematic.cpp
