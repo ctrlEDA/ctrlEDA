@@ -433,6 +433,8 @@ const std::vector<CheckType>& checkTypes() {
         {"via_stack", "More micro vias stand on each other than a rule allows", Severity::Error},
         {"line_width", "A drawn line is thinner or thicker than a rule asks", Severity::Warning},
         {"net_conflict", "A pad is on another net than in the schematic", Severity::Ignore},
+        {"copper_sliver", "Copper runs out into a sharp point that may come loose", Severity::Warning},
+        {"footprint_type", "A footprint says it is soldered on the surface or through holes, and its pads say otherwise", Severity::Ignore},
     };
     return types;
 }
@@ -704,6 +706,8 @@ Report check(const core::Board& board) {
         const double reach = std::max(edge, custom.widest("edge_clearance")) + kTolerance;
         for (const CopperItem& item : items) {
             const Point centre = centreOf(item.shape);
+            // A castellated pad is cut through by the edge.
+            if (item.kind == CopperItem::Kind::Pad && board.footprints[static_cast<std::size_t>(item.index)].pads[static_cast<std::size_t>(item.padIndex)].use == core::PadUse::Castellated) continue;
             if (!core::insidePolygon(core::toVec(centre), board.outline)) {
                 add("outside_board", core::describe(board, item) + " is outside the board outline", centre, item.layer, 0, 0);
                 continue;
@@ -1204,7 +1208,7 @@ Report check(const core::Board& board) {
         for (std::size_t f = 0; f < board.footprints.size(); ++f) {
             for (const core::Pad& pad : board.footprints[f].pads) {
                 const bool copper = pad.type == core::PadType::ThroughHole;
-                if (pad.drill <= 0 || !(copper ? plated : bare)) continue;
+                if (pad.drill <= 0 || pad.use == core::PadUse::Heat || !(copper ? plated : bare)) continue;
                 const core::PadHole hole = core::padHole(board.footprints[f], pad);
                 const Shape shape = Shape::capsule(core::toVec(hole.a), core::toVec(hole.b), static_cast<double>(hole.width) / 2);
                 for (std::size_t y = 0; y < yards.size(); ++y) {

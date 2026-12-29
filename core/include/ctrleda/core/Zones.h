@@ -54,4 +54,12 @@ struct Neck {
 // `pads`: the middles of pads joined by thermal spokes; the spokes are not what is looked for.
 std::vector<Neck> narrowPlaces(const Zone& zone, Coord least, const std::vector<Point>& pads = {});
 
+// Sharp points of the copper of a layer, all of it put together: a tip of less than `degrees` whose two sides are more
+// than `least` apart at their ends. The etching leaves such a tip loose, and it comes off. `items`: collectCopper(board, false).
+struct Sliver {
+    Point at;
+    double degrees = 0;
+};
+std::vector<Sliver> copperSlivers(const Board& board, const std::vector<CopperItem>& items, int layer, double degrees = 20, Coord least = 80'000);
+
 }  // namespace ctrleda::core

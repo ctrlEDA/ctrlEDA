@@ -1326,6 +1326,7 @@ struct Server::Impl {
         }
         for (const SchCheckType& known : schematicCheckTypes()) checks[known.type] = severityName(schematicSeverityOf(board.rules, known.type));
         rules["checks"] = checks;
+        for (const auto& [pair, weight] : board.rules.pinPairs) rules["pin_pairs"].push_back({pair.first, pair.second, severityName(weight)});
         return rules;
     }
 
@@ -1938,6 +1939,7 @@ struct Server::Impl {
              {"min_spokes", num("How many spokes at least join a pad with thermal relief to the pour. Default 2")},
              {"min_text_height", num("Least height of a text on the silkscreen; 0 = not checked. Default 0.8")},
              {"min_text_pen", num("Thinnest stroke of a text on the silkscreen; 0 = not checked. Default 0.08")},
+             {"pin_pairs", {{"type", "array"}, {"items", {{"type", "array"}, {"items", {{"type", "string"}}}}}, {"description", "What two types of pins on one net of the schematic mean, [[\"output\", \"tri_state\", \"ignore\"]]: input, output, bidirectional, tri_state, passive, unspecified, power_in, power_out, open_collector; error, warning or ignore"}}},
              {"checks", {{"type", "object"}, {"description", "Kind of finding to error, warning or ignore, for example {\"silk_over_pad\": \"ignore\"}"}}}},
             {}, true, [this](const json& args) {
                 Rules r = board.rules;
@@ -2058,6 +2060,19 @@ struct Server::Impl {
                         } else {
                             r.severity[type] = parseSeverity(name);
                         }
+                    }
+                }
+                if (args.contains("pin_pairs")) {
+                    if (!args["pin_pairs"].is_array()) throw ParamError("'pin_pairs' must be a list of [type, type, weight]");
+                    const auto known = [](const json& one) {
+                        for (const PinType type : pinPairTypes()) if (one.is_string() && one.get<std::string>() == pinTypeName(type)) return type;
+                        throw ToolError("Pin types are input, output, bidirectional, tri_state, passive, unspecified, power_in, power_out and open_collector");
+                    };
+                    for (const json& pair : args["pin_pairs"]) {
+                        if (!pair.is_array() || pair.size() != 3 || !pair[2].is_string()) throw ParamError("Every pin pair is [type, type, weight]");
+                        const std::string weight = pair[2].get<std::string>();
+                        if (weight != "error" && weight != "warning" && weight != "ignore") throw ToolError("The weight of a pin pair is error, warning or ignore");
+                        setPinPairWeight(r.pinPairs, known(pair[0]), known(pair[1]), parseSeverity(weight));
                     }
                 }
                 board.rules = r;
@@ -2476,6 +2491,7 @@ struct Server::Impl {
                                                   {"corner_ratio", {{"type", "number"}, {"description", "roundrect: corner radius as a part of the shorter side, 0 to 0.5 (default 0.25)"}}},
                                                   {"mask_expansion", num("mask opening larger than this pad by, mm (default: the rules of the board)")},
                                                   {"paste_shrink", num("paste opening smaller than this pad by, mm (default: the rules of the board)")},
+                                                  {"use", {{"type", "string"}, {"enum", {"bga", "fiducial_of_part", "fiducial_of_board", "test_point", "heat", "castellated", "mechanical", "press_fit"}}, {"description", "what the pad is for beside being soldered; castellated: a plated hole the edge of the board cuts through"}}},
                                                   {"no_paste", {{"type", "boolean"}, {"description", "no opening in the paste stencil: a test point, a pad soldered by hand"}}},
                                                   {"other_layers", {{"type", "array"}, {"items", {{"type", "object"}}}, {"description", "for a through_hole pad: layers where its copper is another, [{\"layer\": \"inner\", \"shape\": \"circle\", \"diameter\": 1.2}, {\"layer\": \"far\", \"shape\": \"oval\", \"width\": 2, \"height\": 1.4}]; \"inner\" = all inner layers, \"far\" = the other side, a number = that inner layer; a size of 0 = no copper there"}}},
                                                   {"clearance", num("clearance around this pad alone, mm, in place of every other rule")},
@@ -2540,6 +2556,7 @@ struct Server::Impl {
                     if (entry.contains("mask_expansion")) pad.maskExpansion = fromMm(number(entry, "mask_expansion"));
                     if (entry.contains("paste_shrink")) pad.pasteShrink = fromMm(number(entry, "paste_shrink"));
                     pad.noPaste = entry.value("no_paste", false);
+                    pad.use = padUseFromName(entry.value("use", std::string()));
                     if (entry.contains("clearance")) pad.clearance = length(entry, "clearance");
                     if (const std::string pour = entry.value("pour", std::string()); !pour.empty()) {
                         if (pour != "solid" && pour != "thermal" && pour != "none") throw ParamError("'pour' of a pad is solid, thermal or none");
@@ -2791,6 +2808,7 @@ struct Server::Impl {
              {"do_not_place", boolean("The part is not assembled")},
              {"joined_inside", str("Pads the part itself joins inside, so no track between them is asked for: \"1, 3; 2, 4\" are two groups")},
              {"same_names_joined", boolean("All pads that share a name are joined inside the part")},
+             {"mounting", {{"type", "string"}, {"enum", {"surface", "through_hole", ""}}, {"description", "How the part is soldered; the check footprint_type compares it with the pads. Empty = not said"}}},
              {"net_ties", str("Pads the copper of the footprint joins on purpose though their nets differ: \"1, 2; 3, 4\" are two groups")},
              {"mask_bridges", {{"type", "boolean"}, {"description", "The mask openings of its pads may run into each other"}}},
              {"mask_expansion", num("Mask opening larger than the pads of this part by this much, mm; a negative number goes back to the rules of the board")},
@@ -7155,6 +7173,10 @@ struct Server::Impl {
         if (args.contains("silkscreen")) footprint.silk = silkShown(text(args, "silkscreen"));
         if (args.contains("net_ties")) footprint.netTies = netTiesFrom(text(args, "net_ties"));
         if (args.contains("joined_inside")) footprint.jumpers = netTiesFrom(text(args, "joined_inside"));
+        if (args.contains("mounting")) {
+            const std::string mounting = text(args, "mounting");
+            footprint.mounting = mounting == "surface" ? Mounting::Surface : mounting == "through_hole" ? Mounting::ThroughHole : Mounting::Unsaid;
+        }
         if (args.contains("same_names_joined")) footprint.sameNamesJoined = args["same_names_joined"].get<bool>();
         if (args.contains("mask_bridges")) footprint.maskBridges = args["mask_bridges"].get<bool>();
         for (const auto& [key, slot] : {std::pair<const char*, std::optional<Coord>*>{"mask_expansion", &footprint.maskExpansion}, {"paste_shrink", &footprint.pasteShrink}}) {

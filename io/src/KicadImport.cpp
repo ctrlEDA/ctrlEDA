@@ -1,4 +1,5 @@
 #include "ctrleda/io/KicadImport.h"
+#include "ctrleda/core/SchCheck.h"
 
 #include "ctrleda/core/PinSwap.h"
 #include "ctrleda/core/Teardrops.h"
@@ -979,6 +980,12 @@ Footprint footprintFromNode(const Node& root, bool onBack, double placedAt) {
         if (const Node* margin = item.child("solder_mask_margin")) pad.maskExpansion = fromMm(margin->number(0));
         if (const Node* margin = item.child("solder_paste_margin")) pad.pasteShrink = -fromMm(margin->number(0));
         pad.innerWhereUsed = pad.type == PadType::ThroughHole && onlyUsedInner(item);
+        if (const Node* property = item.child("property")) {
+            static const std::map<std::string, PadUse> uses = {{"pad_prop_bga", PadUse::Bga}, {"pad_prop_fiducial_loc", PadUse::FiducialOfPart}, {"pad_prop_fiducial_glob", PadUse::FiducialOfBoard}, {"pad_prop_testpoint", PadUse::TestPoint},
+                                                                {"pad_prop_heatsink", PadUse::Heat}, {"pad_prop_castellated", PadUse::Castellated}, {"pad_prop_mechanical", PadUse::Mechanical}, {"pad_prop_pressfit", PadUse::PressFit}};
+            const auto use = uses.find(property->value(0));
+            if (use != uses.end()) pad.use = use->second;
+        }
         if (const Node* layers = item.child("layers")) {
             bool mask = false, paste = false;
             for (std::size_t i = 1; i < layers->items.size(); ++i) {
@@ -1082,6 +1089,11 @@ Footprint footprintFromNode(const Node& root, bool onBack, double placedAt) {
         if (item.head() == "jumper_pad_groups") footprint.jumpers = jumperGroups(item);
         if (item.head() == "attr") {
             footprint.maskBridges = std::any_of(item.items.begin(), item.items.end(), [](const Node& n) { return !n.isList && n.text == "allow_soldermask_bridges"; });
+            for (const Node& word : item.items) {
+                if (word.isList) continue;
+                if (word.text == "smd") footprint.mounting = Mounting::Surface;
+                if (word.text == "through_hole") footprint.mounting = Mounting::ThroughHole;
+            }
         }
     }
     // The paste opening made smaller by a part of the pad's size: worked out for each pad.
@@ -3360,7 +3372,8 @@ void readKicadProjectRules(const std::string& text, Board& board, KicadProjectRe
         {"mirrored_text_on_front_layer", "text_mirrored"}, {"text_on_edge_cuts", "text_on_edge"}, {"unresolved_variable", "unresolved_variable"},
         {"silk_edge_clearance", "silk_edge"}, {"silk_overlap", "silk_text_overlap"}, {"duplicate_footprints", "duplicate_footprint"}, {"missing_courtyard", "missing_courtyard"},
         {"missing_footprint", "missing_footprint"}, {"extra_footprint", "extra_footprint"}, {"net_conflict", "net_conflict"}, {"too_many_vias", "via_count"},
-        {"track_angle", "track_angle"}, {"track_segment_length", "track_segment"}, {"skew_out_of_range", "skew"}, {"length_out_of_range", "length"}, {"items_not_allowed", "disallowed"}};
+        {"track_angle", "track_angle"}, {"track_segment_length", "track_segment"}, {"skew_out_of_range", "skew"}, {"length_out_of_range", "length"}, {"items_not_allowed", "disallowed"},
+        {"copper_sliver", "copper_sliver"}, {"footprint_type_mismatch", "footprint_type"}};
     mm(limits, "min_connection", rules.minConnection);
     mm(limits, "min_text_height", rules.minTextHeight);
     mm(limits, "min_text_thickness", rules.minTextPen);
@@ -3383,6 +3396,20 @@ void readKicadProjectRules(const std::string& text, Board& board, KicadProjectRe
         if (!erc.is_object() || !erc.contains(kicad) || !erc[kicad].is_string()) continue;
         const std::string weight = erc[kicad].get<std::string>();
         rules.severity[ours] = weight == "error" ? Severity::Error : weight == "ignore" ? Severity::Ignore : Severity::Warning;
+    }
+    // The table of pins that do not go together: 0 fine, 1 a warning, 2 an error, for every two of KiCad's twelve types.
+    if (project.contains("erc") && project["erc"].is_object() && project["erc"].contains("pin_map") && project["erc"]["pin_map"].is_array()) {
+        const nlohmann::json& table = project["erc"]["pin_map"];
+        static const int usual[12][12] = {{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2}, {0, 2, 0, 1, 0, 0, 1, 0, 2, 2, 2, 2}, {0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 2}, {0, 1, 0, 0, 0, 0, 1, 1, 2, 1, 1, 2},
+                                          {0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}, {1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 2}, {0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 2},
+                                          {0, 2, 1, 2, 0, 0, 1, 0, 2, 2, 2, 2}, {0, 2, 0, 1, 0, 0, 1, 0, 2, 0, 0, 2}, {0, 2, 1, 1, 0, 0, 1, 0, 2, 0, 0, 2}, {2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2}};
+        static const std::pair<int, PinType> types[] = {{0, PinType::Input}, {1, PinType::Output}, {2, PinType::Bidirectional}, {3, PinType::TriState}, {4, PinType::Passive}, {6, PinType::Unspecified}, {7, PinType::PowerIn}, {8, PinType::PowerOut}, {9, PinType::OpenCollector}};
+        for (const auto& [i, a] : types) for (const auto& [j, b] : types) {
+            const std::size_t row = static_cast<std::size_t>(i), column = static_cast<std::size_t>(j);
+            if (j < i || row >= table.size() || !table[row].is_array() || column >= table[row].size() || !table[row][column].is_number_integer()) continue;
+            const int said = table[row][column].get<int>();   // only what was changed there: the usual weights differ a little from ours
+            if (said != usual[i][j] && said >= 0 && said <= 2) setPinPairWeight(rules.pinPairs, a, b, said == 2 ? Severity::Error : said == 1 ? Severity::Warning : Severity::Ignore);
+        }
     }
     const nlohmann::json weights = design.value("rule_severities", nlohmann::json::object());
     int silent = 0;

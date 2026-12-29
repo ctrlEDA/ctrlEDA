@@ -1,4 +1,5 @@
 #include "ctrleda/io/BoardFile.h"
+#include "ctrleda/core/SchCheck.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -260,6 +261,7 @@ json footprintJson(const Footprint& footprint, const Board* board, ModelTable* t
         if (pad.maskExpansion) entry["mask_expansion"] = *pad.maskExpansion;
         if (pad.pasteShrink) entry["paste_shrink"] = *pad.pasteShrink;
         if (pad.noPaste) entry["no_paste"] = true;
+        if (pad.use != core::PadUse::Usual) entry["use"] = core::padUseName(pad.use);
         if (pad.innerWhereUsed) entry["inner_where_used"] = true;
         if (pad.clearance) entry["clearance"] = *pad.clearance;
         if (pad.pour) entry["pour"] = *pad.pour == core::PadConnection::Solid ? "solid" : *pad.pour == core::PadConnection::Thermal ? "thermal" : "none";
@@ -298,6 +300,7 @@ json footprintJson(const Footprint& footprint, const Board* board, ModelTable* t
     if (footprint.maskBridges) result["mask_bridges"] = true;
     if (!footprint.jumpers.empty()) result["jumpers"] = footprint.jumpers;
     if (footprint.sameNamesJoined) result["same_names_joined"] = true;
+    if (footprint.mounting != core::Mounting::Unsaid) result["mounting"] = footprint.mounting == core::Mounting::Surface ? "surface" : "through_hole";
     if (footprint.silk != SilkShown::All) result["silkscreen"] = footprint.silk == SilkShown::None ? "none" : "no_texts";
     if (!footprint.fields.empty()) result["fields"] = footprint.fields;
     if (!footprint.schematicFields.empty()) result["schematic_fields"] = footprint.schematicFields;
@@ -359,6 +362,7 @@ Footprint footprintFrom(const json& j, Board* board, const ModelTable* table = n
     footprint.maskBridges = j.value("mask_bridges", false);
     if (j.contains("jumpers")) footprint.jumpers = j["jumpers"].get<std::vector<std::vector<std::string>>>();
     footprint.sameNamesJoined = j.value("same_names_joined", false);
+    if (const std::string mounting = j.value("mounting", std::string()); !mounting.empty()) footprint.mounting = mounting == "surface" ? core::Mounting::Surface : core::Mounting::ThroughHole;
     if (j.contains("fields")) footprint.fields = j["fields"].get<std::map<std::string, std::string>>();
     if (j.contains("schematic_fields")) footprint.schematicFields = j["schematic_fields"].get<std::set<std::string>>();
     if (j.contains("model")) {
@@ -428,6 +432,7 @@ Footprint footprintFrom(const json& j, Board* board, const ModelTable* table = n
         if (entry.contains("mask_expansion")) pad.maskExpansion = entry["mask_expansion"].get<Coord>();
         if (entry.contains("paste_shrink")) pad.pasteShrink = entry["paste_shrink"].get<Coord>();
         pad.noPaste = entry.value("no_paste", false);
+        pad.use = core::padUseFromName(entry.value("use", std::string()));
         pad.innerWhereUsed = entry.value("inner_where_used", false);
         if (entry.contains("clearance")) pad.clearance = std::max<Coord>(0, entry["clearance"].get<Coord>());
         if (const std::string pour = entry.value("pour", std::string()); !pour.empty()) {
@@ -1214,6 +1219,7 @@ std::string writeBoard(const Board& board) {
         }
         j["rules"]["severity"] = severity;
     }
+    for (const auto& [pair, weight] : board.rules.pinPairs) j["rules"]["pin_pairs"].push_back({pair.first, pair.second, severityName(weight)});
     j["nets"] = json::array();
     for (std::size_t i = 1; i < board.nets.size(); ++i) {
         json net = {{"name", board.nets[i].name}};
@@ -1577,6 +1583,10 @@ Board readBoard(const std::string& text) {
             rules.minTextPen = std::max<Coord>(0, r.value("min_text_pen", rules.minTextPen));
             for (const json& entry : r.value("excluded", json::array())) {
                 if (entry.contains("type") && entry.contains("at")) rules.excluded.push_back({entry["type"].get<std::string>(), toPoint(entry["at"]), entry.value("sheet", std::string())});
+            }
+            for (const json& pair : r.value("pin_pairs", json::array())) {
+                if (!pair.is_array() || pair.size() != 3 || !pair[0].is_string() || !pair[1].is_string() || !pair[2].is_string()) continue;
+                core::setPinPairWeight(rules.pinPairs, core::pinTypeFromName(pair[0].get<std::string>()), core::pinTypeFromName(pair[1].get<std::string>()), parseSeverity(pair[2].get<std::string>()));
             }
             if (r.contains("severity") && r["severity"].is_object()) {
                 for (const auto& [type, weight] : r["severity"].items()) {

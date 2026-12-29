@@ -301,6 +301,74 @@ BoardSetup::BoardSetup(const Board& board, QWidget* parent)
     checksLayout->addWidget(m_checks);
     tabs->addTab(scrolled(checksPage), tr("Rule Check"));
 
+    // Which kinds of pins may be joined: a click on a square goes from fine to a warning, an error and back.
+    auto* pairsPage = new QWidget(tabs);
+    auto* pairsLayout = new QVBoxLayout(pairsPage);
+    auto* pairsNote = new QLabel(tr("What it means that two kinds of pins are on one net of the schematic. Click a square to change it."), pairsPage);
+    pairsNote->setWordWrap(true);
+    pairsLayout->addWidget(pairsNote);
+    m_pinPairs = rules.pinPairs;
+    const std::vector<PinType>& kinds = pinPairTypes();
+    const int count = static_cast<int>(kinds.size());
+    auto* table = new QTableWidget(count, count, pairsPage);
+    table->setObjectName(QStringLiteral("pinPairs"));
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setSelectionMode(QAbstractItemView::NoSelection);
+    const auto nameOf = [this](PinType type) {
+        switch (type) {
+            case PinType::Input: return tr("Input");
+            case PinType::Output: return tr("Output");
+            case PinType::Bidirectional: return tr("Bidirectional");
+            case PinType::TriState: return tr("Tri-state");
+            case PinType::Passive: return tr("Passive");
+            case PinType::PowerIn: return tr("Supply input");
+            case PinType::PowerOut: return tr("Supply output");
+            case PinType::OpenCollector: return tr("Open collector");
+            default: return tr("Unspecified");
+        }
+    };
+    QStringList pinKinds;
+    for (const PinType type : kinds) pinKinds << nameOf(type);
+    table->setHorizontalHeaderLabels(pinKinds);
+    table->setVerticalHeaderLabels(pinKinds);
+    const auto paint = [this, table, kinds, count] {
+        for (int row = 0; row < count; ++row) {
+            for (int column = 0; column < count; ++column) {
+                QTableWidgetItem* item = table->item(row, column);
+                if (!item) table->setItem(row, column, item = new QTableWidgetItem);
+                if (column > row) {   // the other half says the same
+                    item->setFlags(Qt::NoItemFlags);
+                    continue;
+                }
+                const Severity weight = pinPairWeight(m_pinPairs, kinds[static_cast<std::size_t>(row)], kinds[static_cast<std::size_t>(column)]);
+                item->setText(weight == Severity::Error ? tr("Error") : weight == Severity::Warning ? tr("Warning") : QStringLiteral("\u2013"));
+                item->setTextAlignment(Qt::AlignCenter);
+                item->setForeground(weight == Severity::Error ? QColor(0xe0, 0x50, 0x50) : weight == Severity::Warning ? QColor(0xd9, 0x9a, 0x2b) : table->palette().color(QPalette::Text));
+                QFont font = table->font();   // one that is not as usual stands out
+                font.setBold(weight != usualPinPairWeight(kinds[static_cast<std::size_t>(row)], kinds[static_cast<std::size_t>(column)]));
+                item->setFont(font);
+            }
+        }
+    };
+    paint();
+    connect(table, &QTableWidget::cellClicked, this, [this, kinds, paint](int row, int column) {
+        if (column > row) return;
+        const PinType a = kinds[static_cast<std::size_t>(row)], b = kinds[static_cast<std::size_t>(column)];
+        const Severity now = pinPairWeight(m_pinPairs, a, b);
+        setPinPairWeight(m_pinPairs, a, b, now == Severity::Ignore ? Severity::Warning : now == Severity::Warning ? Severity::Error : Severity::Ignore);
+        paint();
+    });
+    auto* usualPairs = new QPushButton(tr("As Usual"), pairsPage);
+    usualPairs->setObjectName(QStringLiteral("usualPinPairs"));
+    connect(usualPairs, &QPushButton::clicked, this, [this, paint] {
+        m_pinPairs.clear();
+        paint();
+    });
+    table->resizeColumnsToContents();
+    pairsLayout->addWidget(table);
+    pairsLayout->addWidget(usualPairs, 0, Qt::AlignLeft);
+    tabs->addTab(scrolled(pairsPage), tr("Pins Together"));
+
     // What each copper layer is for when tracks are routed by themselves.
     auto* layersPage = new QWidget(this);
     auto* layersForm = new QFormLayout(layersPage);
@@ -531,6 +599,7 @@ Rules BoardSetup::rules(QString* problem) const {
         rules.classes.push_back(netClass);
     }
 
+    rules.pinPairs = m_pinPairs;
     rules.severity.clear();
     for (const ctrleda::drc::CheckType& known : ctrleda::drc::checkTypes()) {
         const QComboBox* weight = weightOf(QString::fromLatin1(known.type));
