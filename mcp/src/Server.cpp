@@ -68,6 +68,7 @@
 #include "ctrleda/io/OrcadSchematic.h"
 #include "ctrleda/io/Diptrace.h"
 #include "ctrleda/io/Cadstar.h"
+#include "ctrleda/io/EasyPc.h"
 #include "ctrleda/io/TextBoards.h"
 #include "ctrleda/io/EasyEdaImport.h"
 #include "ctrleda/io/AltiumImport.h"
@@ -1611,6 +1612,24 @@ struct Server::Impl {
                 io::KicadProjectReport report;
                 try {
                     board = io::importCadstarProject(text(args, "path"), &report);
+                    sheetPath.clear();
+                } catch (const std::exception& error) {
+                    throw ToolError(error.what());
+                }
+                json result = summary();
+                result["imported"] = {{"sheets", report.sheets}, {"parts", report.symbols}, {"wires", report.wires}, {"net_names", report.labels},
+                                      {"footprints", report.footprints}, {"tracks", report.tracks}, {"vias", report.vias}, {"zones", report.zones}};
+                result["notes"] = report.notes;
+                return result;
+            }});
+
+        add("easypc_project_import", {"Bring a project of Easy-PC or DesignSpark PCB over: a project file (.prj) with its board and all its schematics, or a board "
+                                      "(.pcb) or a schematic (.sch) with the other one of the same name beside it. Replaces the current board. Returns "
+                                      "what came over and notes on what was left behind.",
+            {{"path", str("Path of the .prj, the .pcb or the .sch file")}}, {"path"}, true, [this](const json& args) {
+                io::KicadProjectReport report;
+                try {
+                    board = io::importEasyPcProject(text(args, "path"), &report);
                     sheetPath.clear();
                 } catch (const std::exception& error) {
                     throw ToolError(error.what());

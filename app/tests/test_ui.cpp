@@ -87,6 +87,7 @@
 #include "../../tests/orcad_sample.h"
 #include "../../tests/diptrace_sample.h"
 #include "../../tests/cadstar_sample.h"
+#include "../../tests/easypc_sample.h"
 #include "../../tests/pads_binary_sample.h"
 #include "PartsTableDialog.h"
 #include "PartPins.h"
@@ -7091,6 +7092,27 @@ private slots:
         QCOMPARE(window.session().board.copperLayers, 4);
         QCOMPARE(window.session().board.schematic.children.size(), std::size_t(1));
         QVERIFY(!window.openForeign(write(QStringLiteral("other.cpa"), "something else")));
+    }
+
+    void projectsOfEasyPcOpenByAnyOfTheirFiles() {
+        QTemporaryDir folder;
+        const auto write = [&](const QString& name, const std::string& content) {
+            QFile file(folder.filePath(name));
+            if (file.open(QIODevice::WriteOnly)) file.write(content.data(), static_cast<qint64>(content.size()));
+            return file.fileName();
+        };
+        QTimer closing;
+        connect(&closing, &QTimer::timeout, this, [] { if (QWidget* told = QApplication::activeModalWidget()) told->close(); });
+        closing.start(50);
+        MainWindow window;
+        const QString board = write(QStringLiteral("lamp.pcb"), easypc_sample::board()), sheet = write(QStringLiteral("lamp.sch"), easypc_sample::schematic());
+        for (const QString& path : {board, sheet, write(QStringLiteral("lamp.prj"), easypc_sample::project("lamp.pcb", "lamp.sch"))}) {
+            QVERIFY(window.openForeign(path));
+            QCOMPARE(window.session().board.footprints.size(), std::size_t(3));
+            QCOMPARE(window.session().board.schematic.symbols.size(), std::size_t(4));
+        }
+        QVERIFY(QFileInfo::exists(folder.filePath(QStringLiteral("lamp.ctrlboard"))));
+        QVERIFY(!window.openForeign(write(QStringLiteral("other.prj"), "something else")));
     }
 
     void unusedPadsOnInnerLayersAreTakenOff() {

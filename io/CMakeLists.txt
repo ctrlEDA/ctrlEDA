@@ -19,6 +19,9 @@ add_library(ctrleda_io STATIC
   src/PcadImport.cpp
   src/PcadSchematic.cpp
   src/EasyEdaImport.cpp
+  src/EasyPcBoard.cpp
+  src/EasyPcFile.cpp
+  src/EasyPcSchematic.cpp
   src/AllegroImport.cpp
   src/OrcadSchematic.cpp
   src/AltiumImport.cpp

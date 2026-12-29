@@ -30,6 +30,7 @@
 #include "ctrleda/io/AllegroImport.h"
 #include "ctrleda/io/OrcadSchematic.h"
 #include "ctrleda/io/Diptrace.h"
+#include "ctrleda/io/EasyPc.h"
 #include "ctrleda/io/Cadstar.h"
 #include "ctrleda/io/EagleImport.h"
 #include "ctrleda/io/TextBoards.h"
@@ -922,6 +923,12 @@ void MainWindow::buildActions() {
     add(fromCadstar, nullptr, "import", QT_TR_NOOP("Import a Project of CADSTAR..."), {}, [this] {
         if (!confirmDiscard()) return;
         const QString path = QFileDialog::getOpenFileName(this, tr("Import a Project of CADSTAR"), startFolder(), tr("Archives of CADSTAR (*.cpa *.csa)"));
+        if (!path.isEmpty()) importKicadProject(path);
+    });
+    QMenu* fromEasyPc = import->addMenu(QStringLiteral("Easy-PC, DesignSpark"));
+    add(fromEasyPc, nullptr, "import", QT_TR_NOOP("Import a Project of Easy-PC or DesignSpark..."), {}, [this] {
+        if (!confirmDiscard()) return;
+        const QString path = QFileDialog::getOpenFileName(this, tr("Import a Project of Easy-PC or DesignSpark"), startFolder(), tr("Projects, boards and schematics of Easy-PC and DesignSpark PCB (*.prj *.pcb *.sch)"));
         if (!path.isEmpty()) importKicadProject(path);
     });
     file->addSeparator();
@@ -4995,6 +5002,18 @@ static bool isCadstarFile(const QString& path) {
     return io::isCadstarBoard(head) || io::isCadstarSchematic(head);
 }
 
+// A project, a board or a schematic of Easy-PC or DesignSpark PCB; other programs use the same endings.
+static bool isEasyPcFile(const QString& path) {
+    QFile look(path);
+    const QString ending = QFileInfo(path).suffix().toLower();
+    if ((ending != QStringLiteral("prj") && ending != QStringLiteral("pcb") && ending != QStringLiteral("sch")) || !look.open(QIODevice::ReadOnly)) return false;
+    const QByteArray head = look.read(8);
+    if (ending == QStringLiteral("prj")) return look.size() < 10'000'000 && io::isEasyPcProject((head + look.readAll()).toStdString());
+    if (!head.startsWith("\xD0\xCF\x11\xE0")) return false;
+    const std::string bytes = (head + look.readAll()).toStdString();
+    return io::isEasyPcBoard(bytes) || io::isEasyPcSchematic(bytes);
+}
+
 // A board of Allegro, or a schematic of OrCAD Capture: EAGLE gives its boards the same ending, and .dsn is also what
 // autorouters read.
 static bool isCadenceFile(const QString& path) {
@@ -5045,6 +5064,13 @@ QString MainWindow::foreignProject(const QString& path) {
     }
     if (isDiptraceFile(path)) {
         for (const char* known : {".dip", ".DIP"}) if (isDiptraceFile(base + QLatin1String(known))) return base + QLatin1String(known);
+        return path;
+    }
+    if (isEasyPcFile(path)) {
+        // A project file names its files; without one the board and the schematic of one name are a project.
+        for (const char* known : {".prj", ".PRJ", ".pcb", ".PCB"}) if (isEasyPcFile(base + QLatin1String(known))) return base + QLatin1String(known);
+        const QStringList projects = file.absoluteDir().entryList({QStringLiteral("*.prj")}, QDir::Files);
+        if (ending == QStringLiteral("sch") && projects.size() == 1 && isEasyPcFile(file.absolutePath() + QLatin1Char('/') + projects.first())) return file.absolutePath() + QLatin1Char('/') + projects.first();
         return path;
     }
     if (isCadstarFile(path)) {
@@ -5108,6 +5134,7 @@ static core::Board readForeign(const QString& path, io::KicadProjectReport* repo
         return io::importEasyEdaProject(path.toStdString(), report, which.toStdString());
     }
     if (ending == QStringLiteral("prjpcb") || ending == QStringLiteral("schdoc") || ending == QStringLiteral("pcbdoc")) return io::importAltiumProject(path.toStdString(), report);
+    if (isEasyPcFile(path)) return io::importEasyPcProject(path.toStdString(), report);
     if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb") || ending == QStringLiteral("txt") || (ending == QStringLiteral("sch") && isTextBoardFile(path))) return io::importTextBoard(path.toStdString(), report);
     if (isDiptraceFile(path)) return io::importDiptraceProject(path.toStdString(), report);
     if (isCadstarFile(path)) return io::importCadstarProject(path.toStdString(), report);
@@ -6323,7 +6350,7 @@ static QString droppedFile(const QMimeData* data) {
     static const QStringList known = {QStringLiteral("ctrlboard"), QStringLiteral("kicad_pro"), QStringLiteral("kicad_sch"), QStringLiteral("kicad_pcb"),
                                       QStringLiteral("pro"),       QStringLiteral("sch"),       QStringLiteral("brd"),       QStringLiteral("prjpcb"),
                                       QStringLiteral("schdoc"),    QStringLiteral("pcbdoc"),    QStringLiteral("epro"),      QStringLiteral("epro2")};
-    if (known.contains(ending) || isCadDrawing(path) || isCadenceFile(path) || isDiptraceFile(path) || isCadstarFile(path)) return path;
+    if (known.contains(ending) || isCadDrawing(path) || isCadenceFile(path) || isDiptraceFile(path) || isCadstarFile(path) || isEasyPcFile(path)) return path;
     if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb") || ending == QStringLiteral("txt") || (ending == QStringLiteral("sch") && isTextBoardFile(path))) {
         if (!isTextBoardFile(path)) return {};
         return path;
@@ -6873,7 +6900,8 @@ bool MainWindow::importKicadProject(const QString& path) {
     QApplication::setOverrideCursor(Qt::WaitCursor);
     try {
         board = readForeign(path, &report, &kicad, which);
-        if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb") || ending == QStringLiteral("txt") || (ending == QStringLiteral("sch") && isTextBoardFile(path))) title = tr("Import a Project of PADS, P-CAD or gEDA");
+        if (isEasyPcFile(path)) title = tr("Import a Project of Easy-PC or DesignSpark");
+        else if (ending == QStringLiteral("asc") || ending == QStringLiteral("pcb") || ending == QStringLiteral("txt") || (ending == QStringLiteral("sch") && isTextBoardFile(path))) title = tr("Import a Project of PADS, P-CAD or gEDA");
         else if (isDiptraceFile(path)) title = tr("Import a Project of DipTrace");
         else if (isCadstarFile(path)) title = tr("Import a Project of CADSTAR");
         else if (isCadenceFile(path)) title = tr("Import a Project of Allegro or OrCAD");

@@ -279,7 +279,7 @@ private:
                 else if (own.name == "SYMPINLABEL") pin.name = withBars(own.word(1));
             }
             named = named || !pin.name.empty();
-            lead(symbol, pin);
+            leadOf(symbol, pin);
             m_tips[{id, terminal}] = pinPosition(made, pin);
             symbol.pins.push_back(pin);
         }
@@ -333,32 +333,6 @@ private:
         for (const Node& one : def.inside) if (one.name == "TERMINAL") m_pinAt[{id, static_cast<int>(one.number())}] = {made.reference, symbol.pins[index++].number};
         on->sheet.symbols.push_back(std::move(made));
     }
-    // A pin is a mere point here. A line that ends in it is drawn as the pin; else it points to the middle of the drawing.
-    static void lead(SymbolDef& symbol, SymbolPin& pin) {
-        const auto way = [](Point from, Point to) { return std::abs(to.x - from.x) >= std::abs(to.y - from.y) ? (to.x >= from.x ? 0 : 180) : to.y >= from.y ? 90 : 270; };
-        for (std::size_t i = 0; i < symbol.graphics.size(); ++i) {
-            const SymbolGraphic& one = symbol.graphics[i];
-            if (one.kind != SymbolGraphic::Kind::Line || (one.a != pin.at && one.b != pin.at) || (one.a.x != one.b.x && one.a.y != one.b.y)) continue;
-            const Point end = one.a == pin.at ? one.b : one.a;
-            pin.angle = way(pin.at, end), pin.length = std::abs(end.x - pin.at.x) + std::abs(end.y - pin.at.y);
-            symbol.graphics.erase(symbol.graphics.begin() + static_cast<std::ptrdiff_t>(i));
-            return;
-        }
-        bool any = false;
-        Point low, high;
-        for (const SymbolGraphic& one : symbol.graphics) for (Point p : graphicCorners(one)) {
-            if (!any) low = high = p, any = true;
-            low = {std::min(low.x, p.x), std::min(low.y, p.y)}, high = {std::max(high.x, p.x), std::max(high.y, p.y)};
-        }
-        if (!any) return;
-        // On an edge of the drawing it looks inwards from there.
-        if (pin.at.x <= low.x) pin.angle = 0;
-        else if (pin.at.x >= high.x) pin.angle = 180;
-        else if (pin.at.y <= low.y) pin.angle = 90;
-        else if (pin.at.y >= high.y) pin.angle = 270;
-        else pin.angle = way(pin.at, {(low.x + high.x) / 2, (low.y + high.y) / 2});
-    }
-
     // ---- nets ----
 
     std::optional<Point> placeOf(const Node& net, const std::string& end) const {
