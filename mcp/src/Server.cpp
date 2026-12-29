@@ -7121,8 +7121,8 @@ struct Server::Impl {
             }});
 
         add("board_to_sch", {"Take what was changed on the board back into the schematic: values, footprints, fields and 'do not place' of the parts, "
-                             "and a reference changed on the board when the part can be told for sure. Nothing is added "
-                             "to the schematic or removed from it.",
+                             "and a reference changed on the board when the part can be told for sure. A field the schematic gave and the board no longer has is "
+                             "deleted in the schematic too. No part is added to the schematic or removed from it.",
             json::object(), {}, true, [this](const json&) {
                 const io::SchematicUpdateReport report = io::updateSchematicFromBoard(board, library);
                 return json{{"values", report.values}, {"footprints", report.footprints}, {"references", report.references},

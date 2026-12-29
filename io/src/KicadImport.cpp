@@ -1478,13 +1478,21 @@ SchematicUpdateReport updateSchematicFromBoard(Board& board, const std::map<std:
             const auto same = drawn->second.fields.find(name);
             return same != drawn->second.fields.end() && same->second == value;
         };
-        // Fields set or changed on the board; a field the board does not have stays in the schematic.
+        // Fields set or changed on the board. One the schematic gave and the board no longer has was deleted there;
+        // one the board never had was added to the schematic since, and stays.
         for (const auto& [name, value] : footprint.fields) {
             if (ofLibrary(name, value)) continue;
             const auto had = first.fields.find(name);
             if (had == first.fields.end() ? !value.empty() : had->second != value) {
                 report.fields.push_back(footprint.reference + ": " + name + " -> " + value);
             }
+        }
+        std::vector<std::string> deleted;
+        for (const std::string& name : footprint.schematicFields) {
+            if (footprint.fields.count(name) || name == "license" || name == "source" || name == "keywords") continue;
+            if (std::none_of(found->second.begin(), found->second.end(), [&](const SchSymbol* symbol) { return symbol->fields.count(name) > 0; })) continue;
+            deleted.push_back(name);
+            report.fields.push_back(footprint.reference + ": " + name + " deleted");
         }
         if (first.doNotPlace != footprint.doNotPlace) {
             report.fields.push_back(footprint.reference + (footprint.doNotPlace ? ": not placed" : ": placed"));
@@ -1495,6 +1503,7 @@ SchematicUpdateReport updateSchematicFromBoard(Board& board, const std::map<std:
             for (const auto& [name, value] : footprint.fields) {
                 if (!ofLibrary(name, value) && (!value.empty() || symbol->fields.count(name))) symbol->fields[name] = value;
             }
+            for (const std::string& name : deleted) symbol->fields.erase(name);
             symbol->doNotPlace = footprint.doNotPlace;
         }
     }

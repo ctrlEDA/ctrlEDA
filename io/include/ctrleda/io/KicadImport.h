@@ -87,12 +87,12 @@ std::string writeKicadNetlist(const Netlist& netlist, const std::string& source 
 // (part number, manufacturer...) and "do not place" of a part,
 // and a reference that was changed on the board when the part can be told for sure (the only part of
 // the schematic that is not on the board, with the same value and footprint). Each line of the report
-// says what was changed. Nothing is added to the schematic or taken from it.
+// says what was changed. No part is added to the schematic or taken from it.
 struct SchematicUpdateReport {
     std::vector<std::string> values;      // "R1: value 10k -> 22k"
     std::vector<std::string> footprints;  // "R1: footprint R_0603 -> R_0402"
     std::vector<std::string> references;  // "R7 -> R12"
-    std::vector<std::string> fields;      // "R1: mpn -> RC0402FR-0710KL", "R1: not placed"
+    std::vector<std::string> fields;      // "R1: mpn -> RC0402FR-0710KL", "R1: mpn deleted", "R1: not placed"
     std::vector<std::string> unknown;     // parts of the board the schematic does not have
     int changes() const { return static_cast<int>(values.size() + footprints.size() + references.size() + fields.size()); }
 };

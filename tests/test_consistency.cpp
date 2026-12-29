@@ -406,3 +406,28 @@ TEST_CASE("A field taken out of the schematic leaves the board, one set on the b
     CHECK(fields().count("mpn") == 0);
     CHECK(fields().at("supplier") == "Mine");
 }
+
+TEST_CASE("A field deleted on the board is deleted in the schematic, one added there since stays", "[consistency]") {
+    Joined joined;
+    core::Board& board = joined.session.board;
+    const auto drawn = [&] {
+        for (const core::SchSymbol& symbol : board.schematic.symbols) if (symbol.reference == "R1") return symbol.fields;
+        return std::map<std::string, std::string>{};
+    };
+    REQUIRE(joined.agent.call("sch_update", {{"reference", "R1"}, {"fields", {{"mpn", "OLD"}, {"note", "kept"}}}}));
+    REQUIRE(joined.agent.call("sch_to_board", json::object()));
+    REQUIRE(joined.agent.call("sch_update", {{"reference", "R1"}, {"fields", {{"tolerance", "1 %"}}}}));
+    REQUIRE(joined.agent.call("footprint_update", {{"reference", "R1"}, {"fields", {{"mpn", ""}}}}));
+    board = io::readBoard(io::writeBoard(board));
+    const io::SchematicUpdateReport report = io::updateSchematicFromBoard(board, joined.session.library);
+    CHECK(report.fields == std::vector<std::string>{"R1: mpn deleted"});
+    CHECK(drawn().count("mpn") == 0);
+    CHECK(drawn().at("note") == "kept");
+    CHECK(drawn().at("tolerance") == "1 %");
+    CHECK(io::updateSchematicFromBoard(board, joined.session.library).changes() == 0);
+    // It does not come back with the next way in the other direction, and the new one arrives.
+    REQUIRE(joined.agent.call("sch_to_board", json::object()));
+    const core::Footprint& there = board.footprints[static_cast<std::size_t>(board.findFootprint("R1"))];
+    CHECK(there.fields.count("mpn") == 0);
+    CHECK(there.fields.at("tolerance") == "1 %");
+}
