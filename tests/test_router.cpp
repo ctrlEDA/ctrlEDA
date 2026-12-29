@@ -1569,6 +1569,69 @@ TEST_CASE("Whatever the board, what the router lays keeps every rule") {
     CHECK(routed > 200);
 }
 
+TEST_CASE("A pad that is walled in does not cost the rest of its net, and is named") {
+    // A net of four pads; one of them stands in a frame of the pads of another part, 0.15 mm away on each side, where a
+    // track of 0.25 mm with 0.2 of clearance finds no way out, nor a via one down.
+    Board board;
+    board.setRectangularOutline(fromMm(30), fromMm(20));
+    const auto single = [&](const std::string& reference, double x, double y, double w, double h) {
+        Footprint part;
+        part.reference = reference;
+        part.position = {fromMm(x), fromMm(y)};
+        Pad pad;
+        pad.name = "1";
+        pad.width = fromMm(w);
+        pad.height = fromMm(h);
+        part.pads = {pad};
+        board.footprints.push_back(part);
+        return static_cast<int>(board.footprints.size()) - 1;
+    };
+    const int net = board.addNet("A"), wall = board.addNet("W");
+    for (const auto& [reference, x, y] : {std::tuple{"R1", 5.0, 5.0}, {"R2", 25.0, 5.0}, {"R3", 5.0, 15.0}, {"R4", 15.0, 10.0}}) {
+        board.footprints[static_cast<std::size_t>(single(reference, x, y, 0.5, 0.5))].pads[0].net = net;
+    }
+    for (const auto& [reference, x, y, w, h] : {std::tuple{"W1", 15.0, 10.65, 1.8, 0.5}, {"W2", 15.0, 9.35, 1.8, 0.5}, {"W3", 14.35, 10.0, 0.5, 0.79}, {"W4", 15.65, 10.0, 0.5, 0.79}}) {
+        board.footprints[static_cast<std::size_t>(single(reference, x, y, w, h))].pads[0].net = wall;
+    }
+    route::Options options;
+    options.nets = {net};
+    for (const int rounds : {30, 0}) {   // with negotiation and without
+        Board routed = board;
+        options.negotiateRounds = rounds;
+        const route::Result result = route::autoroute(routed, options);
+        REQUIRE(result.nets.size() == 1);
+        REQUIRE_FALSE(result.nets[0].routed);
+        REQUIRE(result.nets[0].walledIn);
+        INFO(result.nets[0].reason);
+        REQUIRE(result.nets[0].reason == "no way out of R4.1 for a 0.250 mm track past the copper around");
+        // The other three are joined.
+        const std::vector<Airwire> open = findAirwires(routed);
+        REQUIRE(std::count_if(open.begin(), open.end(), [&](const Airwire& wire) { return wire.net == net; }) == 1);
+        REQUIRE(firstProblem(routed) == firstProblem(board));
+        for (const drc::Violation& violation : drc::check(routed).violations) REQUIRE((violation.type != "dangling_track" && violation.type != "dangling_via"));
+    }
+    // One of the walls moved away: all of it is routed.
+    board.footprints.back().position.x += fromMm(2);
+    const route::Result result = route::autoroute(board, options);
+    REQUIRE(result.nets[0].routed);
+    REQUIRE_FALSE(result.nets[0].walledIn);
+}
+
+TEST_CASE("A net with no way for all of its connections gets those there is room for") {
+    // Two halves of a board with a wall of the user's copper between them on both layers: what is on one side is joined.
+    Board board;
+    board.setRectangularOutline(fromMm(30), fromMm(20));
+    const int net = board.addNet("A"), wall = board.addNet("W");
+    board.footprints = {test::chip("R1", 5, 5), test::chip("R2", 5, 15), test::chip("R3", 25, 5), test::chip("R4", 10, 10)};
+    for (const char* reference : {"R1", "R2", "R3", "R4"}) test::connect(board, "A", reference, "1");
+    for (int layer = 0; layer < 2; ++layer) board.tracks.push_back({wall, layer, {fromMm(17), fromMm(0.5)}, {fromMm(17), fromMm(19.5)}, fromMm(0.3)});
+    const route::Result result = route::autoroute(board);
+    REQUIRE(result.failed == 1);
+    const std::vector<Airwire> open = findAirwires(board);
+    REQUIRE(std::count_if(open.begin(), open.end(), [&](const Airwire& wire) { return wire.net == net; }) == 1);
+    REQUIRE(firstProblem(board).empty());
+}
+
 TEST_CASE("A track leaves a pad narrowed when its neighbours leave no room for its width") {
     // Three tall pads in a row 0.5 mm apart, 0.25 wide: 0.25 between them. A track 0.6 wide with 0.1 of
     // clearance has no room to leave the middle one along the pads, past its two neighbours; one 0.1 wide has.

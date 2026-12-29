@@ -8111,7 +8111,7 @@ void MainWindow::autoroute() {
     QStringList lines;
     for (const route::NetResult& net : result.nets) {
         if (!net.routed) {
-            lines << tr("Net %1 is not routed: %2").arg(QString::fromStdString(board.nets[net.net].name), findings::inLanguage(net.reason));
+            lines << tr("Net %1 is not routed completely: %2").arg(QString::fromStdString(board.nets[net.net].name), findings::inLanguage(net.reason));
         }
     }
     for (const std::string& note : result.pairNotes) {

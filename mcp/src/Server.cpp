@@ -4481,8 +4481,9 @@ struct Server::Impl {
 
         add("autoroute", {"Route the open connections automatically. Tracks and vias already on the board "
                           "are kept. Everything it adds keeps the design rules. The result lists every net: "
-                          "routed or not, and for a net that failed, the reason. When nets fail, move parts "
-                          "apart, add layers or loosen the rules, then run it again.",
+                          "routed or not, and for a net that failed, the reason; what there is room for of such a net is laid all the same. "
+                          "walled_in: some of its pads have no way out between the pads and edges around them - only moving parts "
+                          "apart or narrower tracks and clearances help. For the others move parts apart, add layers or loosen the rules, then run it again.",
             {{"nets", strings("Names of the nets to route. Leave out to route everything that is open.")},
              {"grid", num("Routing grid in mm. Default 0.1. Smaller reaches finer pads and is slower.")},
              {"via_cost", num("What a via costs, as track length in mm. Default 3. Higher gives fewer vias.")},
@@ -4517,6 +4518,7 @@ struct Server::Impl {
                                   {"length", round3(net.lengthMm)}, {"vias", net.vias}};
                     if (!net.routed) {
                         entry["reason"] = net.reason;
+                        if (net.walledIn) entry["walled_in"] = true;
                     }
                     nets.push_back(entry);
                 }
