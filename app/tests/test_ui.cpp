@@ -6563,6 +6563,51 @@ private slots:
         picture(&window, "project-start.png");
     }
 
+    void placingPartsShowsHowFarItIsAndStops() {
+        MainWindow window;
+        window.resize(1400, 850);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QVERIFY(window.openFile(QStringLiteral(CTRLEDA_EXAMPLES "/drony/hades.ctrlboard")));
+        // The parts wait beside the board, so no question is asked.
+        ctrleda::core::Board& board = window.session().board;
+        ctrleda::core::Coord right = 0;
+        for (const ctrleda::core::Point& p : board.outline) right = std::max(right, p.x);
+        for (ctrleda::core::Footprint& footprint : board.footprints) {
+            if (!footprint.locked) footprint.position.x += right + ctrleda::core::fromMm(100);
+        }
+        board.tracks.clear();
+        board.vias.clear();
+        window.session().notify();
+        const ctrleda::core::Point waiting = board.footprints.front().position;
+        const auto outside = [&] {
+            return std::count_if(window.session().board.footprints.begin(), window.session().board.footprints.end(),
+                                 [&](const ctrleda::core::Footprint& footprint) { return footprint.position.x > right + ctrleda::core::fromMm(50); });
+        };
+        QVERIFY(outside() > 100);
+        bool seen = false;
+        int most = 0;
+        QTimer watch;
+        QObject::connect(&watch, &QTimer::timeout, &window, [&] {
+            auto* dialog = window.findChild<QProgressDialog*>(QStringLiteral("placeProgress"));
+            if (!dialog || !dialog->isVisible()) return;
+            most = std::max(most, dialog->value());
+            if (!seen && dialog->value() >= 5) {
+                seen = true;
+                picture(&window, "place-progress.png");
+                dialog->cancel();
+            }
+        });
+        watch.start(20);
+        window.findChild<QAction*>(QStringLiteral("cmd:Place Parts Automatically"))->trigger();
+        QVERIFY(seen);
+        QVERIFY(most < 100);
+        // Stop keeps the best places found until then: every part has one, and one step of undo takes them all back.
+        QCOMPARE(outside(), 0);
+        window.session().undo();
+        QCOMPARE(window.session().board.footprints.front().position.x, waiting.x);
+    }
+
     void picturesOfTheBarAndTheRouterAtWork() {
         // Only for looking at: the bar at the top over a board, and the router half way.
         if (!qEnvironmentVariableIsSet("CTRLEDA_SAVE_PICTURES")) QSKIP("pictures only");

@@ -3084,11 +3084,11 @@ struct Server::Impl {
         add("autoplace", {"Put footprints on the board by themselves: the largest first, each as near as it can stand to the parts "
                           "it is wired to, none in the room of another, with a channel between them for tracks. Sides and "
                           "rotations stay unless rotate or both_sides is given; locked parts stay. A decoupling capacitor goes to a supply pin of a chip. "
-                          "Then parts are moved and exchanged for shorter connections that cross less (wires_mm, crossings). By default only the parts standing outside the board outline are "
+                          "Then parts are moved and exchanged for shorter connections that cross less (wires_mm, crossings); that takes seconds, on a board of hundreds of parts up to a minute. By default only the parts standing outside the board outline are "
                           "placed (new parts wait there after sch_to_board). A start to work on, not a finished layout.",
             {{"all", boolean("Place every unlocked part anew, not only those outside the outline. Default false.")},
              {"rotate", boolean("A part may be turned by 90 degrees when it then stands nearer to what it is wired to. Default false.")},
-             {"both_sides", boolean("A surface-mount part with no room on its side goes to the other side of the board. Default false.")},
+             {"both_sides", boolean("A surface-mount part may go to the other side of the board: with no room on its own, or for shorter connections. Default false.")},
              {"channel", num("Free room kept between two parts, in mm. Default 0.6. When not all parts find room it is made narrower, unless tighten is false; the answer tells what it is.")},
              {"tighten", boolean("Place closer together when not all parts find room. Default true.")},
              {"improve", boolean("Move and exchange the placed parts for shorter connections with fewer crossings. Default true.")},

@@ -3154,6 +3154,7 @@
  "As NextPCB wants it": "Comme le veut NextPCB",
  "As Elecrow wants it": "Comme le veut Elecrow",
  "As Eurocircuits wants it": "Comme le veut Eurocircuits",
+ "Placing parts...": "Placement des composants...",
  "the end of a wire is off the 1.27 mm grid": "le bout d'un fil est hors de la grille de 1,27 mm",
  "the copper drawn in %1 joins the pads %2 (%3) and %4 (%5); when it is meant so, name them as a net tie of the footprint": "le cuivre dessiné dans %1 relie les pastilles %2 (%3) et %4 (%5) ; si c'est voulu, indiquez-les comme liaison de nets de l'empreinte",
  "the outline of the board crosses itself": "le contour de la carte se croise lui-même",

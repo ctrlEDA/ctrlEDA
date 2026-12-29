@@ -7,7 +7,9 @@
 #include <map>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <functional>
+#include <numeric>
 #include <set>
 #include <stdexcept>
 #include <tuple>
@@ -247,7 +249,8 @@ PlaceResult placeOnce(Board& board, const PlaceOptions& options) {
     PlaceResult result;
     result.channel = options.channel;
     std::vector<double> rotations;   // as they were
-    for (const Footprint& footprint : board.footprints) rotations.push_back(footprint.rotation);
+    std::vector<Side> sides;
+    for (const Footprint& footprint : board.footprints) rotations.push_back(footprint.rotation), sides.push_back(footprint.side);
     if (board.outline.size() < 3) {
         return result;
     }
@@ -536,7 +539,6 @@ PlaceResult placeOnce(Board& board, const PlaceOptions& options) {
             standing[static_cast<std::size_t>(index)] = 1;
             done[static_cast<std::size_t>(index)] = wishes.size() > 1 ? 2 : 1;  // 2: stands at an edge and stays there
             ++result.placed;
-            if (part.side != sideWas) ++result.flipped;
         } else {
             part.rotation = rotationWas;
             part.side = sideWas;
@@ -676,6 +678,7 @@ PlaceResult placeOnce(Board& board, const PlaceOptions& options) {
         return false;
     };
     const long long kMostWork = 400'000'000;
+    const auto descend = [&] {
     for (int pass = 0; options.improve && pass < 6 && work < kMostWork; ++pass) {
         bool better = false;
         for (int index : order) {
@@ -741,6 +744,178 @@ PlaceResult placeOnce(Board& board, const PlaceOptions& options) {
         }
         if (!better) break;
     }
+    };
+    descend();
+    // Out of the place where no single change helps any more: changes that make it worse are taken too, the less
+    // likely the longer it goes on (simulated annealing). On the way parts may stand in the room of others, at a
+    // price that rises; then each gets a place of its own again. What comes out no better is taken back. The numbers
+    // are drawn the same every time, so the same board gives the same places.
+    std::vector<Stand> kept, outside;   // where the placed parts are now, and those that found no room
+    for (int index : order) {
+        if (done[static_cast<std::size_t>(index)] == 1) kept.push_back(standOf(index));
+        else if (done[static_cast<std::size_t>(index)] == 0) outside.push_back(standOf(index));
+    }
+    if (options.improve && kept.size() >= 4) {
+        std::uint64_t seed = 0x9E3779B97F4A7C15ull;
+        const auto draw = [&seed] {   // splitmix64
+            std::uint64_t z = (seed += 0x9E3779B97F4A7C15ull);
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+            return z ^ (z >> 31);
+        };
+        const auto chance = [&] { return static_cast<double>(draw() >> 11) * 0x1.0p-53; };
+        std::vector<int> all(joined.size());
+        std::iota(all.begin(), all.end(), 0);
+        const double had = costOf(all);
+        std::vector<int> loose;   // the parts that may move
+        // Parts may stand in the room of others on the way, at a price that rises until none is worth it.
+        const auto overlap = [&](int index, int without) {
+            const Footprint& part = board.footprints[static_cast<std::size_t>(index)];
+            const Room& room = rooms[static_cast<std::size_t>(index)];
+            const Coord l = part.position.x + room.left - options.channel, r = part.position.x + room.right + options.channel;
+            const Coord b = part.position.y + room.bottom - options.channel, t = part.position.y + room.top + options.channel;
+            double sum = 0;
+            for (std::size_t k = 0; k < count; ++k) {
+                if (static_cast<int>(k) == index || static_cast<int>(k) == without || !standing[k]) continue;
+                const Footprint& there = board.footprints[k];
+                const Room& taken = rooms[k];
+                // How far it would have to move to be out of the other's room.
+                const Coord x = std::min(r - there.position.x - taken.left, there.position.x + taken.right - l);
+                if (x <= 0) continue;
+                const Coord y = std::min(t - there.position.y - taken.bottom, there.position.y + taken.top - b);
+                if (y <= 0 || (there.side != part.side && !through[k] && !through[static_cast<std::size_t>(index)])) continue;
+                sum += static_cast<double>(std::min(x, y));
+            }
+            return sum;
+        };
+        bool stopped = false;
+        const auto anneal = [&](bool crowd) {
+            constexpr double kHot = 2e7, kCold = 1e5;   // how much worse a change may get it, at first and in the end
+            constexpr long long kWork = 1'500'000'000;  // so that a board of hundreds of parts takes seconds, not minutes
+            work = 0;
+            const int tries = static_cast<int>(std::min<std::size_t>(600'000, loose.size() * 4'000));
+            const double far = static_cast<double>(std::max(right - left, top - bottom)) / 2, near = static_cast<double>(4 * grid);
+            std::vector<int> both;
+            for (int step = 0; step < tries && work < kWork && !stopped; ++step) {
+                const double along = std::max(static_cast<double>(step) / tries, static_cast<double>(work) / static_cast<double>(kWork));
+                if (options.progress && step % 1024 == 0) stopped = !options.progress(along);
+                const double heat = kHot * std::pow(kCold / kHot, along), price = 5 * std::pow(20.0, along), reach = far * std::pow(near / far, along);
+                const int index = loose[draw() % loose.size()];
+                Stand one = standOf(index), two = one;
+                const double kind = chance();
+                int other = index;
+                if (kind < 0.3) {
+                    other = loose[draw() % loose.size()];
+                    two = standOf(other);
+                    if (other == index || one.side != two.side) continue;
+                    std::swap(one.position, two.position);
+                } else if (kind < 0.5 && options.rotate) {
+                    one.rotation = std::fmod(one.rotation + 90.0 * static_cast<double>(1 + draw() % 3), 360.0);
+                } else {
+                    one.position.x = snap(one.position.x + static_cast<Coord>((2 * chance() - 1) * reach));
+                    one.position.y = snap(one.position.y + static_cast<Coord>((2 * chance() - 1) * reach));
+                    if (options.bothSides && kind > 0.95 && !through[static_cast<std::size_t>(index)]) one.side = one.side == Side::Front ? Side::Back : Side::Front;
+                    else if (options.rotate && kind > 0.85) one.rotation = std::fmod(one.rotation + 90.0 * static_cast<double>(1 + draw() % 3), 360.0);
+                }
+                const Stand wasOne = standOf(index), wasTwo = standOf(other);
+                const double crowded = overlap(index, -1) + (other == index ? 0 : overlap(other, index));
+                put(one);
+                if (other != index) put(two);
+                const bool room = fits(index, one.position, !crowd) && (other == index || fits(other, two.position, !crowd));
+                if (!room) {
+                    put(wasOne);
+                    if (other != index) put(wasTwo);
+                    continue;
+                }
+                both = netsOf[static_cast<std::size_t>(index)];
+                if (other != index) {
+                    both.insert(both.end(), netsOf[static_cast<std::size_t>(other)].begin(), netsOf[static_cast<std::size_t>(other)].end());
+                    std::sort(both.begin(), both.end());
+                    both.erase(std::unique(both.begin(), both.end()), both.end());
+                }
+                const double before = costOf(both), dearer = crowd ? price * (overlap(index, -1) + (other == index ? 0 : overlap(other, index)) - crowded) : 0;
+                const double most = -heat * std::log(1 - chance());   // how much worse it may get this time
+                const bool hopeless = dearer - before > most;   // even with no wires left at all
+                if (!hopeless) refresh(both);
+                if (hopeless || costOf(both) - before + dearer > most) {
+                    put(wasOne);
+                    if (other != index) put(wasTwo);
+                    if (!hopeless) refresh(both);
+                }
+            }
+        };
+        // Each on a place of its own, the largest first, as near as there is one. One that finds none goes first the
+        // next time.
+        const auto separate = [&] {
+            std::vector<Stand> crowded;
+            for (int index : loose) crowded.push_back(standOf(index));
+            std::vector<int> turn = loose;
+            bool whole = false;
+            for (int round = 0; round < 40 && !whole; ++round) {
+                for (const Stand& stand : crowded) put(stand), standing[static_cast<std::size_t>(stand.part)] = 0;
+                whole = true;
+                for (std::size_t k = 0; k < turn.size() && whole; ++k) {
+                    Footprint& next = board.footprints[static_cast<std::size_t>(turn[k])];
+                    Point found;
+                    whole = settle(turn[k], next.position, found);
+                    if (whole) next.position = found, standing[static_cast<std::size_t>(turn[k])] = 1;
+                    else std::rotate(turn.begin(), turn.begin() + static_cast<std::ptrdiff_t>(k), turn.begin() + static_cast<std::ptrdiff_t>(k) + 1);
+                }
+            }
+            return whole;
+        };
+        const auto takeBack = [&] {
+            for (const Stand& stand : outside) put(stand), standing[static_cast<std::size_t>(stand.part)] = 0;
+            for (const Stand& stand : kept) put(stand), standing[static_cast<std::size_t>(stand.part)] = 1;
+            refresh(all);
+        };
+        bool better = false;
+        // A few without room come along first: with everything in motion there may be some for them.
+        for (bool withAll : {true, false}) {
+            if (better || stopped || (withAll && (outside.empty() || outside.size() * 4 > kept.size()))) continue;
+            loose.clear();
+            bool ready = true;
+            for (int index : order) {
+                const char state = done[static_cast<std::size_t>(index)];
+                if (state == 0 && withAll) {
+                    Footprint& next = board.footprints[static_cast<std::size_t>(index)];
+                    const Point wish = wantedPlace(index, middle);
+                    bool on = false;
+                    for (const Point at : {Point{snap(wish.x), snap(wish.y)}, Point{snap(middle.x), snap(middle.y)}}) {
+                        if (on || !fits(index, at, false)) continue;
+                        next.position = at;
+                        on = true;
+                    }
+                    ready = ready && on;
+                    standing[static_cast<std::size_t>(index)] = 1;
+                }
+                if (state == 1 || (state == 0 && withAll)) loose.push_back(index);
+            }
+            if (ready) {
+                refresh(all);
+                anneal(true);
+                better = !stopped && separate();
+            }
+            if (better) {
+                refresh(all);
+                work = 0;
+                descend();
+                if (!withAll) better = costOf(all) < had;
+            }
+            if (!better) takeBack();
+            else if (withAll) {   // all of them on the board is worth more than short connections
+                for (const Stand& stand : outside) done[static_cast<std::size_t>(stand.part)] = 1, ++result.placed;
+                result.noRoom.clear();
+            }
+        }
+        if (!better && !stopped) {   // too full for that: only from one place with room to another
+            anneal(false);
+            work = 0;
+            descend();
+            if (costOf(all) > had) takeBack();
+        }
+    }
+    for (std::size_t k = 0; k < count; ++k) result.flipped += done[k] != 0 && board.footprints[k].side != sides[k];
     for (std::size_t k = 0; k < count; ++k) result.turned += done[k] != 0 && board.footprints[k].rotation != rotations[k];
     for (std::size_t n = 0; n < wires.size(); ++n) {
         result.wiresMm += lengthOf(wires[n]) / 1e6;
