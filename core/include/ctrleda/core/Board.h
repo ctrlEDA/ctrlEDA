@@ -25,6 +25,19 @@ enum class PadShape { Circle, Rect, Oval, RoundRect, Polygon };
 // How a pour meets a pad of its own net: runs over it, reaches it by four spokes across a gap, or stays away.
 enum class PadConnection { Solid, Thermal, None };
 
+// The copper of a pad with a hole on a layer where it differs from the near side: another shape or size, or none at all
+// (a width of 0 leaves the wall of the hole alone). Middle and turn are those of the pad.
+struct PadForm {
+    PadShape shape = PadShape::Circle;
+    Coord width = 0, height = 0;
+    double cornerRatio = 0.25;
+    std::vector<Point> outline;
+    bool operator==(const PadForm&) const = default;
+};
+// Which layers a form is for, counted from the side the footprint lies on: the far outer layer, every inner layer, or
+// one layer by its number (1 is the first under the near side). A number goes before kInnerForms.
+constexpr int kFarForm = -1, kInnerForms = -2;
+
 struct Pad {
     std::string name;
     PadType type = PadType::Smd;
@@ -54,6 +67,8 @@ struct Pad {
     // A pad with a plated hole: on the inner layers it has copper only where a track or a pour of its net comes to it
     // (KiCad's "remove unused layers"); elsewhere only the wall of the hole is left, and there is more room for others.
     bool innerWhereUsed = false;
+    // A pad with a plated hole: its copper on the layers where it is not as on the near side (KiCad's padstack).
+    std::map<int, PadForm> forms;
     // The clearance around this pad alone, wider or tighter, in place of those of the classes, the areas and the
     // rules; and how a pour of its net meets it, whatever the pour says of the others.
     std::optional<Coord> clearance;
@@ -322,6 +337,8 @@ struct Via {
     bool backDrillFromBack = true;
     int backDrillTo = 0;
     bool innerWhereUsed = false;   // as Pad::innerWhereUsed, for the layers between its first and its last
+    // Its diameter on the layers where it is not that of the front; the layers as for Pad::forms, from the front. 0: none.
+    std::map<int, Coord> sizes = {};
     bool operator==(const Via&) const = default;
 };
 
@@ -1010,6 +1027,16 @@ inline bool padSlot(const Pad& pad) { return pad.drill > 0 && pad.drillHeight > 
 inline Coord padDrillWidth(const Pad& pad) { return padSlot(pad) ? std::min(pad.drill, pad.drillHeight) : pad.drill; }
 // The corners of a pad on the board: of a polygon pad its outline, of any other the rectangle around
 // it, turned and placed as the pad is. `grow` moves every edge outwards.
+// Which form a copper layer has: what is set for it alone, for the far side or for all inner layers. Null: as on the near side.
+const PadForm* padFormOn(int copperLayers, const Footprint& footprint, const Pad& pad, int layer);
+// The pad as it is on a copper layer; a layer below 0 gives the pad as it is.
+Pad padOnLayer(int copperLayers, const Footprint& footprint, const Pad& pad, int layer);
+// The same for the opening of the mask, `grow` wider all round; a pad whose opening is shut stays as it is.
+Pad padInMask(int copperLayers, const Footprint& footprint, const Pad& pad, int layer, Coord grow);
+void setForm(Pad& pad, const PadForm& form);
+PadForm formOf(const Pad& pad);
+Coord viaDiameterOn(const Board& board, const Via& via, int layer);
+
 std::vector<Point> padCorners(const Footprint& footprint, const Pad& pad, Coord grow = 0);
 // Copper layer of a pad, or -1 when it is on every layer (through-hole).
 int padLayer(const Board& board, const Footprint& footprint, const Pad& pad);

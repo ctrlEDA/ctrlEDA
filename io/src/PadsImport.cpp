@@ -97,6 +97,8 @@ private:
         bool plated = true, opposite = false;
         double mask = -1, paste = -1;
         double back = 0;   // the size on the far side
+        // The copper on the inner layers and on the far side, where the file says it apart; the first row says how the layer is meant.
+        std::vector<std::pair<int, Stack>> others;
     };
     struct Piece {
         std::string type;
@@ -377,7 +379,7 @@ private:
             made.drill = number(head, 3);
             made.slotAngle = number(head, 4), made.slotLength = number(head, 5);
         }
-        bool have = false;
+        bool have = false, haveFar = false, haveInner = false;
         Stack far, inner;
         for (int i = 0; i < rows; ++i) {
             const Line* line = next();
@@ -411,9 +413,9 @@ private:
             if (layer == -2 || layer == 1) {
                 if (!have || row.size > 0) keep(made, row), have = true;
             } else if (layer == -1 || layer == m_copper) {
-                keep(far, row);
+                keep(far, row), haveFar = true;
             } else if (layer == 0) {
-                keep(inner, row);
+                keep(inner, row), haveInner = true;
             } else if (is.what == What::Mask && !is.back) {
                 made.mask = row.size;
             } else if (is.what == What::Paste && !is.back) {
@@ -421,6 +423,10 @@ private:
             }
         }
         made.back = far.size;
+        if (made.size > 0) {
+            if (haveInner) made.others.push_back({kInnerForms, inner});
+            if (haveFar) made.others.push_back({kFarForm, far});
+        }
         if (made.size <= 0 && far.size > 0) keep(made, far), made.opposite = made.drill <= 0;
         else if (made.size <= 0 && inner.size > 0) keep(made, inner);
         return made;
@@ -479,6 +485,27 @@ private:
                 pad.outline.clear();
             } else if (!stack.plated) {
                 m_to.note("Pads with a hole that is not plated came over as plated ones.");
+            }
+            if (pad.type == PadType::ThroughHole) {
+                for (const auto& [layer, there] : stack.others) {
+                    Stack alone = there;
+                    alone.drill = alone.slotLength = 0, alone.others.clear(), alone.mask = alone.paste = -1;
+                    Pad other = padOf(alone, at, {});
+                    const Coord smallest = pad.drillHeight > 0 ? std::min(pad.drill, pad.drillHeight) : pad.drill;
+                    if (std::min(other.width, other.height) <= smallest) {
+                        // As wide as the hole: there is no copper. On the inner layers PADS puts a thermal or a pad where it is needed.
+                        if (layer == kInnerForms) pad.innerWhereUsed = true;
+                        else other.width = other.height = 0, pad.forms[layer] = formOf(other);
+                        continue;
+                    }
+                    const double turnedBy = std::remainder(other.rotation - pad.rotation, 180);
+                    if (!(other.offset == pad.offset) || (other.shape != PadShape::Circle && std::abs(turnedBy) > 0.01)) {   // beside the other or turned
+                        m_to.note("Pads with another shape on some layers have that of the outer layers everywhere.");
+                        continue;
+                    }
+                    other.rotation = 0;
+                    if (!(formOf(other) == formOf(pad))) pad.forms[layer] = formOf(other);
+                }
             }
         } else {
             pad.type = PadType::Smd;

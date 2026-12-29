@@ -237,6 +237,15 @@ std::vector<FootprintGraphic> graphicsFrom(const json& list) {
     return result;
 }
 
+// A layer of Pad::forms and Via::sizes: "far", "inner" or its number.
+std::string formLayerName(int layer) { return layer == core::kFarForm ? "far" : layer == core::kInnerForms ? "inner" : std::to_string(layer); }
+std::optional<int> formLayerOf(const std::string& name) {
+    if (name == "far") return core::kFarForm;
+    if (name == "inner") return core::kInnerForms;
+    const int number = std::atoi(name.c_str());
+    return number > 0 && number < 64 ? std::optional<int>(number) : std::nullopt;
+}
+
 // Pads name their net, so a file stays right when nets are added or removed by hand.
 json footprintJson(const Footprint& footprint, const Board* board, ModelTable* table = nullptr) {
     json pads = json::array();
@@ -257,6 +266,12 @@ json footprintJson(const Footprint& footprint, const Board* board, ModelTable* t
         if (pad.shape == PadShape::Polygon) {
             entry["outline"] = json::array();
             for (Point p : pad.outline) entry["outline"].push_back(json::array({p.x, p.y}));
+        }
+        for (const auto& [layer, form] : pad.forms) {
+            json& one = entry["forms"][formLayerName(layer)];
+            one = {{"shape", name(form.shape)}, {"size", json::array({form.width, form.height})}};
+            if (form.shape == PadShape::RoundRect) one["corner_ratio"] = form.cornerRatio;
+            if (form.shape == PadShape::Polygon) for (Point p : form.outline) one["outline"].push_back(json::array({p.x, p.y}));
         }
         if (board && pad.net > 0) entry["net"] = board->nets[pad.net].name;
         pads.push_back(entry);
@@ -422,6 +437,19 @@ Footprint footprintFrom(const json& j, Board* board, const ModelTable* table = n
             if (p.is_array() && p.size() == 2) pad.outline.push_back({p[0].get<Coord>(), p[1].get<Coord>()});
         }
         if (pad.shape == PadShape::Polygon && pad.outline.size() < 3) pad.shape = PadShape::Rect;
+        if (entry.contains("forms") && entry["forms"].is_object()) {
+            for (const auto& [key, one] : entry["forms"].items()) {
+                const std::optional<int> layer = formLayerOf(key);
+                if (!layer || !one.is_object()) continue;
+                core::PadForm form;
+                form.shape = padShapeOf(one.value("shape", "circle"));
+                form.width = std::max<Coord>(0, one.at("size").at(0).get<Coord>()), form.height = std::max<Coord>(0, one.at("size").at(1).get<Coord>());
+                form.cornerRatio = one.value("corner_ratio", 0.25);
+                for (const json& p : one.value("outline", json::array())) if (p.is_array() && p.size() == 2) form.outline.push_back({p[0].get<Coord>(), p[1].get<Coord>()});
+                if (form.shape == PadShape::Polygon && form.outline.size() < 3) form.shape = PadShape::Rect;
+                pad.forms[*layer] = std::move(form);
+            }
+        }
         if (board && entry.contains("net")) pad.net = board->addNet(entry["net"].get<std::string>());
         footprint.pads.push_back(pad);
     }
@@ -1215,6 +1243,7 @@ std::string writeBoard(const Board& board) {
         if (via.id > 0) j["vias"].back()["id"] = via.id;
         if (!via.stitching.empty()) j["vias"].back()["stitching"] = via.stitching;
         if (via.innerWhereUsed) j["vias"].back()["inner_where_used"] = true;
+        for (const auto& [layer, size] : via.sizes) j["vias"].back()["sizes"][formLayerName(layer)] = size;
         if (via.backDrill > 0) j["vias"].back()["back_drill"] = {{"diameter", via.backDrill}, {"from_back", via.backDrillFromBack}, {"to", board.layerName(via.backDrillTo)}};
         if (!viaIsThrough(board, via)) {
             j["vias"].back()["layers"] = {board.layerName(viaFirstLayer(board, via)), board.layerName(viaLastLayer(board, via))};
@@ -1597,6 +1626,9 @@ Board readBoard(const std::string& text) {
             }
             if (v.value("stitching", json("")).is_string()) via.stitching = v.value("stitching", std::string{});
             via.innerWhereUsed = v.value("inner_where_used", false);
+            if (v.contains("sizes") && v["sizes"].is_object()) {
+                for (const auto& [key, size] : v["sizes"].items()) if (const std::optional<int> layer = formLayerOf(key); layer && size.is_number()) via.sizes[*layer] = std::max<Coord>(0, size.get<Coord>());
+            }
             if (v.contains("back_drill") && v["back_drill"].is_object()) {
                 const json& back = v["back_drill"];
                 const int to = back.value("to", json("")).is_string() ? board.findLayer(back.value("to", std::string{})) : -1;

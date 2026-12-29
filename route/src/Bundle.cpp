@@ -641,7 +641,7 @@ int removeOldWay(Board& board, int net, const std::vector<Track>& laid, Point a,
             for (std::size_t i = 0; i < part.pads.size(); ++i) {
                 if (part.pads[i].net != net) continue;
                 const int on = core::padLayer(board, part, part.pads[i]);
-                if ((on < 0 || on == layer) && core::distance(toVec(p), core::padShape(part, part.pads[i])) <= 0) return {static_cast<Coord>(f), static_cast<Coord>(i), -1};
+                if ((on < 0 || on == layer) && core::distance(toVec(p), core::padShape(board, part, part.pads[i], layer)) <= 0) return {static_cast<Coord>(f), static_cast<Coord>(i), -1};
             }
         }
         return {p.x, p.y, layer};

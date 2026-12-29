@@ -249,7 +249,11 @@ std::map<std::string, std::string> fabricationFiles(const Board& board, const st
             for (const Pad& pad : footprint.pads) {
                 const int padOn = padLayer(board, footprint, pad);
                 if (pad.type != PadType::Mechanical && (padOn < 0 || padOn == layer) && bare.pad(layer, footprint, pad)) {
-                    gerber.pad(footprint, pad, 0);
+                    if (const PadForm* form = padFormOn(board.copperLayers, footprint, pad, layer)) {
+                        if (form->width > 0 && form->height > 0) gerber.pad(footprint, padOnLayer(board.copperLayers, footprint, pad, layer), 0);
+                    } else {
+                        gerber.pad(footprint, pad, 0);
+                    }
                 }
             }
         }
@@ -264,7 +268,7 @@ std::map<std::string, std::string> fabricationFiles(const Board& board, const st
             }
         }
         for (const Via& via : board.vias) {
-            if (viaOnLayer(board, via, layer) && bare.pad(layer, via)) gerber.circle(via.position, via.diameter);
+            if (viaOnLayer(board, via, layer) && bare.pad(layer, via) && viaDiameterOn(board, via, layer) > 0) gerber.circle(via.position, viaDiameterOn(board, via, layer));
         }
         for (const Zone& zone : board.zones) {
             if (zone.layer != layer) continue;
@@ -292,7 +296,7 @@ std::map<std::string, std::string> fabricationFiles(const Board& board, const st
                 if (!onThisSide) {
                     continue;
                 }
-                mask.pad(footprint, pad, board.maskExpansionOf(footprint, pad));
+                mask.pad(footprint, padInMask(board.copperLayers, footprint, pad, front ? 0 : board.copperLayers - 1, board.maskExpansionOf(footprint, pad)), board.maskExpansionOf(footprint, pad));
                 if (board.hasPaste(footprint, pad)) {
                     paste.pad(footprint, pad, -board.pasteShrinkOf(footprint, pad));
                 }
@@ -323,7 +327,7 @@ std::map<std::string, std::string> fabricationFiles(const Board& board, const st
         if (!board.rules.viasCovered) {
             for (const Via& via : board.vias) {
                 // A blind or buried via is open only on the face it reaches.
-                if (viaOnLayer(board, via, front ? 0 : board.copperLayers - 1)) mask.circle(via.position, via.diameter + 2 * board.rules.maskExpansion);
+                if (viaOnLayer(board, via, front ? 0 : board.copperLayers - 1)) mask.circle(via.position, viaDiameterOn(board, via, front ? 0 : board.copperLayers - 1) + 2 * board.rules.maskExpansion);
             }
         }
         files[name + (front ? "-F_Mask.gbr" : "-B_Mask.gbr")] = mask.text();

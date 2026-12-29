@@ -218,14 +218,14 @@ std::string ipc2581(const Board& board, const std::string& name) {
             const int on = padLayer(board, footprint, pad);
             for (int layer = 0; layer <= last; ++layer) {
                 if ((on >= 0 && on != layer) || !bare.pad(layer, footprint, pad)) continue;
-                padFeature(padSets[layers.copper[static_cast<std::size_t>(layer)]][pad.net], footprint, f, pad, 0, true);
+                padFeature(padSets[layers.copper[static_cast<std::size_t>(layer)]][pad.net], footprint, f, padOnLayer(board.copperLayers, footprint, pad, layer), 0, true);
             }
         }
     }
     for (const Via& via : board.vias) {
-        const std::string id = shapes.standard("<Circle diameter=\"" + mm(via.diameter) + "\"/>");
         for (int layer = 0; layer <= last; ++layer) {
-            if (!viaOnLayer(board, via, layer) || !bare.pad(layer, via)) continue;
+            if (!viaOnLayer(board, via, layer) || !bare.pad(layer, via) || viaDiameterOn(board, via, layer) <= 0) continue;
+            const std::string id = shapes.standard("<Circle diameter=\"" + mm(viaDiameterOn(board, via, layer)) + "\"/>");
             viaSets[layers.copper[static_cast<std::size_t>(layer)]][via.net] << "<Pad>" << location(via.position) << "<StandardPrimitiveRef id=\"" << id << "\"/></Pad>\n";
         }
     }
@@ -269,16 +269,16 @@ std::string ipc2581(const Board& board, const std::string& name) {
             for (const bool front : {true, false}) {
                 const bool onThisSide = pad.type == PadType::Smd ? ((footprint.side == Side::Front) != pad.opposite) == front : true;
                 if (!onThisSide) continue;
-                padFeature(openings[front ? layers.topMask : layers.bottomMask], footprint, f, pad, board.maskExpansionOf(footprint, pad), false);
+                padFeature(openings[front ? layers.topMask : layers.bottomMask], footprint, f, padInMask(board.copperLayers, footprint, pad, front ? 0 : last, board.maskExpansionOf(footprint, pad)), board.maskExpansionOf(footprint, pad), false);
                 if (board.hasPaste(footprint, pad)) padFeature(openings[front ? layers.topPaste : layers.bottomPaste], footprint, f, pad, -board.pasteShrinkOf(footprint, pad), false);
             }
         }
     }
     if (!board.rules.viasCovered) {
         for (const Via& via : board.vias) {
-            const std::string id = shapes.standard("<Circle diameter=\"" + mm(via.diameter + 2 * board.rules.maskExpansion) + "\"/>");
-            if (viaOnLayer(board, via, 0)) openings[layers.topMask] << "<Pad>" << location(via.position) << "<StandardPrimitiveRef id=\"" << id << "\"/></Pad>\n";
-            if (viaOnLayer(board, via, last)) openings[layers.bottomMask] << "<Pad>" << location(via.position) << "<StandardPrimitiveRef id=\"" << id << "\"/></Pad>\n";
+            const auto open = [&](int layer) { return shapes.standard("<Circle diameter=\"" + mm(viaDiameterOn(board, via, layer) + 2 * board.rules.maskExpansion) + "\"/>"); };
+            if (viaOnLayer(board, via, 0)) openings[layers.topMask] << "<Pad>" << location(via.position) << "<StandardPrimitiveRef id=\"" << open(0) << "\"/></Pad>\n";
+            if (viaOnLayer(board, via, last)) openings[layers.bottomMask] << "<Pad>" << location(via.position) << "<StandardPrimitiveRef id=\"" << open(last) << "\"/></Pad>\n";
         }
     }
 

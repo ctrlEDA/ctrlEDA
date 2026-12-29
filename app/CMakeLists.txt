@@ -16,6 +16,7 @@ add_library(ctrleda_ui STATIC
   src/BoardSetup.cpp
   src/RulesPage.cpp
   src/Stitchings.cpp
+  src/LayerForms.cpp
   src/PartsTableDialog.cpp
   src/PartPins.cpp
   src/BlocksDialog.cpp

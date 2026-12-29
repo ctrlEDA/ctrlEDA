@@ -365,7 +365,7 @@ void Paper::paintBoard(QPainter& painter, const Page& page) const {
             }
         }
         for (const core::CopperItem& item : copper) {
-            if (item.wall) continue;
+            if (item.wall || item.more) continue;
             if (item.layer < 0 || item.kind == core::CopperItem::Kind::Via) {
                 shape(item.shape, m_options.colours == PaperOptions::Colours::Black ? QColor(0x55, 0x55, 0x55)
                                   : item.kind == core::CopperItem::Kind::Via        ? QColor(QString::fromStdString(m_style.via)).darker(m_options.colours == PaperOptions::Colours::White ? 120 : 100)

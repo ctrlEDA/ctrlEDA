@@ -281,6 +281,30 @@ std::string field(const Footprint& footprint, const std::string& key) {
 
 }  // namespace
 
+namespace {
+// The outline of a shape as corners, its round parts as short sides.
+std::vector<Vec2> shapeOutline(const Shape& shape) {
+    if (shape.kind == Shape::Kind::Polygon) return shape.points;
+    std::vector<Vec2> made;
+    const auto arc = [&](Vec2 middle, double from, double turn) {
+        for (int i = 0; i <= 12; ++i) {
+            const double t = from + turn * i / 12;
+            made.push_back({middle.x + shape.r * std::cos(t), middle.y + shape.r * std::sin(t)});
+        }
+    };
+    const double half = 3.14159265358979323846;
+    if (shape.kind == Shape::Kind::Capsule) {
+        const double along = std::atan2(shape.b.y - shape.a.y, shape.b.x - shape.a.x);
+        arc(shape.b, along - half / 2, half), arc(shape.a, along + half / 2, half);
+        return made;
+    }
+    const double r = shape.r;
+    arc({shape.b.x - r, shape.b.y - r}, 0, half / 2), arc({shape.a.x + r, shape.b.y - r}, half / 2, half / 2);
+    arc({shape.a.x + r, shape.a.y + r}, half, half / 2), arc({shape.b.x - r, shape.a.y + r}, 1.5 * half, half / 2);
+    return made;
+}
+}  // namespace
+
 std::string renderSvg(const Board& board, const SvgOptions& options) {
     const std::vector<CopperItem> copper = collectCopper(board);
     double minX = 1e300, minY = 1e300, maxX = -1e300, maxY = -1e300;
@@ -371,6 +395,14 @@ std::string renderSvg(const Board& board, const SvgOptions& options) {
             continue;
         }
         const Shape& s = item.shape;
+        if (item.more) {   // another shape on some layers: its outline, in the colour of the first of them
+            int first = 0;
+            while (first + 1 < board.copperLayers && !item.onLayer(first)) ++first;
+            svg << "<polygon class=\"otherLayers\" fill=\"none\" stroke-width=\"0.05\" stroke=\"" << style.layer(first, board.copperLayers) << "\" points=\"";
+            for (Vec2 p : shapeOutline(s)) svg << X(p.x) << "," << Y(p.y) << " ";
+            svg << "\"/>\n";
+            continue;
+        }
         const std::string& colour = item.kind == CopperItem::Kind::Via ? style.via : style.throughPad;
         double drill = 0;
         Vec2 centre = {(s.min().x + s.max().x) / 2, (s.min().y + s.max().y) / 2};

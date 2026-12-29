@@ -27,6 +27,8 @@ struct CopperItem {
     // bare is two items: its pad without those layers, and the wall of its hole on them alone.
     std::uint64_t without = 0;
     bool wall = false;
+    // The same pad or via on the layers where it has another shape (Pad::forms, Via::sizes). It follows the item it belongs to.
+    bool more = false;
 
     bool onLayer(int other) const {
         if (other < 0) return true;
@@ -66,6 +68,8 @@ private:
 };
 
 Shape padShape(const Footprint& footprint, const Pad& pad);
+// Its shape on one copper layer (Pad::forms).
+Shape padShape(const Board& board, const Footprint& footprint, const Pad& pad, int layer);
 
 // Without `pours`: without the strokes of the poured copper, which are most of it on a large board.
 std::vector<CopperItem> collectCopper(const Board& board, bool pours = true);

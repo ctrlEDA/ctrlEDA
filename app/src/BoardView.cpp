@@ -97,6 +97,16 @@ void drawShape(QPainter& painter, const Shape& shape, const QColor& colour) {
     }
 }
 
+QPolygonF outlineOf(const Shape& shape);
+// A pad or a via with another shape on some layers: its outline there, in the colour of the first of them.
+void drawOtherLayers(QPainter& painter, const CopperItem& item, int copperLayers) {
+    int first = 0;
+    while (first + 1 < copperLayers && !item.onLayer(first)) ++first;
+    painter.setPen(QPen(BoardView::layerColour(first, copperLayers), 0.05));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawPolygon(outlineOf(item.shape));
+}
+
 constexpr double kHalfTurn = 3.14159265358979323846;
 
 // A shape as one closed outline, always counter-clockwise, so that outlines of one colour filled together
@@ -4264,6 +4274,10 @@ void BoardView::drawMoving(QPainter& painter, const std::vector<CopperItem>& cop
     }
     for (const CopperItem& item : copper) {
         if (item.layer >= 0 || !isMoving(item)) continue;
+        if (item.more) {
+            drawOtherLayers(painter, item, board.copperLayers);
+            continue;
+        }
         const bool via = item.kind == CopperItem::Kind::Via;
         QColor colour = Appearance::colour(via ? style.via : style.throughPad);
         if (m_highlightedNet > 0 && item.net != m_highlightedNet) colour.setAlpha(120);
@@ -4475,6 +4489,10 @@ void BoardView::drawBoardOver(QPainter& over, const Board& kept, const std::vect
         }
         const Vec2 low = item.shape.min(), high = item.shape.max();
         if (!all && !seen.intersects(QRectF(QPointF(low.x / 1e6, low.y / 1e6), QPointF(high.x / 1e6, high.y / 1e6)))) continue;   // outside the window
+        if (item.more) {
+            drawOtherLayers(over, item, kept.copperLayers);
+            continue;
+        }
         const bool via = item.kind == CopperItem::Kind::Via;
         QColor colour = Appearance::colour(via ? style.via : style.throughPad);
         if (m_highlightedNet > 0 && item.net != m_highlightedNet) {
@@ -5349,12 +5367,13 @@ void BoardView::paintEvent(QPaintEvent*) {
                     if (pad.type == PadType::Smd && onBack != rows[row].back) continue;
                     if (paste && !board.hasPaste(footprint, pad)) continue;
                     const Coord grow = mask ? board.maskExpansionOf(footprint, pad) : -board.pasteShrinkOf(footprint, pad);
-                    if (pad.shape == PadShape::Polygon && pad.outline.size() >= 3) {
+                    const Pad there = padInMask(board.copperLayers, footprint, pad, rows[row].back ? board.copperLayers - 1 : 0, grow);
+                    if (there.shape == PadShape::Polygon && there.outline.size() >= 3) {
                         std::vector<Vec2> corners;
-                        for (Point p : padCorners(footprint, pad, grow)) corners.push_back(toVec(p));
+                        for (Point p : padCorners(footprint, there, grow)) corners.push_back(toVec(p));
                         drawShape(painter, Shape::polygon(corners), colour);
                     } else {
-                        Pad opening = pad;
+                        Pad opening = there;
                         opening.width += 2 * grow;
                         opening.height += 2 * grow;
                         if (opening.width > 0 && opening.height > 0) drawShape(painter, padShape(footprint, opening), colour);

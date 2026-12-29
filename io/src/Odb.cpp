@@ -343,7 +343,7 @@ std::map<std::string, std::string> odbFiles(const Board& board, const std::strin
                 for (int layer = 0; layer <= last; ++layer) {
                     if ((on >= 0 && on != layer) || !bare.pad(layer, footprint, pad)) continue;
                     Features& features = layers[copper[static_cast<std::size_t>(layer)]];
-                    const int feature = addPad(features, footprint, pad, 0, features.option(".pad_usage", 0));
+                    const int feature = addPad(features, footprint, padOnLayer(board.copperLayers, footprint, pad, layer), 0, features.option(".pad_usage", 0));
                     if (feature >= 0) pin.copper.push_back({copper[static_cast<std::size_t>(layer)], feature});
                 }
             }
@@ -362,7 +362,7 @@ std::map<std::string, std::string> odbFiles(const Board& board, const std::strin
             for (const bool front : {true, false}) {
                 const bool onThisSide = pad.type == PadType::Smd ? ((footprint.side == Side::Front) != pad.opposite) == front : true;
                 if (!onThisSide) continue;
-                addPad(layers[front ? "smt" : "smb"], footprint, pad, board.maskExpansionOf(footprint, pad));
+                addPad(layers[front ? "smt" : "smb"], footprint, padInMask(board.copperLayers, footprint, pad, front ? 0 : last, board.maskExpansionOf(footprint, pad)), board.maskExpansionOf(footprint, pad));
                 if (board.hasPaste(footprint, pad)) addPad(layers[front ? "spt" : "spb"], footprint, pad, -board.pasteShrinkOf(footprint, pad));
             }
         }
@@ -374,16 +374,16 @@ std::map<std::string, std::string> odbFiles(const Board& board, const std::strin
         Subnet subnet;
         subnet.head = "VIA";
         for (int layer = 0; layer <= last; ++layer) {
-            if (!viaOnLayer(board, via, layer) || !bare.pad(layer, via)) continue;
+            if (!viaOnLayer(board, via, layer) || !bare.pad(layer, via) || viaDiameterOn(board, via, layer) <= 0) continue;
             Features& features = layers[copper[static_cast<std::size_t>(layer)]];
-            subnet.copper.push_back({copper[static_cast<std::size_t>(layer)], features.pad(via.position, features.round(via.diameter), 0, features.option(".pad_usage", 1))});
+            subnet.copper.push_back({copper[static_cast<std::size_t>(layer)], features.pad(via.position, features.round(viaDiameterOn(board, via, layer)), 0, features.option(".pad_usage", 1))});
         }
         const std::string& drillLayer = drillName(viaFirstLayer(board, via), viaLastLayer(board, via));
         Features& drill = layers[drillLayer];
         subnet.holes.push_back({drillLayer, drill.pad(via.position, drill.round(via.drill), 0, drill.option(".drill", 2))});
         if (!board.rules.viasCovered) {
             for (const auto& [mask, layer] : {std::pair<const char*, int>{"smt", 0}, std::pair<const char*, int>{"smb", last}}) {
-                if (viaOnLayer(board, via, layer)) layers[mask].pad(via.position, layers[mask].round(via.diameter + 2 * board.rules.maskExpansion), 0);
+                if (viaOnLayer(board, via, layer)) layers[mask].pad(via.position, layers[mask].round(viaDiameterOn(board, via, layer) + 2 * board.rules.maskExpansion), 0);
             }
         }
         netOf(via.net).push_back(subnet);

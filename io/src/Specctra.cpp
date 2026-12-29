@@ -178,36 +178,28 @@ std::string specctraDsn(const Board& board) {
         std::string reference = footprint.reference.empty() ? "PART" : footprint.reference;
         for (int n = 2; !references.insert(reference).second; ++n) reference = footprint.reference + "_" + std::to_string(n);
         for (const CopperItem& item : copper) {
-            if (item.kind != CopperItem::Kind::Pad || item.wall || item.index != static_cast<int>(f)) continue;
+            if (item.kind != CopperItem::Kind::Pad || item.wall || item.more || item.index != static_cast<int>(f)) continue;
             const Pad& pad = footprint.pads[static_cast<std::size_t>(item.padIndex)];
             const Point at = padPosition(footprint, pad);
-            // The shape around the place of the pad.
-            std::ostringstream shape;
-            const auto onLayers = [&](const std::string& body) {
-                std::string all;
-                for (int l = 0; l < layers; ++l) {
-                    if (item.layer >= 0 && item.layer != l) continue;
-                    std::string one = body;
-                    one.replace(one.find("@L"), 2, layer(l));
-                    all += "      (shape " + one + ")\n";
-                }
-                return all;
-            };
-            std::string body;
+            // The shape around the place of the pad, on each layer as it is there.
             const double ox = static_cast<double>(at.x), oy = static_cast<double>(at.y);
-            if (item.shape.kind == Shape::Kind::Capsule && item.shape.a.x == item.shape.b.x && item.shape.a.y == item.shape.b.y) {
-                body = "(circle @L " + um(2 * item.shape.r) + " " + um(item.shape.a.x - ox) + " " + um(item.shape.a.y - oy) + ")";
-            } else if (item.shape.kind == Shape::Kind::Capsule) {
-                body = "(path @L " + um(2 * item.shape.r) + " " + um(item.shape.a.x - ox) + " " + um(item.shape.a.y - oy) + " " + um(item.shape.b.x - ox) + " " +
-                       um(item.shape.b.y - oy) + ")";
-            } else if (item.shape.kind == Shape::Kind::Rect) {
-                body = "(rect @L " + um(item.shape.a.x - ox) + " " + um(item.shape.a.y - oy) + " " + um(item.shape.b.x - ox) + " " + um(item.shape.b.y - oy) + ")";
-            } else {
-                body = "(polygon @L 0";
-                for (const Vec2& p : item.shape.points) body += " " + um(p.x - ox) + " " + um(p.y - oy);
-                body += ")";
+            const auto bodyOf = [&](const Shape& shape, const std::string& on) {
+                if (shape.kind == Shape::Kind::Capsule && shape.a.x == shape.b.x && shape.a.y == shape.b.y) {
+                    return "(circle " + on + " " + um(2 * shape.r) + " " + um(shape.a.x - ox) + " " + um(shape.a.y - oy) + ")";
+                }
+                if (shape.kind == Shape::Kind::Capsule) {
+                    return "(path " + on + " " + um(2 * shape.r) + " " + um(shape.a.x - ox) + " " + um(shape.a.y - oy) + " " + um(shape.b.x - ox) + " " + um(shape.b.y - oy) + ")";
+                }
+                if (shape.kind == Shape::Kind::Rect) return "(rect " + on + " " + um(shape.a.x - ox) + " " + um(shape.a.y - oy) + " " + um(shape.b.x - ox) + " " + um(shape.b.y - oy) + ")";
+                std::string body = "(polygon " + on + " 0";
+                for (const Vec2& p : shape.points) body += " " + um(p.x - ox) + " " + um(p.y - oy);
+                return body + ")";
+            };
+            std::string text;
+            for (int l = 0; l < layers; ++l) {
+                if (item.layer >= 0 && item.layer != l) continue;
+                text += "      (shape " + bodyOf(pad.forms.empty() ? item.shape : padShape(board, footprint, pad, l), layer(l)) + ")\n";
             }
-            const std::string text = onLayers(body);
             auto known = stacks.find(text);
             if (known == stacks.end()) {
                 known = stacks.emplace(text, static_cast<int>(stackTexts.size())).first;
@@ -237,15 +229,19 @@ std::string specctraDsn(const Board& board) {
     // Blind and buried vias that stand on the board: a padstack with copper on their layers only. They are
     // not among the vias of the structure, so the router keeps them and makes none of its own.
     const auto partialName = [&](const Via& via) {
-        return viaName(via.diameter, via.drill) + "_" + std::to_string(viaFirstLayer(board, via) + 1) + "-" + std::to_string(viaLastLayer(board, via) + 1);
+        std::string sizes;
+        for (const auto& [on, size] : via.sizes) sizes += "_" + std::to_string(on) + "x" + std::to_string(size / 1000);
+        return viaName(via.diameter, via.drill) + sizes + "_" + std::to_string(viaFirstLayer(board, via) + 1) + "-" + std::to_string(viaLastLayer(board, via) + 1);
     };
+    // One with another size on some layers has a padstack of its own as well.
+    const auto ownStack = [&](const Via& via) { return !viaIsThrough(board, via) || !via.sizes.empty(); };
     {
         std::set<std::string> written;
         for (const Via& via : board.vias) {
-            if (viaIsThrough(board, via) || via.net <= 0 || poured.count(via.net) || !written.insert(partialName(via)).second) continue;
+            if (!ownStack(via) || via.net <= 0 || poured.count(via.net) || !written.insert(partialName(via)).second) continue;
             out << "    (padstack " << quoted(partialName(via)) << "\n";
             for (int l = viaFirstLayer(board, via); l <= viaLastLayer(board, via); ++l) {
-                out << "      (shape (circle " << layer(l) << ' ' << um(static_cast<double>(via.diameter)) << "))\n";
+                out << "      (shape (circle " << layer(l) << ' ' << um(static_cast<double>(std::max(viaDiameterOn(board, via, l), via.drill))) << "))\n";
             }
             out << "      (attach off)\n    )\n";
         }
@@ -283,7 +279,7 @@ std::string specctraDsn(const Board& board) {
     }
     for (const Via& via : board.vias) {
         if (via.net <= 0 || poured.count(via.net)) continue;
-        out << "    (via " << quoted(viaIsThrough(board, via) ? viaName(board.viaDiameterOf(via.net), board.viaDrillOf(via.net)) : partialName(via)) << ' ' << um(static_cast<double>(via.position.x)) << ' '
+        out << "    (via " << quoted(!ownStack(via) ? viaName(board.viaDiameterOf(via.net), board.viaDrillOf(via.net)) : partialName(via)) << ' ' << um(static_cast<double>(via.position.x)) << ' '
             << um(static_cast<double>(via.position.y)) << " (net " << quoted(board.nets[static_cast<std::size_t>(via.net)].name) << ") (type protect))\n";
     }
     out << "  )\n)\n";

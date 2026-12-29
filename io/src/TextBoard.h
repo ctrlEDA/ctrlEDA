@@ -261,7 +261,7 @@ public:
         for (const Zone& zone : board.zones) if (!zone.solid) pours[{zone.net, zone.layer}].push_back(&zone);
         for (std::size_t i = 0; i < copper.items.size(); ++i) {
             const CopperItem& item = copper.items[i];
-            if (item.kind != CopperItem::Kind::Pad || item.wall || item.net <= 0 || poured.count(copper.group[i])) continue;
+            if (item.kind != CopperItem::Kind::Pad || item.wall || item.more || item.net <= 0 || poured.count(copper.group[i])) continue;
             Footprint& part = board.footprints[static_cast<std::size_t>(item.index)];
             Pad& pad = part.pads[static_cast<std::size_t>(item.padIndex)];
             const Vec2 centre = toVec(padPosition(part, pad));

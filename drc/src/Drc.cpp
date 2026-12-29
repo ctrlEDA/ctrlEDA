@@ -854,7 +854,12 @@ Report check(const core::Board& board) {
                 }
             }
         }
-        const double ring = static_cast<double>(via.diameter - via.drill) / 2;
+        core::Coord least = via.diameter;   // on its layers
+        if (!via.sizes.empty()) {
+            const auto [first, last] = core::viaCopperSpan(board, via);
+            for (int layer = first; layer <= last; ++layer) if (const core::Coord there = core::viaDiameterOn(board, via, layer); there > 0) least = std::min(least, there);
+        }
+        const double ring = static_cast<double>(least - via.drill) / 2;
         const double ringLeast = limited("annular_width", asking, static_cast<double>(around));
         if (ring + kTolerance < ringLeast) {
             add("annular_ring", "via " + std::to_string(v) + " has a ring of " + mm(ring) + ", minimum is " +
@@ -881,15 +886,24 @@ Report check(const core::Board& board) {
             }
             if (pad.type == core::PadType::ThroughHole) {
                 // Across each side of the pad: a slot is measured against the pad side it runs along.
-                const core::Coord holeX = pad.drill, holeY = core::padSlot(pad) ? pad.drillHeight : pad.drill;
-                double ring = static_cast<double>(std::min(pad.width - holeX, pad.height - holeY)) / 2;
-                if (pad.shape == core::PadShape::Polygon && pad.outline.size() >= 3 && !core::padSlot(pad)) {
-                    // The hole need not be in the middle of such a pad: the nearest side counts.
-                    double nearest = 1e300;
-                    for (std::size_t i = 0; i < pad.outline.size(); ++i) {
-                        nearest = std::min(nearest, core::pointSegmentDistance({0, 0}, core::toVec(pad.outline[i]), core::toVec(pad.outline[(i + 1) % pad.outline.size()])));
+                const auto ringOf = [](const core::Pad& pad) {
+                    const core::Coord holeX = pad.drill, holeY = core::padSlot(pad) ? pad.drillHeight : pad.drill;
+                    double ring = static_cast<double>(std::min(pad.width - holeX, pad.height - holeY)) / 2;
+                    if (pad.shape == core::PadShape::Polygon && pad.outline.size() >= 3 && !core::padSlot(pad)) {
+                        // The hole need not be in the middle of such a pad: the nearest side counts.
+                        double nearest = 1e300;
+                        for (std::size_t i = 0; i < pad.outline.size(); ++i) {
+                            nearest = std::min(nearest, core::pointSegmentDistance({0, 0}, core::toVec(pad.outline[i]), core::toVec(pad.outline[(i + 1) % pad.outline.size()])));
+                        }
+                        ring = (core::insidePolygon({0, 0}, pad.outline) ? nearest : 0) - static_cast<double>(pad.drill) / 2;
                     }
-                    ring = (core::insidePolygon({0, 0}, pad.outline) ? nearest : 0) - static_cast<double>(pad.drill) / 2;
+                    return ring;
+                };
+                // The least of all layers: some may have another shape of their own.
+                double ring = ringOf(pad);
+                for (int layer = 1; !pad.forms.empty() && layer < board.copperLayers; ++layer) {
+                    const core::PadForm* form = core::padFormOn(board.copperLayers, footprint, pad, footprint.side == core::Side::Front ? layer : board.copperLayers - 1 - layer);
+                    if (form && form->width > 0 && form->height > 0) ring = std::min(ring, ringOf(core::padOnLayer(board.copperLayers, footprint, pad, footprint.side == core::Side::Front ? layer : board.copperLayers - 1 - layer)));
                 }
                 const double least = custom.empty() ? static_cast<double>(rules.minAnnularRing) : limited("annular_width", asking, static_cast<double>(rules.minAnnularRing));
                 if (ring + kTolerance < least) {

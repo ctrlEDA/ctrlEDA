@@ -823,6 +823,104 @@ Point shiftedPlace(const Node& pad, Point at, double placedAt) {
             at.y + toCoord(static_cast<double>(shift.x) * std::sin(turn) + static_cast<double>(shift.y) * std::cos(turn))};
 }
 
+// The copper of a pad from what a pad, or one layer of its padstack, says of its shape: size, corners, chamfers, primitives.
+// `pad` has the width and the height; its hole decides how a shape beside it is kept.
+void shapeFromNode(const Node& item, const std::string& shape, Pad& pad, double placedAt, bool moves) {
+    pad.shape = shape == "circle" ? PadShape::Circle : shape == "oval" ? PadShape::Oval : shape == "roundrect" ? PadShape::RoundRect : PadShape::Rect;
+    pad.outline.clear();
+    if (const Node* ratio = item.child("roundrect_rratio")) pad.cornerRatio = std::clamp(ratio->number(0), 0.0, 0.5);
+    // Shapes that are no box, circle or stadium become the polygon of their corners (KiCad's Y points down).
+    const Coord halfW = pad.width / 2, halfH = pad.height / 2;
+    const Node* chamferRatio = item.child("chamfer_ratio");
+    const Node* chamferAt = item.child("chamfer");
+    if (shape == "trapezoid") {
+        const Node* delta = item.child("rect_delta");
+        const Coord ddx = delta ? fromMm(delta->number(0)) / 2 : 0, ddy = delta ? fromMm(delta->number(1)) / 2 : 0;
+        if (ddx != 0 || ddy != 0) {
+            pad.shape = PadShape::Polygon;
+            pad.outline = {{-halfW - ddy, -(halfH + ddx)}, {halfW + ddy, -(halfH - ddx)}, {halfW - ddy, -(-halfH + ddx)}, {-halfW + ddy, -(-halfH - ddx)}};
+        }
+    } else if (shape == "roundrect" && chamferRatio && chamferAt && chamferRatio->number(0) > 0) {
+        const Coord cut = toCoord(std::clamp(chamferRatio->number(0), 0.0, 0.5) * static_cast<double>(std::min(pad.width, pad.height)));
+        bool topLeft = false, topRight = false, bottomLeft = false, bottomRight = false;
+        for (std::size_t i = 1; i < chamferAt->items.size(); ++i) {
+            const std::string& corner = chamferAt->items[i].text;
+            topLeft = topLeft || corner == "top_left";
+            topRight = topRight || corner == "top_right";
+            bottomLeft = bottomLeft || corner == "bottom_left";
+            bottomRight = bottomRight || corner == "bottom_right";
+        }
+        if (cut > 0 && (topLeft || topRight || bottomLeft || bottomRight)) {
+            pad.shape = PadShape::Polygon;
+            // Round the way from the lower left; "top" in KiCad is up here too once Y is turned.
+            const auto corner = [&](bool cutIt, Point at, Point alongFirst, Point alongSecond) {
+                if (cutIt) {
+                    pad.outline.push_back({at.x + alongFirst.x * cut, at.y + alongFirst.y * cut});
+                    pad.outline.push_back({at.x + alongSecond.x * cut, at.y + alongSecond.y * cut});
+                } else {
+                    pad.outline.push_back(at);
+                }
+            };
+            corner(bottomLeft, {-halfW, -halfH}, {0, 1}, {1, 0});
+            corner(bottomRight, {halfW, -halfH}, {-1, 0}, {0, 1});
+            corner(topRight, {halfW, halfH}, {0, -1}, {-1, 0});
+            corner(topLeft, {-halfW, halfH}, {1, 0}, {0, -1});
+        }
+    } else if (shape == "custom") {
+        // The largest polygon among its primitives is the pad; without one the anchor stays.
+        const Node* primitives = item.child("primitives");
+        double largest = 0;
+        for (std::size_t i = 0; primitives && i < primitives->items.size(); ++i) {
+            const Node& primitive = primitives->items[i];
+            const Node* pts = primitive.isList && primitive.head() == "gr_poly" ? primitive.child("pts") : nullptr;
+            if (!pts) continue;
+            std::vector<Point> corners;
+            for (const Node& point : pts->items) {
+                if (point.isList && point.head() == "xy") corners.push_back({fromMm(point.number(0)), -fromMm(point.number(1))});
+            }
+            double area = 0;
+            for (std::size_t c = 0; c < corners.size(); ++c) {
+                const Point a = corners[c], b = corners[(c + 1) % corners.size()];
+                area += static_cast<double>(a.x) * static_cast<double>(b.y) - static_cast<double>(b.x) * static_cast<double>(a.y);
+            }
+            if (corners.size() >= 3 && std::abs(area) > largest) {
+                largest = std::abs(area);
+                pad.outline = corners;
+            }
+        }
+        if (pad.outline.size() >= 3) {
+            pad.shape = PadShape::Polygon;
+            Coord left = 0, right = 0, low = 0, high = 0;
+            for (Point p : pad.outline) left = std::min(left, p.x), right = std::max(right, p.x), low = std::min(low, p.y), high = std::max(high, p.y);
+            pad.width = right - left;
+            pad.height = high - low;
+        } else {
+            const Node* options = item.child("options");
+            const Node* anchor = options ? options->child("anchor") : nullptr;
+            pad.shape = anchor && anchor->value(0) == "circle" ? PadShape::Circle : PadShape::Rect;
+        }
+    }
+    // (drill 1 (offset 0.5 0)): the copper stands beside the hole, measured along the sides of the pad. Without a
+    // hole the pad is simply there; with one it is the polygon of its corners around the hole.
+    if (const Point shift = copperAside(item); shift.x != 0 || shift.y != 0) {
+        if (pad.drill > 0) {
+            Pad bare = pad;
+            bare.offset = {};
+            std::vector<Point> corners = padOutlineInFootprint(bare, 0, 0);
+            for (Point& p : corners) p = {p.x + shift.x, p.y + shift.y};
+            if (corners.size() >= 3) {
+                pad.shape = PadShape::Polygon;
+                pad.outline = std::move(corners);
+                Coord left = 0, right = 0, low = 0, high = 0;
+                for (Point p : pad.outline) left = std::min(left, p.x), right = std::max(right, p.x), low = std::min(low, p.y), high = std::max(high, p.y);
+                pad.width = right - left, pad.height = high - low;
+            }
+        } else if (moves) {
+            pad.offset = shiftedPlace(item, pad.offset, placedAt);
+        }
+    }
+}
+
 // `onBack`: a footprint placed on the back of a board; its own side is then the B layers.
 // `placedAt`: in a board file, the angle of the footprint there (its pads' angles are those on the board).
 Footprint footprintFromNode(const Node& root, bool onBack, double placedAt) {
@@ -852,10 +950,6 @@ Footprint footprintFromNode(const Node& root, bool onBack, double placedAt) {
             pad.type = PadType::Smd;
             // A surface-mount pad on the far side of its own footprint: an edge connector, for one.
             pad.opposite = back != onBack;
-        }
-        pad.shape = shape == "circle" ? PadShape::Circle : shape == "oval" ? PadShape::Oval : shape == "roundrect" ? PadShape::RoundRect : PadShape::Rect;
-        if (const Node* ratio = item.child("roundrect_rratio")) {
-            pad.cornerRatio = std::clamp(ratio->number(0), 0.0, 0.5);
         }
 
         if (const Node* at = item.child("at")) {
@@ -895,94 +989,41 @@ Footprint footprintFromNode(const Node& root, bool onBack, double placedAt) {
             if (!mask) pad.maskExpansion = -std::max(pad.width, pad.height);
             if (!paste && pad.type == PadType::Smd) pad.noPaste = true;
         }
-        // Shapes that are no box, circle or stadium become the polygon of their corners (KiCad's Y points down).
-        const Coord halfW = pad.width / 2, halfH = pad.height / 2;
-        const Node* chamferRatio = item.child("chamfer_ratio");
-        const Node* chamferAt = item.child("chamfer");
-        if (shape == "trapezoid") {
-            const Node* delta = item.child("rect_delta");
-            const Coord ddx = delta ? fromMm(delta->number(0)) / 2 : 0, ddy = delta ? fromMm(delta->number(1)) / 2 : 0;
-            if (ddx != 0 || ddy != 0) {
-                pad.shape = PadShape::Polygon;
-                pad.outline = {{-halfW - ddy, -(halfH + ddx)}, {halfW + ddy, -(halfH - ddx)}, {halfW - ddy, -(-halfH + ddx)}, {-halfW + ddy, -(-halfH - ddx)}};
-            }
-        } else if (shape == "roundrect" && chamferRatio && chamferAt && chamferRatio->number(0) > 0) {
-            const Coord cut = toCoord(std::clamp(chamferRatio->number(0), 0.0, 0.5) * static_cast<double>(std::min(pad.width, pad.height)));
-            bool topLeft = false, topRight = false, bottomLeft = false, bottomRight = false;
-            for (std::size_t i = 1; i < chamferAt->items.size(); ++i) {
-                const std::string& corner = chamferAt->items[i].text;
-                topLeft = topLeft || corner == "top_left";
-                topRight = topRight || corner == "top_right";
-                bottomLeft = bottomLeft || corner == "bottom_left";
-                bottomRight = bottomRight || corner == "bottom_right";
-            }
-            if (cut > 0 && (topLeft || topRight || bottomLeft || bottomRight)) {
-                pad.shape = PadShape::Polygon;
-                // Round the way from the lower left; "top" in KiCad is up here too once Y is turned.
-                const auto corner = [&](bool cutIt, Point at, Point alongFirst, Point alongSecond) {
-                    if (cutIt) {
-                        pad.outline.push_back({at.x + alongFirst.x * cut, at.y + alongFirst.y * cut});
-                        pad.outline.push_back({at.x + alongSecond.x * cut, at.y + alongSecond.y * cut});
-                    } else {
-                        pad.outline.push_back(at);
-                    }
-                };
-                corner(bottomLeft, {-halfW, -halfH}, {0, 1}, {1, 0});
-                corner(bottomRight, {halfW, -halfH}, {-1, 0}, {0, 1});
-                corner(topRight, {halfW, halfH}, {0, -1}, {-1, 0});
-                corner(topLeft, {-halfW, halfH}, {1, 0}, {0, -1});
-            }
-        } else if (shape == "custom") {
-            // The largest polygon among its primitives is the pad; without one the anchor stays.
-            const Node* primitives = item.child("primitives");
-            double largest = 0;
-            for (std::size_t i = 0; primitives && i < primitives->items.size(); ++i) {
-                const Node& primitive = primitives->items[i];
-                const Node* pts = primitive.isList && primitive.head() == "gr_poly" ? primitive.child("pts") : nullptr;
-                if (!pts) continue;
-                std::vector<Point> corners;
-                for (const Node& point : pts->items) {
-                    if (point.isList && point.head() == "xy") corners.push_back({fromMm(point.number(0)), -fromMm(point.number(1))});
+        shapeFromNode(item, shape, pad, placedAt, true);
+        // Its shape on the inner layers and on the far side, where it has another: (padstack (mode front_inner_back)
+        // (layer "Inner" (shape circle) (size 1 1)) (layer "B.Cu" ...)), or (mode custom) with a layer each.
+        if (const Node* stack = item.child("padstack"); stack && pad.type == PadType::ThroughHole) {
+            for (const Node& layer : stack->items) {
+                if (!layer.isList || layer.head() != "layer" || !layer.child("size")) continue;
+                const std::string& on = layer.value(0);
+                int key = 0;
+                if (on == "Inner") key = kInnerForms;
+                else if (on == "B.Cu") key = kFarForm;
+                else if (on.rfind("In", 0) == 0) key = std::atoi(on.c_str() + 2);
+                if (key == 0) continue;
+                Pad there = pad;
+                there.forms.clear(), there.offset = {};
+                there.width = fromMm(layer.child("size")->number(0)), there.height = fromMm(layer.child("size")->number(1));
+                // The copper beside the hole is said there without a drill round it.
+                Node said = layer;
+                if (const Node* aside = layer.child("offset")) {
+                    Node word, drill;
+                    word.text = "drill";
+                    drill.isList = true, drill.items = {word, *aside};
+                    said.items.push_back(drill);
                 }
-                double area = 0;
-                for (std::size_t c = 0; c < corners.size(); ++c) {
-                    const Point a = corners[c], b = corners[(c + 1) % corners.size()];
-                    area += static_cast<double>(a.x) * static_cast<double>(b.y) - static_cast<double>(b.x) * static_cast<double>(a.y);
-                }
-                if (corners.size() >= 3 && std::abs(area) > largest) {
-                    largest = std::abs(area);
-                    pad.outline = corners;
-                }
+                shapeFromNode(said, layer.child("shape") ? layer.child("shape")->value(0) : std::string("circle"), there, placedAt, false);
+                if (!(formOf(there) == formOf(pad))) pad.forms[key] = formOf(there);
             }
-            if (pad.outline.size() >= 3) {
-                pad.shape = PadShape::Polygon;
-                Coord left = 0, right = 0, low = 0, high = 0;
-                for (Point p : pad.outline) left = std::min(left, p.x), right = std::max(right, p.x), low = std::min(low, p.y), high = std::max(high, p.y);
-                pad.width = right - left;
-                pad.height = high - low;
-            } else {
-                const Node* options = item.child("options");
-                const Node* anchor = options ? options->child("anchor") : nullptr;
-                pad.shape = anchor && anchor->value(0) == "circle" ? PadShape::Circle : PadShape::Rect;
-            }
-        }
-        // (drill 1 (offset 0.5 0)): the copper stands beside the hole, measured along the sides of the pad. Without a
-        // hole the pad is simply there; with one it is the polygon of its corners around the hole.
-        if (const Point shift = copperAside(item); shift.x != 0 || shift.y != 0) {
-            if (pad.drill > 0) {
-                Pad bare = pad;
-                bare.offset = {};
-                std::vector<Point> corners = padOutlineInFootprint(bare, 0, 0);
-                for (Point& p : corners) p = {p.x + shift.x, p.y + shift.y};
-                if (corners.size() >= 3) {
-                    pad.shape = PadShape::Polygon;
-                    pad.outline = std::move(corners);
-                    Coord left = 0, right = 0, low = 0, high = 0;
-                    for (Point p : pad.outline) left = std::min(left, p.x), right = std::max(right, p.x), low = std::min(low, p.y), high = std::max(high, p.y);
-                    pad.width = right - left, pad.height = high - low;
-                }
-            } else {
-                pad.offset = shiftedPlace(item, pad.offset, placedAt);
+            // In a board the file counts from the front of the board, here a pad counts from the side its part lies on.
+            // The numbers of single inner layers are turned round by the reader of the board, which knows how many there are.
+            if (onBack && !pad.forms.empty()) {
+                const PadForm front = formOf(pad);
+                const bool shut = pad.maskExpansion && *pad.maskExpansion == -std::max(pad.width, pad.height);
+                const auto far = pad.forms.find(kFarForm);
+                setForm(pad, far == pad.forms.end() ? front : far->second);
+                pad.forms[kFarForm] = front, pad.forms.emplace(kInnerForms, front);
+                if (shut) pad.maskExpansion = -std::max(pad.width, pad.height);
             }
         }
         // A pad without copper - KiCad has them on F.Paste or F.Mask alone, for the windows of a stencil
@@ -1300,7 +1341,7 @@ public:
         if (moved && (!board.tracks.empty() || !board.vias.empty())) m_copper = findConnectivity(board);
         for (std::size_t i = 0; i < m_copper.items.size(); ++i) {
             const CopperItem& item = m_copper.items[i];
-            if (item.kind != CopperItem::Kind::Pad || item.wall || item.net <= 0) continue;
+            if (item.kind != CopperItem::Kind::Pad || item.wall || item.more || item.net <= 0) continue;
             const Footprint& footprint = board.footprints[static_cast<std::size_t>(item.index)];
             const std::string name = after(board, footprint, footprint.pads[static_cast<std::size_t>(item.padIndex)]);
             if (!name.empty()) m_groups[m_copper.group[i]].insert(name);
@@ -3006,9 +3047,12 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
         if ((kind == "footprint" || kind == "module") && item.child("at")) {
             const bool back = item.child("layer") && item.child("layer")->value(0) == "B.Cu";
             Footprint part = footprintFromNode(item, back, item.child("at")->number(2));
-            for (const Node& pad : item.items) {
-                const Node* stack = pad.head() == "pad" ? pad.child("padstack") : nullptr;
-                if (stack && pad.value(1) != "smd") note("Pads with another shape on the inner layers or on the back came over with the shape of the front on every layer.");
+            if (back) {
+                for (Pad& pad : part.pads) {
+                    std::map<int, PadForm> turned;
+                    for (auto& [layer, form] : pad.forms) turned[layer > 0 ? board.copperLayers - 1 - layer : layer] = std::move(form);
+                    pad.forms = std::move(turned);
+                }
             }
             part.name = afterColon(item.value(0));
             const Node& at = *item.child("at");
@@ -3130,6 +3174,14 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
                 if (from != to) setViaLayers(board, via, from, to);
             }
             via.innerWhereUsed = onlyUsedInner(item);
+            if (const Node* stack = item.child("padstack")) {
+                for (const Node& layer : stack->items) {
+                    if (!layer.isList || layer.head() != "layer" || !layer.child("size")) continue;
+                    const std::string& on = layer.value(0);
+                    const int key = on == "Inner" ? kInnerForms : on == "B.Cu" ? kFarForm : on.rfind("In", 0) == 0 ? std::atoi(on.c_str() + 2) : 0;
+                    if (const Coord size = fromMm(layer.child("size")->number(0)); key != 0 && size != via.diameter) via.sizes[key] = size;
+                }
+            }
             board.vias.push_back(via);
             if (report) ++report->vias;
         } else if (kind == "zone" && item.child("polygon") && item.child("polygon")->child("pts")) {
