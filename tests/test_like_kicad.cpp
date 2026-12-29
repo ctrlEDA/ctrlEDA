@@ -1,6 +1,8 @@
 // What the nets and the two checks make of a design, where KiCad has a plain answer: the same is asked of ctrlEDA here.
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "ctrleda/core/BoardShape.h"
 #include "ctrleda/core/Copper.h"
 #include "ctrleda/core/CustomRules.h"
 #include "ctrleda/core/SchCheck.h"
@@ -387,7 +389,86 @@ TEST_CASE("The copper of a KiCad pad can stand beside its hole, and a pad of the
     const Shape shape = padShape(back, back.pads[0]);
     const double x = static_cast<double>(padPosition(back, back.pads[0]).x);
     CHECK(shape.max().x > x + 2.9e6);
-    CHECK(shape.min().x > x - 1e3);
+    CHECK(std::abs(shape.min().x - (x - 0.1e6)) < 1e3);   // the anchor, 0.2 mm wide, is copper too
+}
+
+TEST_CASE("A KiCad pad drawn of several pieces is all of them", "[io][kicad]") {
+    const auto areaOf = [](const std::vector<Point>& ring) {
+        double twice = 0;
+        for (std::size_t i = 0; i < ring.size(); ++i) {
+            const Point a = ring[i], b = ring[(i + 1) % ring.size()];
+            twice += toMm(a.x) * toMm(b.y) - toMm(b.x) * toMm(a.y);
+        }
+        return std::abs(twice) / 2;
+    };
+    const auto pads = [](const std::string& primitives, const std::string& kind = "smd custom (at 0 0) (size 1 1) (layers \"F.Cu\" \"F.Paste\" \"F.Mask\")") {
+        return io::importKicadFootprint("(footprint \"P\" (layer \"F.Cu\") (pad \"1\" " + kind + " (options (clearance outline) (anchor rect)) (primitives " + primitives + ")))").pads;
+    };
+    constexpr double pi = 3.14159265358979;
+    // The anchor, a line with round ends and a filled circle with a rim, joined.
+    auto one = pads("(gr_line (start 0 0) (end 3 0) (width 0.4)) (gr_circle (center 3 0) (end 3.5 0) (width 0.2) (fill yes))");
+    REQUIRE(one.size() == 1);
+    CHECK(one[0].width == Catch::Approx(fromMm(4.1)).margin(2000));
+    // Between the anchor (to 0.5) and the circle (from 3 - 0.6, its rim cut by the line of 0.4) lies 0.4 x about 1.93.
+    CHECK(areaOf(one[0].outline) == Catch::Approx(1 + pi * 0.36 + 0.4 * 1.93).epsilon(0.01));
+    // Y up; an arc as KiCad's own test has it.
+    one = pads("(gr_arc (start 0 0) (mid 0.704278 1.28373) (end 0.608513 2.744826) (width 0.7))");
+    REQUIRE(one.size() == 1);
+    CHECK(std::all_of(one[0].outline.begin(), one[0].outline.end(), [](Point p) { return p.y <= fromMm(0.5) + 1 && p.y >= -fromMm(3.12); }));
+    // A ring: the hole stays free, joined to the outside by a cut.
+    one = pads("(gr_circle (center 0 0) (end 2 0) (width 0.5) (fill no))", "smd custom (at 0 0) (size 0.2 0.2) (layers \"F.Cu\" \"F.Mask\")");
+    REQUIRE(one.size() == 2);   // the ring, and the anchor in its middle as a pad of the same name
+    CHECK(one[1].name == "1");
+    CHECK(areaOf(one[0].outline) == Catch::Approx(pi * (2.25 * 2.25 - 1.75 * 1.75)).epsilon(0.01));
+    CHECK(areaOf(one[1].outline) == Catch::Approx(0.04));
+    CHECK(one[1].noPaste);
+    Footprint part;
+    part.pads = one;
+    CHECK(distance(padShape(part, part.pads[0]), Shape::circle({1e6, 0}, 1e5)) > 6e5);
+    CHECK(distance(padShape(part, part.pads[0]), Shape::circle({2e6, 0}, 1e5)) <= 0);
+    // Without a mask the whole shape is covered, not only as much as the anchor.
+    CHECK(pads("(gr_line (start 0 0) (end 3 0) (width 0.4))", "smd custom (at 0 0) (size 1 1) (layers \"F.Cu\")")[0].maskExpansion < -fromMm(3));
+    // One polygon with the anchor in it keeps its corners; help for KiCad is no copper; what KiCad draws thick is thick.
+    CHECK(pads("(gr_poly (pts (xy -1 -1) (xy 2 -1) (xy 2 1) (xy -1 1)) (width 0) (fill yes)) (gr_bbox (start -9 -9) (end 9 9))")[0].outline.size() == 4);
+    CHECK(areaOf(pads("(gr_poly (pts (xy -1 -1) (xy 1 -1) (xy 1 1) (xy -1 1)) (width 0.2) (fill yes))")[0].outline) == Catch::Approx(4 + 8 * 0.1 + pi * 0.01).epsilon(0.002));
+    CHECK(pads("(gr_bbox (start -9 -9) (end 9 9))")[0].shape == PadShape::Rect);
+    // Through a hole and on a turned part of the back: the part beside comes on both sides, with the net and in its place.
+    Board board;
+    io::importKicadBoard(R"((kicad_pcb (version 20240108) (net 0 "") (net 1 "A") (gr_rect (start 0 0) (end 40 40) (layer "Edge.Cuts"))
+      (footprint "G" (layer "B.Cu") (at 20 20) (property "Reference" "U2" (at 0 0 0))
+        (pad "1" thru_hole custom (at 0 0) (size 1 1) (drill 0.5) (layers "*.Cu") (net 1 "A") (options (clearance outline) (anchor circle))
+          (primitives (gr_circle (center 5 0) (end 5.5 0) (width 0) (fill yes)))))))", board);
+    REQUIRE(board.footprints[0].pads.size() == 3);
+    for (const Pad& pad : board.footprints[0].pads) CHECK(board.nets[static_cast<std::size_t>(pad.net)].name == "A");
+    CHECK(board.footprints[0].pads[1].opposite != board.footprints[0].pads[2].opposite);
+    const Shape beside = padShape(board.footprints[0], board.footprints[0].pads[1]);
+    const double middle = static_cast<double>(padPosition(board.footprints[0], board.footprints[0].pads[0]).x);
+    CHECK((beside.min().x + beside.max().x) / 2 - middle == Catch::Approx(5e6).margin(10));
+}
+
+TEST_CASE("Outlines with many holes become one polygon that covers the same", "[shape]") {
+    std::vector<CopperPiece> pieces;
+    // A grid of bars 10 x 10 mm with 16 windows, and an island in one of them.
+    for (int i = 0; i <= 4; ++i) {
+        const Coord at = fromMm(2.5 * i);
+        pieces.push_back({{{at, 0}, {at, fromMm(10)}}, fromMm(0.5), false});
+        pieces.push_back({{{0, at}, {fromMm(10), at}}, fromMm(0.5), false});
+    }
+    pieces.push_back({{{fromMm(1.25), fromMm(1.25)}}, fromMm(0.4), false});
+    const auto outlines = unitedOutlines(pieces);
+    REQUIRE(outlines.size() == 2);
+    const Shape shape = Shape::polygon([&] { std::vector<Vec2> v; for (Point p : outlines[0]) v.push_back(toVec(p)); return v; }());
+    for (int y = 0; y < 100; ++y) {
+        for (int x = 0; x < 100; ++x) {
+            const double mmX = 0.05 + 0.1 * x, mmY = 0.05 + 0.1 * y;
+            const auto onBar = [](double v) { const double off = std::abs(std::remainder(v, 2.5)); return off < 0.24 ? 1 : off > 0.26 ? 0 : 2; };
+            const int a = onBar(mmX), b = onBar(mmY);
+            if (a == 2 || b == 2) continue;
+            const Vec2 p{mmX * 1e6, mmY * 1e6};
+            CHECK((distance(shape, Shape::circle(p, 1)) <= 0) == (a == 1 || b == 1));
+        }
+    }
+    CHECK(unitedOutlines({}).empty());
 }
 
 TEST_CASE("A line over a name opens no bus group; a comma parts the names of one", "[schematic][kicad]") {

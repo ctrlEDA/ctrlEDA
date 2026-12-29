@@ -20,6 +20,17 @@ std::vector<Point> circleOutline(Point centre, Coord radius);
 // Every corner of a polygon rounded with `radius`, or with less where its sides are too short.
 std::vector<Point> roundedOutline(const std::vector<Point>& corners, Coord radius);
 
+// A piece of copper many of which make one shape: a polygon, filled or only its line, or a line that does not close
+// (a single point is a dot), drawn with a round pen of `width`.
+struct CopperPiece {
+    std::vector<Point> points;
+    Coord width = 0;
+    bool closed = true, filled = true;
+};
+// The pieces laid over each other as one: an outline for each part that hangs together, the largest first. A hole is
+// joined to the outside by a cut without width, so that each is a polygon by itself.
+std::vector<std::vector<Point>> unitedOutlines(const std::vector<CopperPiece>& pieces);
+
 struct OutlineSize {
     Point low, high;       // the box around it
     Coord width() const { return high.x - low.x; }
