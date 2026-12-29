@@ -8,6 +8,7 @@
 #include <optional>
 #include <stdexcept>
 
+#include "PadsBinary.h"
 #include "TextBoard.h"
 #include "ctrleda/io/TextBoards.h"
 
@@ -36,7 +37,7 @@ public:
     Pads(const std::string& text, TextBoard& into) : m_to(into), m_board(into.board) {
         split(text);
         const std::string& head = m_lines.empty() ? std::string() : m_lines[0].text;
-        if (head.rfind("!PADS-POWERPCB", 0) != 0) throw std::runtime_error("This is no board and no schematic of PADS, P-CAD or gEDA saved as text. PADS and P-CAD write one with File > Export or Save As, kind ASCII");
+        if (head.rfind("!PADS-POWERPCB", 0) != 0) throw std::runtime_error("This is no board and no schematic of PADS, and none P-CAD or gEDA saved as text. P-CAD writes one with File > Save As, kind ASCII");
         m_basic = head.find("BASIC") != std::string::npos;
         if (head.find("METRIC") != std::string::npos || head.find("-MM") != std::string::npos) m_unit = 1e6;
         else if (head.find("INCH") != std::string::npos) m_unit = 25.4e6;
@@ -489,9 +490,12 @@ private:
     }
 
     void decals() {
+        const double unit = m_unit;
         while (const Line* line = next()) {
             const std::vector<std::string> w = line->words;
             if (w.size() < 8 || !isNumber(w[4]) || !isNumber(w[5])) continue;
+            // Each footprint says whether it was drawn in millimetres or in mils, whatever the board is in.
+            if (!m_basic) m_unit = w[1] == "M" ? 1e6 : w[1] == "I" ? 25400 : unit;
             Footprint part;
             part.name = w[0];
             std::vector<std::pair<int, Piece>> copper;   // of a pin
@@ -579,6 +583,7 @@ private:
             for (const auto& pin : pins) order.push_back(pin.first);
             m_decals[part.name] = part;
         }
+        m_unit = unit;
     }
 
     // "NAME DECAL[:OTHER...] ..." and lines that start otherwise.
@@ -695,7 +700,8 @@ private:
                 before.reset(), centre.reset();
                 continue;
             }
-            if (!isNumber(w[0])) {
+            // Pins, "U1.3 R2.1", also of parts that are called by a number; a corner of a route has four numbers at least.
+            if (!routed || w.size() < 4 || !std::all_of(w.begin(), w.begin() + 4, isNumber)) {
                 before.reset(), centre.reset();
                 for (const std::string& word : w) {
                     const std::size_t dot = word.rfind('.');
@@ -703,7 +709,7 @@ private:
                 }
                 continue;
             }
-            if (!routed || w.size() < 4 || net <= 0) continue;
+            if (net <= 0) continue;
             const At here{{length(number(w, 0)), length(number(w, 1))}, whole(w, 2), number(w, 3)};
             const ViaKind* kind = nullptr;
             bool turn = false, left = false;
@@ -876,7 +882,8 @@ private:
 void importPadsBoard(const std::string& text, Board& board, KicadProjectReport* report) {
     intoBoard(board, report, [&](Board& made, KicadProjectReport* told) {
         TextBoard into(made, told);
-        Pads pads(asUtf8(text), into);
+        const std::string words = isPadsBinaryBoard(text) ? padsBoardAsText(text, [&](const std::string& note) { into.note(note); }) : std::string();
+        Pads pads(asUtf8(words.empty() ? text : words), into);
         pads.read();
         into.adopt();
         into.finish();

@@ -9,6 +9,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "PadsBinary.h"
 #include "TextBoard.h"
 #include "TextSheet.h"
 #include "ctrleda/core/SchEdit.h"
@@ -89,6 +90,7 @@ struct Gate {
     std::vector<std::string> decals;
     struct Pin { std::string number, name; char type = 'U'; };
     std::vector<Pin> pins;
+    bool connector = false;   // each of its pins is placed by itself
 };
 struct PartType {
     std::string name, category;
@@ -113,6 +115,7 @@ public:
             if (!line.empty() && line.back() == '\r') line.pop_back();
             m_lines.push_back(line);
         }
+        m_pulsonix = !m_lines.empty() && m_lines[0].find("PULSONIX") != std::string::npos;
     }
 
     Schematic read() {
@@ -173,6 +176,7 @@ private:
     std::map<std::string, std::vector<std::pair<std::string, std::string>>> m_supplies;   // of a reference
     std::set<std::string> m_bare;   // parts without a drawing
     int m_powers = 0;
+    bool m_pulsonix = false;
 
     void note(const std::string& words) {
         if (m_report && m_said.insert(words).second) m_report->notes.push_back(words);
@@ -297,7 +301,13 @@ private:
         made.name = head[0], made.code = static_cast<int>(numberAt(head, 11));
         const int attributes = static_cast<int>(numberAt(head, 7)), pieces = static_cast<int>(numberAt(head, 8)), pins = static_cast<int>(numberAt(head, 10));
         if (m_at < m_lines.size() && m_lines[m_at].rfind("TIMESTAMP", 0) == 0) ++m_at;
-        for (int i = 0; i < 2 && m_at < m_lines.size() && !m_lines[m_at].empty() && !startsWithNumbers(m_lines[m_at], 4) && wordsOf(m_lines[m_at])[0] != "OPEN" && wordsOf(m_lines[m_at])[0] != "CLOSED"; ++i) ++m_at;
+        // Two lines name the fonts, where there are some; what is drawn begins with a word and numbers, a pin with T and numbers.
+        const auto drawn = [&] {
+            const std::string& line = m_lines[m_at];
+            const std::size_t gap = line.find(' ');
+            return startsWithNumbers(line, 4) || (line[0] == 'T' && startsWithNumbers(line.substr(1), 4)) || (line[0] != '"' && gap != std::string::npos && startsWithNumbers(line.substr(gap), 3));
+        };
+        for (int i = 0; i < 2 && m_at < m_lines.size() && !m_lines[m_at].empty() && !drawn(); ++i) ++m_at;
         for (int i = 0; i < attributes && m_at + 1 < m_lines.size() && startsWithNumbers(m_lines[m_at], 5); ++i) m_at += 2;
         for (int i = 0; i < pieces && m_at < m_lines.size(); ++i) if (!piece(made.drawing)) break;
         // Words of the drawing, up to the pins.
@@ -325,6 +335,7 @@ private:
             const std::string& key = words[0];
             if (key == "GATE" || key == "CONN") {
                 Gate gate;
+                gate.connector = key == "CONN";
                 const int decals = static_cast<int>(numberAt(words, 1)), pins = static_cast<int>(numberAt(words, 2));
                 ++m_at;
                 for (int i = 0; i < decals && m_at < m_lines.size() && !m_lines[m_at].empty(); ++i) gate.decals.push_back(wordsOf(m_lines[m_at++])[0]);
@@ -449,7 +460,7 @@ private:
             if (def.gates.size() > 1 && suffix.size() == 1 && std::isalpha(static_cast<unsigned char>(suffix[0]))) {
                 gate = static_cast<std::size_t>(std::toupper(static_cast<unsigned char>(suffix[0])) - 'A'), unit = static_cast<int>(gate) + 1;
                 reference = reference.substr(0, dash);
-            } else if ((def.category == "CN" || def.category == "CON") && isNumber(suffix)) {
+            } else if ((def.category == "CN" || def.category == "CON" || (!def.gates.empty() && def.gates[0].connector)) && isNumber(suffix)) {
                 single = suffix, reference = reference.substr(0, dash);
             }
         }
@@ -458,9 +469,10 @@ private:
         const std::size_t variant = head.size() >= 3 ? static_cast<std::size_t>(std::max(0.0, numberAt(head, head.size() - 2))) : 0;
         std::string drawn = own && !own->decals.empty() ? own->decals[variant < own->decals.size() ? variant : 0] : def.variants.empty() ? "" : def.variants[variant < def.variants.size() ? variant : 0].first;
         auto decal = m_decals.find(drawn);
-        // Pulsonix names one drawing of a part and places another of its kind (RESB-H, RESB-V): the code says which.
+        // The last number says what of the part is not shown: 1 its reference, 2 its type, 8 the names of its pins, 16 their
+        // numbers. Pulsonix names one drawing of a part and places another of its kind (RESB-H, RESB-V): the number says which.
         const int code = static_cast<int>(numberAt(head, head.size() - 1));
-        if (own && (decal == m_decals.end() || decal->second.code != code)) {
+        if (own && (decal == m_decals.end() || (m_pulsonix && decal->second.code != code))) {
             const std::string kind = drawn.substr(0, drawn.find_first_of("-_"));
             for (auto one = m_decals.begin(); one != m_decals.end(); ++one) {
                 if (one->second.code == code && one->second.pins.size() == own->pins.size() && one->first.substr(0, one->first.find_first_of("-_")) == kind) { decal = one; break; }
@@ -524,7 +536,11 @@ private:
             if (key == "ref-des") stand(one, referenceText(placed), usual.reference, placed.referenceShift, placed.hideReference);
             else if (key == (value.empty() ? "part-type" : "value")) stand(one, placed.value, usual.value, placed.valueShift, placed.hideValue), valued = true;
         }
-        if (!valued && !value.empty()) for (const Shown& one : shown) if (lowerCase(one.name) == "part-type") stand(one, placed.value, usual.value, placed.valueShift, placed.hideValue);
+        if (code & 1) placed.hideReference = true;
+        if ((code & 2) && (!valued || value.empty())) placed.hideValue = true;
+        placed.symbol.hidePinNames = placed.symbol.hidePinNames || (code & 8) != 0;
+        placed.symbol.hidePinNumbers = (code & 16) != 0;
+        if (!valued && !value.empty() && !(code & 2)) for (const Shown& one : shown) if (lowerCase(one.name) == "part-type") stand(one, placed.value, usual.value, placed.valueShift, placed.hideValue);
         if (!def.supplies.empty()) m_supplies[reference] = def.supplies;
         page().sheet.symbols.push_back(placed);
     }
@@ -684,10 +700,11 @@ private:
 
 }  // namespace
 
-bool isPadsSchematic(const std::string& text) { return text.rfind("*PADS-LOGIC", 0) == 0 || text.rfind("*PADS-POWERLOGIC", 0) == 0 || text.rfind("*POWERLOGIC", 0) == 0; }
+bool isPadsSchematic(const std::string& text) { return isPadsBinarySchematic(text) || text.rfind("*PADS-LOGIC", 0) == 0 || text.rfind("*PADS-POWERLOGIC", 0) == 0 || text.rfind("*POWERLOGIC", 0) == 0; }
 
 Schematic importPadsSchematic(const std::string& text, KicadProjectReport* report) {
     if (!isPadsSchematic(text)) throw std::runtime_error("This is no schematic of PADS Logic saved as ASCII");
+    if (isPadsBinarySchematic(text)) return Reader(asUtf8(padsSchematicAsText(text)), report).read();
     const bool central = text.substr(0, 100).find("CP1250") != std::string::npos;
     return Reader(central ? fromCentralEurope(text) : asUtf8(text), report).read();
 }

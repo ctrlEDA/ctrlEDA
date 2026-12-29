@@ -55,7 +55,7 @@ void printUsage(std::ostream& out) {
         << "                            (.kicad_pro .pro .kicad_sch .sch .kicad_pcb), Altium Designer (.PrjPcb .PcbDoc\n"
         << "                            .SchDoc), EAGLE (.brd .sch), Allegro (.brd), OrCAD Capture (.dsn),\n"
         << "                            DipTrace (.dip .dch), CADSTAR (.cpa .csa), EasyEDA (.json .epro .epro2 .zip),\n"
-        << "                            or what PADS, P-CAD and gEDA keep as text (.asc .txt .pcb .sch); --board names\n"
+        << "                            PADS (.pcb .sch .asc .txt), or what P-CAD and gEDA keep as text (.pcb .sch); --board names\n"
         << "                            one of several boards in a project of EasyEDA Pro. import-kicad is the same.\n"
         << "  ctrleda-cli footprint-graphics <folder or file>... --into <library.ctrllib>\n"
         << "                            Give the footprints of a library their silkscreen, fabrication outline,\n"

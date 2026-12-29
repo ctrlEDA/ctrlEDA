@@ -1657,8 +1657,8 @@ struct Server::Impl {
                 return result;
             }});
 
-        add("text_board_import", {"Bring a project over that PADS (.asc, .txt: PADS ASCII of Layout and Logic), P-CAD (.pcb, .sch saved as "
-                                  "ASCII) or gEDA (.pcb, .sch) keeps as text: a board, a schematic, or both when they have the same name "
+        add("text_board_import", {"Bring a project over of PADS (.pcb of Layout, .sch of Logic, or their ASCII: .asc, .txt), of P-CAD (.pcb, "
+                                  ".sch saved as ASCII) or of gEDA (.pcb, .sch): a board, a schematic, or both when they have the same name "
                                   "in one folder; which program it is, the file says. Replaces the current board. Returns what came "
                                   "over and notes on what was left behind.",
             {{"path", str("Path of the board or the schematic")}}, {"path"}, true, [this](const json& args) {

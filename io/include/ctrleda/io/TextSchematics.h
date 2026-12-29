@@ -22,7 +22,7 @@ bool isGedaSchematic(const std::string& text);
 core::Schematic importPcadSchematic(const std::string& text, KicadProjectReport* report = nullptr);
 bool isPcadSchematic(const std::string& text);
 
-// PADS Logic: File, Export, "PADS ASCII" (.txt, .asc), versions 5 to VX, also what Pulsonix writes so. Its nets are
+// PADS Logic: its own file (.sch), or File, Export, "PADS ASCII" (.txt, .asc), versions 5 to VX, also what Pulsonix writes so. Its nets are
 // compared with the pins the file lists for each of them.
 core::Schematic importPadsSchematic(const std::string& text, KicadProjectReport* report = nullptr);
 bool isPadsSchematic(const std::string& text);

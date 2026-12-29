@@ -903,7 +903,7 @@ void MainWindow::buildActions() {
     QMenu* fromOthers = import->addMenu(QStringLiteral("PADS, P-CAD, gEDA"));
     add(fromOthers, nullptr, "import", QT_TR_NOOP("Import a Project of PADS, P-CAD or gEDA..."), {}, [this] {
         if (!confirmDiscard()) return;
-        const QString path = QFileDialog::getOpenFileName(this, tr("Import a Project of PADS, P-CAD or gEDA"), startFolder(), tr("Boards and schematics saved as text by PADS, P-CAD and gEDA (*.asc *.txt *.pcb *.sch)"));
+        const QString path = QFileDialog::getOpenFileName(this, tr("Import a Project of PADS, P-CAD or gEDA"), startFolder(), tr("Boards and schematics of PADS, and those P-CAD and gEDA saved as text (*.pcb *.sch *.asc *.txt)"));
         if (!path.isEmpty()) importKicadProject(path);
     });
     QMenu* fromAllegro = import->addMenu(QStringLiteral("Allegro, OrCAD"));
@@ -5005,7 +5005,7 @@ static bool isCadenceFile(const QString& path) {
     return ending == QStringLiteral("brd") ? io::isAllegroBoard(head.toStdString()) : head.startsWith("\xD0\xCF\x11\xE0") && io::isOrcadSchematic((head + look.readAll()).toStdString());
 }
 
-// A board PADS, P-CAD or gEDA saved as text; other programs use the same endings for other things.
+// A board or a schematic of PADS, or one P-CAD or gEDA saved as text; other programs use the same endings for other things.
 static bool isTextBoardFile(const QString& path) {
     QFile look(path);
     return look.open(QIODevice::ReadOnly) && io::isTextBoard(look.read(4000).toStdString());

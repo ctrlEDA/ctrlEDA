@@ -169,7 +169,7 @@ void readGeda(const std::string& text, TextBoard& to) {
     const std::vector<Item> items = Reader(text).all();
     const Item* head = nullptr;
     for (const Item& item : items) if (item.name == "PCB") head = &item;
-    if (!head) throw std::runtime_error("This is no board and no schematic of PADS, P-CAD or gEDA saved as text. PADS and P-CAD write one with File > Export or Save As, kind ASCII");
+    if (!head) throw std::runtime_error("This is no board and no schematic of PADS, and none P-CAD or gEDA saved as text. P-CAD writes one with File > Save As, kind ASCII");
 
     // Layers: a group of them makes one copper layer; the group with "c" is the front, with "s" the back.
     std::map<int, std::string> names;
