@@ -38,6 +38,8 @@ private:
     QTableWidget* m_classes = nullptr;
     QTableWidget* m_checks = nullptr;
     std::map<std::pair<std::string, std::string>, ctrleda::core::Severity> m_pinPairs;   // Rules::pinPairs
+    QTableWidget* m_partClasses = nullptr;
+    class QCheckBox* m_sheetClasses = nullptr;
     RulesPage* m_custom = nullptr;
     QTableWidget* m_stack = nullptr;
     ctrleda::core::Rules m_before;

@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -94,6 +95,10 @@ const CustomRules& customRulesOf(const Board& board);
 // A piece of copper, a pad of the board as an item to ask rules about.
 RuleItem ruleItem(const CopperItem& item);
 RuleItem padItem(const Board& board, const Footprint& footprint, const Pad& pad);
+// The classes of parts a footprint of the board is in: those the schematic gives it and those of Rules::partClasses.
+std::set<std::string> partClassesOf(const Board& board, int footprint);
+// What is wrong with the condition of a class of parts; empty when it can be read.
+std::string partClassProblem(const PartClass& partClass);
 // One rule as text, from what the window for rules asks for.
 // A text of rules with those that cannot be read turned into remarks; `left` gets what is wrong with each of them.
 std::string readableRules(const std::string& text, std::vector<std::string>* left = nullptr);

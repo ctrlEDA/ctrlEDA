@@ -57,6 +57,11 @@ struct SymbolGraphic {
     // Text (a label inside a symbol, such as the blocks of a manufacturer's block diagram): what is written,
     // centred on a and always upright; radius is the height of its letters.
     std::string text;
+    // A rectangle or a polygon on a sheet that is a rule area: the nets in it are of this net class, its parts of these
+    // classes of parts, and with notPlaced they are not fitted. See Directives.h.
+    bool area = false;
+    std::string netClass, partClass;
+    bool notPlaced = false;
 };
 
 // The points that say how much room a drawing takes and that move with it: the corners of a polygon, the
@@ -147,6 +152,8 @@ struct SchText {
     Coord size = 1'800'000;  // height of the letters
     int rotation = 0;        // 0 or 90 degrees
     bool bold = false, italic = false;
+    // It names the net class of the wire or the pin it stands on (KiCad's directive label).
+    bool directive = false;
 };
 // The lines of a note, and how far below each other they are written, in heights of the letters. The place of the
 // note is the start of the baseline of its first line.

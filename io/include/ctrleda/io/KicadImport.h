@@ -1,6 +1,7 @@
 #pragma once
 
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -45,11 +46,13 @@ struct NetlistComponent {
     std::string footprint;  // name in the library, without KiCad's "Library:" prefix
     bool doNotPlace = false;
     std::map<std::string, std::string> fields;  // lower-case names: mpn, manufacturer, ...
+    std::set<std::string> partClasses;
 };
 
 struct NetlistNet {
     std::string name;
     std::vector<std::pair<std::string, std::string>> pins;  // reference, pad name
+    std::string netClass;  // the class the schematic gives it
 };
 
 struct Netlist {

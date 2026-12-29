@@ -300,6 +300,7 @@ json footprintJson(const Footprint& footprint, const Board* board, ModelTable* t
     if (footprint.maskBridges) result["mask_bridges"] = true;
     if (!footprint.jumpers.empty()) result["jumpers"] = footprint.jumpers;
     if (footprint.sameNamesJoined) result["same_names_joined"] = true;
+    if (!footprint.partClasses.empty()) result["part_classes"] = footprint.partClasses;
     if (footprint.mounting != core::Mounting::Unsaid) result["mounting"] = footprint.mounting == core::Mounting::Surface ? "surface" : "through_hole";
     if (footprint.silk != SilkShown::All) result["silkscreen"] = footprint.silk == SilkShown::None ? "none" : "no_texts";
     if (!footprint.fields.empty()) result["fields"] = footprint.fields;
@@ -362,6 +363,7 @@ Footprint footprintFrom(const json& j, Board* board, const ModelTable* table = n
     footprint.maskBridges = j.value("mask_bridges", false);
     if (j.contains("jumpers")) footprint.jumpers = j["jumpers"].get<std::vector<std::vector<std::string>>>();
     footprint.sameNamesJoined = j.value("same_names_joined", false);
+    footprint.partClasses = j.value("part_classes", std::set<std::string>{});
     if (const std::string mounting = j.value("mounting", std::string()); !mounting.empty()) footprint.mounting = mounting == "surface" ? core::Mounting::Surface : core::Mounting::ThroughHole;
     if (j.contains("fields")) footprint.fields = j["fields"].get<std::map<std::string, std::string>>();
     if (j.contains("schematic_fields")) footprint.schematicFields = j["schematic_fields"].get<std::set<std::string>>();
@@ -798,6 +800,7 @@ json schematicJson(const Schematic& schematic) {
         if (text.rotation != 0) entry["rotation"] = text.rotation;
         if (text.bold) entry["bold"] = true;
         if (text.italic) entry["italic"] = true;
+        if (text.directive) entry["net_class"] = true;
         texts.push_back(entry);
     }
     json noConnects = json::array();
@@ -829,6 +832,12 @@ json schematicJson(const Schematic& schematic) {
             if (drawing.kind == SymbolGraphic::Kind::Circle || drawing.kind == SymbolGraphic::Kind::Arc) entry["radius"] = drawing.radius;
             lookToJson(drawing.width, drawing.colour, drawing.stroke, entry);
             if (drawing.filled) entry["filled"] = true;
+            if (drawing.area) {
+                entry["area"] = json::object();
+                if (!drawing.netClass.empty()) entry["area"]["net_class"] = drawing.netClass;
+                if (!drawing.partClass.empty()) entry["area"]["part_class"] = drawing.partClass;
+                if (drawing.notPlaced) entry["area"]["do_not_place"] = true;
+            }
             drawings.push_back(entry);
         }
         result["drawings"] = drawings;
@@ -920,6 +929,10 @@ Schematic schematicFrom(const json& j) {
         drawing.radius = entry.value("radius", Coord{0});
         lookFromJson(entry, drawing.width, drawing.colour, drawing.stroke);
         drawing.filled = entry.value("filled", false);
+        if (entry.contains("area") && entry["area"].is_object()) {
+            drawing.area = true, drawing.netClass = entry["area"].value("net_class", std::string()), drawing.partClass = entry["area"].value("part_class", std::string());
+            drawing.notPlaced = entry["area"].value("do_not_place", false);
+        }
         schematic.drawings.push_back(drawing);
     }
     for (const json& label : j.value("labels", json::array())) {
@@ -978,6 +991,7 @@ Schematic schematicFrom(const json& j) {
         note.size = text.value("size", note.size);
         note.rotation = text.value("rotation", 0);
         note.bold = text.value("bold", false), note.italic = text.value("italic", false);
+        note.directive = text.value("net_class", false);
         schematic.texts.push_back(note);
     }
     if (j.contains("bus_aliases") && j["bus_aliases"].is_object()) {
@@ -1220,10 +1234,19 @@ std::string writeBoard(const Board& board) {
         j["rules"]["severity"] = severity;
     }
     for (const auto& [pair, weight] : board.rules.pinPairs) j["rules"]["pin_pairs"].push_back({pair.first, pair.second, severityName(weight)});
+    for (const core::PartClass& one : board.rules.partClasses) {
+        json entry = {{"name", one.name}};
+        for (const auto& [key, text] : {std::pair<const char*, const std::string*>{"references", &one.references}, {"footprint", &one.footprint}, {"side", &one.side}, {"rotation", &one.rotation}, {"sheet", &one.sheet}, {"field", &one.field}, {"condition", &one.condition}}) {
+            if (!text->empty()) entry[key] = *text;
+        }
+        j["rules"]["part_classes"].push_back(entry);
+    }
+    if (board.rules.sheetsAreClasses) j["rules"]["sheets_are_part_classes"] = true;
     j["nets"] = json::array();
     for (std::size_t i = 1; i < board.nets.size(); ++i) {
         json net = {{"name", board.nets[i].name}};
         if (board.nets[i].trackWidth > 0) net["track_width"] = board.nets[i].trackWidth;
+        if (!board.nets[i].netClass.empty()) net["class"] = board.nets[i].netClass;
         j["nets"].push_back(net);
     }
     j["footprints"] = json::array();
@@ -1584,6 +1607,12 @@ Board readBoard(const std::string& text) {
             for (const json& entry : r.value("excluded", json::array())) {
                 if (entry.contains("type") && entry.contains("at")) rules.excluded.push_back({entry["type"].get<std::string>(), toPoint(entry["at"]), entry.value("sheet", std::string())});
             }
+            for (const json& entry : r.value("part_classes", json::array())) {
+                if (!entry.is_object()) continue;
+                const auto of = [&](const char* key) { return entry.value(key, std::string()); };
+                rules.partClasses.push_back({of("name"), of("references"), of("footprint"), of("side"), of("rotation"), of("sheet"), of("field"), of("condition")});
+            }
+            rules.sheetsAreClasses = r.value("sheets_are_part_classes", false);
             for (const json& pair : r.value("pin_pairs", json::array())) {
                 if (!pair.is_array() || pair.size() != 3 || !pair[0].is_string() || !pair[1].is_string() || !pair[2].is_string()) continue;
                 core::setPinPairWeight(rules.pinPairs, core::pinTypeFromName(pair[0].get<std::string>()), core::pinTypeFromName(pair[1].get<std::string>()), parseSeverity(pair[2].get<std::string>()));
@@ -1597,6 +1626,7 @@ Board readBoard(const std::string& text) {
         for (const json& net : j.value("nets", json::array())) {
             const int index = board.addNet(net.at("name").get<std::string>());
             board.nets[index].trackWidth = net.value("track_width", Coord{0});
+            board.nets[index].netClass = net.value("class", std::string());
         }
         for (const json& footprint : j.value("footprints", json::array())) {
             board.footprints.push_back(footprintFrom(footprint, &board, &table));

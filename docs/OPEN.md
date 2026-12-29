@@ -62,7 +62,7 @@ One list of what is missing, limited or unverified in ctrlEDA. Every item has a 
 | Mark | Size | What |
 | --- | --- | --- |
 | C-01 | S | Compared on the test boards and schematics of KiCad (47 boards, 37 schematics, 23 netlists) with what its tests expect, not with KiCad running. The nets agree in all 22 netlists its tests use. What differs on purpose: pours are always poured anew, not taken as they are stored in the file; one finding is told for a place or a pair, KiCad tells some twice; texts in copper are strokes. |
-| C-02 | M | Component classes, jobsets, net class directives on the sheet, net chains and the conditions of rules that ask for them, tuning profiles. |
+| C-02 | M | Jobsets, net chains and the conditions of rules that ask for them, tuning profiles. |
 | C-03 | M | Libraries from a database or over HTTP. |
 | C-04 | S | Ellipses, polar grids, export to older versions of KiCad. |
 | C-05 | M | Dielectrics that depend on the frequency, a Smith chart. |

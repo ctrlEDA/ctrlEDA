@@ -1,4 +1,5 @@
 #include "ctrleda/core/SchCheck.h"
+#include "ctrleda/core/Directives.h"
 #include "ctrleda/core/PinSwap.h"
 
 #include "ctrleda/core/SchEdit.h"
@@ -7,6 +8,7 @@
 #include <cctype>
 #include <functional>
 #include <set>
+#include <sstream>
 
 namespace ctrleda::core {
 
@@ -444,6 +446,8 @@ const std::vector<SchCheckType>& schematicCheckTypes() {
         {"bus_no_shared", "Two names of one bus share no net", Severity::Error},
         {"alias_conflict", "A bus alias means something else on another sheet", Severity::Error},
         {"field_spaces", "The name of a field begins or ends with a space", Severity::Warning},
+        {"class_unknown", "The schematic names a net class the board does not have", Severity::Error},
+        {"directive_loose", "A net class written on the sheet stands on no wire", Severity::Warning},
         {"text_variable", "A note has a variable nothing gives a value", Severity::Error},
         {"stacked_pin", "The number of a pin cannot be read", Severity::Warning},
         {"symbol_changed", "A symbol differs from the one in the library", Severity::Ignore},
@@ -468,6 +472,19 @@ std::vector<SchProblem> checkSchematicOf(const Board& board, const SchLibrary& l
     std::vector<SchProblem> all = findSchematicNets(board.schematic).problems, kept;
     const auto append = [&](std::vector<SchProblem> next) { all.insert(all.end(), std::make_move_iterator(next.begin()), std::make_move_iterator(next.end())); };
     append(offGridPins(board.schematic));
+    {
+        const Directives says = directivesOf(board.schematic);
+        append(says.problems);
+        std::set<std::string> told;
+        for (const auto& [net, classes] : says.netClasses) {
+            std::istringstream list(classes);
+            for (std::string netClass; std::getline(list, netClass, ',');) {
+                netClass.erase(0, netClass.find_first_not_of(' '));
+                if (std::any_of(board.rules.classes.begin(), board.rules.classes.end(), [&](const NetClass& one) { return one.name == netClass; }) || !told.insert(netClass).second) continue;
+                all.push_back({"class_unknown", "the net " + net + " is of the class " + netClass + ", which the board does not have", {}, {}});
+            }
+        }
+    }
     // Outputs together, where the rules say something else of them: those the rules leave as they are stay findings.
     if (std::any_of(board.rules.pinPairs.begin(), board.rules.pinPairs.end(), [](const auto& pair) { return drives(pinTypeFromName(pair.first.first)) && drives(pinTypeFromName(pair.first.second)); })) {
         std::map<std::pair<std::string, std::string>, PinType> types;

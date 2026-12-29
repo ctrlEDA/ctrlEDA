@@ -568,6 +568,11 @@ bool editText(QWidget* parent, ctrleda::mcp::Session& session, Schematic& sheet,
     italic->setChecked(note.italic);
     general->addRow(bold);
     general->addRow(italic);
+    auto* directive = new QCheckBox(tr("Net class of the wire it stands on"), &window.dialog);
+    directive->setObjectName(QStringLiteral("directive"));
+    directive->setChecked(note.directive);
+    directive->setToolTip(tr("The text is the name of a net class of the board: the net of the wire or the pin at the beginning of the text is of this class."));
+    general->addRow(directive);
     general->addRow(tr("X"), x);
     general->addRow(tr("Y"), y);
     if (!window.run() || content->toPlainText().trimmed().isEmpty()) {
@@ -579,6 +584,7 @@ bool editText(QWidget* parent, ctrleda::mcp::Session& session, Schematic& sheet,
     changed.size = fromMm(size->value());
     changed.bold = bold->isChecked();
     changed.italic = italic->isChecked();
+    changed.directive = directive->isChecked();
     changed.rotation = upright->isChecked() ? 90 : 0;
     changed.at = {fromMm(x->value()), fromMm(y->value())};
     session.notify();
@@ -775,6 +781,30 @@ bool editSheetDrawing(QWidget* parent, ctrleda::mcp::Session& session, Schematic
     general->addRow(tr("Width"), width);
     general->addRow(tr("Colour"), colourRow);
     general->addRow(filled);
+    // A closed shape can be a rule area.
+    const bool closed = drawing.kind == SymbolGraphic::Kind::Rect || drawing.kind == SymbolGraphic::Kind::Polygon;
+    QFormLayout* rules = window.page(tr("Rule Area"));
+    auto* area = new QCheckBox(tr("It says something of what is in it"), &window.dialog);
+    area->setObjectName(QStringLiteral("area"));
+    area->setChecked(drawing.area), area->setEnabled(closed);
+    auto* netClass = new QComboBox(&window.dialog);
+    netClass->setObjectName(QStringLiteral("areaNetClass"));
+    netClass->setEditable(true);
+    netClass->addItem(QString());
+    for (const NetClass& one : session.board.rules.classes) netClass->addItem(text(one.name));
+    netClass->setCurrentText(text(drawing.netClass));
+    auto* partClass = new QLineEdit(text(drawing.partClass), &window.dialog);
+    partClass->setObjectName(QStringLiteral("areaPartClass"));
+    auto* notPlaced = new QCheckBox(tr("Do not place its parts"), &window.dialog);
+    notPlaced->setObjectName(QStringLiteral("areaNotPlaced"));
+    notPlaced->setChecked(drawing.notPlaced);
+    rules->addRow(area);
+    rules->addRow(tr("Net class of its nets"), netClass);
+    rules->addRow(tr("Class of its parts"), partClass);
+    rules->addRow(notPlaced);
+    const auto allow = [=] { for (QWidget* one : std::initializer_list<QWidget*>{netClass, partClass, notPlaced}) one->setEnabled(area->isChecked()); };
+    QObject::connect(area, &QCheckBox::toggled, &window.dialog, allow);
+    allow();
     if (!window.run()) {
         return false;
     }
@@ -784,6 +814,10 @@ bool editSheetDrawing(QWidget* parent, ctrleda::mcp::Session& session, Schematic
     changed.stroke = static_cast<SymbolGraphic::Stroke>(stroke->currentData().toInt());
     changed.width = fromMm(width->value()) == fromMm(0.2) ? 0 : fromMm(width->value());
     changed.filled = filled->isEnabled() && filled->isChecked();
+    changed.area = area->isChecked();
+    changed.netClass = changed.area ? netClass->currentText().trimmed().toStdString() : std::string();
+    changed.partClass = changed.area ? partClass->text().trimmed().toStdString() : std::string();
+    changed.notPlaced = changed.area && notPlaced->isChecked();
     session.notify();
     return true;
 }

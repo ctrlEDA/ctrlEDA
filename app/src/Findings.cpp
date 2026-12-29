@@ -216,6 +216,8 @@ const char* const kSentences[] = {
     QT_TRANSLATE_NOOP("Findings", "a net marked as left open joins %1"),
     QT_TRANSLATE_NOOP("Findings", "the supply symbol %1 is on no wire and no pin"),
     QT_TRANSLATE_NOOP("Findings", "the net name %1 leads to no pin"),
+    QT_TRANSLATE_NOOP("Findings", "the net %1 is of the class %2, which the board does not have"),
+    QT_TRANSLATE_NOOP("Findings", "the net class %1 stands on no wire"),
     QT_TRANSLATE_NOOP("Findings", "the net name %1 is on no pin of its sheet"),
     QT_TRANSLATE_NOOP("Findings", "pins %1 on one spot are not connected"),
     QT_TRANSLATE_NOOP("Findings", "the supply %1 is of its sheet only here but global elsewhere"),

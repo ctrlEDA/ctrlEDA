@@ -208,7 +208,7 @@ private:
             }
             static const std::set<std::string> known = {"intersectscourtyard", "insidecourtyard", "intersectsfrontcourtyard", "insidefrontcourtyard", "intersectsbackcourtyard",
                 "insidebackcourtyard", "intersectsarea", "insidearea", "enclosedbyarea", "memberof", "memberofgroup", "memberoffootprint", "memberofsheet", "existsonlayer", "isplated",
-                "intersectskeepout", "isstackedvia", "memberofsheetorchildren", "indiffpair", "iscoupleddiffpair", "isblindburiedvia", "isblindvia", "isburiedvia", "ismicrovia", "hasnetclass", "hasexactnetclass", "getfield", "fromto"};
+                "intersectskeepout", "isstackedvia", "memberofsheetorchildren", "indiffpair", "iscoupleddiffpair", "isblindburiedvia", "isblindvia", "isburiedvia", "ismicrovia", "hasnetclass", "hascomponentclass", "hasexactnetclass", "getfield", "fromto"};
             if (!known.count(lower(test.name))) fail("there is no function " + test.name);
             return test;
         }
@@ -243,6 +243,11 @@ Value property(const Board& board, const RuleItem& item, const std::string& give
     const Track* track = item.kind == Kind::Track ? &board.tracks[static_cast<std::size_t>(item.index)] : nullptr;
     const Zone* zone = item.kind == Kind::Zone ? &board.zones[static_cast<std::size_t>(item.index)] : nullptr;
     const auto length = [](Coord c) { return Value::of(static_cast<double>(c)); };
+    if (name == "component_class" || name == "componentclass") {
+        std::string all;
+        if (footprint) for (const std::string& one : partClassesOf(board, item.index)) all += (all.empty() ? "" : ",") + one;
+        return Value::of(all);
+    }
     if (name == "type") {
         switch (item.kind) {
             case Kind::Track: return Value::of(std::string(track && track->drawing ? "Graphic" : track && track->bow != 0 ? "Arc" : "Track"));
@@ -412,9 +417,15 @@ Value call(const Asked& asked, const RuleTest& test, const RuleItem& item, const
     }
     if (name == "hasnetclass" || name == "hasexactnetclass") {
         const Value is = property(board, item, "NetClass");
-        return Value::of(is.known && matchesPattern(is.text, first));
+        return Value::of(is.known && (name == "hasnetclass" ? board.inClass(item.net, first) : matchesPattern(is.text, first)));
     }
     if (name == "getfield") return property(board, item, first);
+    if (name == "hascomponentclass") {
+        const Footprint* footprint = footprintOf(board, item);
+        if (!footprint) return Value::of(false);
+        const std::set<std::string> classes = partClassesOf(board, item.index);
+        return Value::of(std::any_of(classes.begin(), classes.end(), [&](const std::string& one) { return matchesPattern(one, first); }));
+    }
     if (name == "existsonlayer") {
         const int layer = board.findLayer(first);
         if (item.kind == RuleItem::Kind::Via) return Value::of(layer >= 0 && viaOnLayer(board, board.vias[static_cast<std::size_t>(item.index)], layer));
@@ -806,6 +817,69 @@ const RuleConstraint* CustomRules::find(const Board& board, const std::string& t
 }
 
 bool CustomRules::holds(const Board& board, const std::string& test, const RuleItem& a) { return worked({board, &a, nullptr, a.layer}, TestReader(test).read()).truth(); }
+
+std::set<std::string> partClassesOf(const Board& board, int index) {
+    const Footprint& footprint = board.footprints[static_cast<std::size_t>(index)];
+    std::set<std::string> classes = footprint.partClasses;
+    if (board.rules.partClasses.empty() && !board.rules.sheetsAreClasses) return classes;
+    thread_local int depth = 0;   // a condition that asks for a class itself
+    if (depth > 0) return classes;
+    struct Deeper { Deeper() { ++depth; } ~Deeper() { --depth; } } deeper;
+    RuleItem item;
+    item.kind = RuleItem::Kind::Footprint, item.index = index, item.layer = footprint.side == Side::Back ? board.copperLayers - 1 : 0;
+    item.shape = Shape::circle(toVec(footprint.position), 0);
+    const auto trimmed = [](const std::string& text) {
+        const std::size_t from = text.find_first_not_of(" \t"), to = text.find_last_not_of(" \t");
+        return from == std::string::npos ? std::string() : text.substr(from, to - from + 1);
+    };
+    std::optional<std::string> sheet;
+    const auto sheetName = [&]() -> const std::string& {
+        if (!sheet) sheet.emplace(), sheetsOf(board.schematic, "", footprint.reference, *sheet);
+        return *sheet;
+    };
+    for (const PartClass& one : board.rules.partClasses) {
+        if (one.name.empty() || classes.count(one.name)) continue;
+        if (!one.references.empty()) {
+            bool named = false;
+            for (std::size_t from = 0; from <= one.references.size() && !named;) {
+                const std::size_t to = std::min(one.references.find(',', from), one.references.size());
+                named = matchesPattern(footprint.reference, trimmed(one.references.substr(from, to - from)));
+                from = to + 1;
+            }
+            if (!named) continue;
+        }
+        if (!one.footprint.empty() && !matchesPattern(footprint.name, one.footprint)) continue;
+        if (!one.side.empty() && (one.side == "back") != (footprint.side == Side::Back)) continue;
+        if (!one.rotation.empty() && std::abs(std::remainder(footprint.rotation - std::strtod(one.rotation.c_str(), nullptr), 360.0)) > 1e-6) continue;
+        if (!one.sheet.empty() && !matchesPattern(sheetName(), one.sheet)) continue;
+        if (!one.field.empty()) {
+            const std::size_t is = one.field.find('=');
+            const Value held = property(board, item, trimmed(one.field.substr(0, is)));
+            if (!held.known || !matchesPattern(held.isText ? held.text : std::string(), is == std::string::npos ? "*" : trimmed(one.field.substr(is + 1)))) continue;
+        }
+        if (!one.condition.empty()) {
+            try {
+                if (!CustomRules::holds(board, one.condition, item)) continue;
+            } catch (const std::exception&) {
+                continue;   // partClassProblem() says so
+            }
+        }
+        classes.insert(one.name);
+    }
+    if (board.rules.sheetsAreClasses && !sheetName().empty()) classes.insert(sheetName());
+    return classes;
+}
+
+std::string partClassProblem(const PartClass& partClass) {
+    if (partClass.name.empty()) return "a class of parts has no name";
+    if (partClass.condition.empty()) return {};
+    try {
+        TestReader(partClass.condition).read();
+    } catch (const std::exception& wrong) {
+        return partClass.name + ": " + wrong.what();
+    }
+    return {};
+}
 
 namespace {
 
