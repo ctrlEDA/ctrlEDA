@@ -428,6 +428,43 @@ BundleWay attempt(const Board& board, int layer, const std::vector<BundleLane>& 
         }
         return merged;
     };
+    if (!options.drawn.empty()) {
+        // As one broad track along the line of the hand.
+        const Board merged = asOne();
+        const Coord fat = static_cast<Coord>(2 * half + laneWidth(board, lanes.front().net, layer));
+        std::vector<std::vector<Point>> along;
+        for (const Close& close : closes) {
+            for (const double tolerance : {1.0, 2.0, 4.0}) {
+                for (const double room : {0.4142 * half + 20'000, half + 20'000}) {
+                    const Vec2 turn = plus(zero, out, open.length + room), goal = landing ? plus(close.zero, close.in, -(close.fan.length + room)) : toVec(to);
+                    // What of the line lies before the tracks are together, or after they open again, says nothing.
+                    std::vector<Point> drawn = options.drawn;
+                    while (!drawn.empty() && dot({static_cast<double>(drawn.front().x) - turn.x, static_cast<double>(drawn.front().y) - turn.y}, out) < 0) drawn.erase(drawn.begin());
+                    while (landing && !drawn.empty() && dot({static_cast<double>(drawn.back().x) - goal.x, static_cast<double>(drawn.back().y) - goal.y}, close.in) > 0) drawn.pop_back();
+                    HandOptions by;
+                    by.before = out, by.width = fat, by.landing = landing;
+                    if (landing) by.endAxis = close.in, by.endHalf = half;
+                    const HandWay hand = scribbleWay(merged, lanes.front().net, layer, rounded(turn), drawn, rounded(goal), std::max(options.tolerance, half / 2) * tolerance, by);
+                    if (hand.points.size() < 2 || (landing && !hand.clear)) continue;
+                    std::vector<Vec2> axis{zero};
+                    for (Point p : hand.points) {
+                        const Vec2 v = toVec(p);
+                        if (std::hypot(v.x - axis.back().x, v.y - axis.back().y) < 5) continue;
+                        if (axis.size() >= 2 && dot(between(axis[axis.size() - 2], axis.back()), between(axis.back(), v)) > 1 - 1e-6) axis.pop_back();
+                        axis.push_back(v);
+                    }
+                    if (landing) {
+                        if (axis.size() >= 2 && dot(between(axis[axis.size() - 2], axis.back()), close.in) > 1 - 1e-6) axis.pop_back();
+                        axis.push_back(close.zero);
+                    }
+                    if (axis.size() < 2 || !lay(axis, close, along) || !free(along)) continue;
+                    take(std::move(along), between(axis[axis.size() - 2], axis.back()), true);
+                    result.part = !hand.clear;
+                    return result;
+                }
+            }
+        }
+    }
     if (options.hug > 0 && !landing) {
         const Board merged = asOne();
         const Coord fat = static_cast<Coord>(2 * half + laneWidth(board, lanes.front().net, layer));
@@ -593,11 +630,157 @@ BundleWay bundleWay(const Board& board, int layer, const std::vector<BundleLane>
     for (const auto& [start, end] : {std::pair{1, 1}, std::pair{-1, 1}, std::pair{1, -1}, std::pair{-1, -1}}) {
         bool rows = false;
         BundleWay way = attempt(board, layer, lanes, to, options, fields, gaps, start, end, rows);
+        if (way.ok) {
+            // Against the board as it is with what was pushed aside.
+            Board pushed;
+            if (way.pushed && options.arcRadius > 0) pushed = board, pushed.tracks = way.tracks, pushed.vias = way.vias;
+            way.laid = bundleTracks(way.pushed && options.arcRadius > 0 ? pushed : board, layer, lanes, way.ways, way.clear ? options.arcRadius : 0);
+        }
         if (way.clear) return way;
         if ((way.ok && !best.ok) || (!best.ok && way.reason == "crossed")) best = std::move(way);
         if (!rows) break;
     }
     return best;
+}
+
+std::vector<std::vector<Track>> bundleTracks(const Board& board, int layer, const std::vector<BundleLane>& lanes, const std::vector<std::vector<Point>>& ways, Coord radius) {
+    struct Corner {
+        std::size_t lane = 0, at = 0;   // the point of the way
+        Vec2 in, out, inside;           // the directions, and from the corner to the middle of its arc
+        double half = 0, room = 0;      // half of the angle between the pieces; how much of them the arc may take
+        double radius = 0;              // 0: sharp
+        int group = -1;
+    };
+    std::vector<Corner> corners;
+    if (radius > 0) {
+        for (std::size_t i = 0; i < ways.size(); ++i) {
+            const std::vector<Point>& way = ways[i];
+            const auto lengthOf = [&](std::size_t k) { return std::hypot(static_cast<double>(way[k].x - way[k - 1].x), static_cast<double>(way[k].y - way[k - 1].y)); };
+            for (std::size_t k = 1; k + 1 < way.size(); ++k) {
+                Corner corner{i, k, between(toVec(way[k - 1]), toVec(way[k])), between(toVec(way[k]), toVec(way[k + 1]))};
+                const double same = std::clamp(dot(corner.in, corner.out), -1.0, 1.0);
+                if (same > 0.9998 || same < -0.5) continue;   // straight on, or nearly back
+                corner.half = (3.14159265358979323846 - std::acos(same)) / 2;
+                corner.inside = between(corner.in, corner.out);
+                // A piece between two corners is shared by them.
+                corner.room = std::min(lengthOf(k) / (k > 1 ? 2 : 1), lengthOf(k + 1) / (k + 2 < way.size() ? 2 : 1));
+                corners.push_back(corner);
+            }
+        }
+    }
+    // Corners turned together lie in one line towards the middle of the turn.
+    int groups = 0;
+    for (std::size_t i = 0; i < corners.size(); ++i) {
+        if (corners[i].group >= 0) continue;
+        const Corner& first = corners[i];
+        const Vec2 at = toVec(ways[first.lane][first.at]);
+        std::vector<std::size_t> together;
+        std::set<std::size_t> have;
+        for (std::size_t j = i; j < corners.size(); ++j) {
+            const Corner& other = corners[j];
+            if (other.group >= 0 || have.count(other.lane) || dot(first.in, other.in) < 1 - 1e-6 || dot(first.out, other.out) < 1 - 1e-6) continue;
+            const Vec2 p = toVec(ways[other.lane][other.at]);
+            if (std::abs(dot({p.x - at.x, p.y - at.y}, leftOf(first.inside))) > 2000) continue;
+            together.push_back(j);
+            have.insert(other.lane);
+        }
+        const auto placeOf = [&](std::size_t j) { return dot(toVec(ways[corners[j].lane][corners[j].at]), first.inside); };
+        double most = -1e300;
+        for (const std::size_t j : together) most = std::max(most, placeOf(j));
+        const auto fitsOf = [&](std::size_t j) { return corners[j].room * std::tan(first.half); };
+        double inner = static_cast<double>(radius);
+        for (const std::size_t j : together) inner = std::min(inner, fitsOf(j) - (most - placeOf(j)) * std::sin(first.half));
+        // Where the pieces are too short for arcs around one middle each lane takes what it has room for, but never a
+        // radius larger than that of the lane inside it by more than their distance: so they come no nearer to each other.
+        std::stable_sort(together.begin(), together.end(), [&](std::size_t x, std::size_t y) { return placeOf(x) > placeOf(y); });
+        const bool oneMiddle = inner >= static_cast<double>(radius) / 4;
+        for (std::size_t n = 0; n < together.size(); ++n) {
+            Corner& corner = corners[together[n]];
+            corner.group = groups;
+            if (oneMiddle) corner.radius = inner + (most - placeOf(together[n])) * std::sin(first.half);
+            else corner.radius = std::min(fitsOf(together[n]), n == 0 ? static_cast<double>(radius) : corners[together[n - 1]].radius + (placeOf(together[n - 1]) - placeOf(together[n])) * std::sin(first.half));
+            if (corner.radius < 10'000) corner.radius = 0;
+        }
+        ++groups;
+    }
+
+    const auto build = [&](std::size_t lane) {
+        std::vector<Track> tracks;
+        const std::vector<Point>& way = ways[lane];
+        if (way.empty()) return tracks;
+        const Coord width = board.trackWidthOn(lanes[lane].net, layer);
+        Point from = way.front();
+        for (std::size_t k = 1; k < way.size(); ++k) {
+            const auto round = std::find_if(corners.begin(), corners.end(), [&](const Corner& c) { return c.lane == lane && c.at == k && c.radius > 0; });
+            Point to = way[k], next = way[k];
+            Track bent;
+            if (round != corners.end()) {
+                const Vec2 corner = toVec(way[k]);
+                const double along = round->radius / std::tan(round->half), reach = round->radius / std::sin(round->half) - round->radius;
+                const auto whole = [](Vec2 p) { return Point{static_cast<Coord>(std::llround(p.x)), static_cast<Coord>(std::llround(p.y))}; };
+                to = whole(plus(corner, round->in, -along)), next = whole(plus(corner, round->out, along));
+                bent = {lanes[lane].net, layer, to, next, width};
+                bent.bow = core::arcBow(to, next, whole(plus(corner, round->inside, reach)));
+            }
+            if (!(from == to)) tracks.push_back({lanes[lane].net, layer, from, to, width});
+            if (bent.bow != 0) tracks.push_back(bent);
+            else if (!(to == next)) tracks.push_back({lanes[lane].net, layer, to, next, width});
+            from = next;
+        }
+        return tracks;
+    };
+    std::vector<std::vector<Track>> laid;
+    for (std::size_t i = 0; i < ways.size(); ++i) laid.push_back(build(i));
+    if (corners.empty()) return laid;
+
+    // An arc cuts its corner: against the copper of the board, and against the other lanes where they do not turn with it.
+    std::vector<Field> fields;
+    const std::vector<core::CopperItem> copper = core::collectCopper(board);
+    const std::vector<Shape> holes = core::mechanicalHoles(board);
+    for (const BundleLane& lane : lanes) fields.push_back(fieldFrom(board, copper, holes, lane.net, layer, 0));
+    const auto lineOf = [](const std::vector<Track>& tracks) {
+        std::vector<Point> line;
+        for (const Track& track : tracks) {
+            const std::vector<Point> points = core::trackPoints(track);
+            line.insert(line.end(), points.begin(), points.end());
+        }
+        return line;
+    };
+    for (bool again = true; again;) {
+        again = false;
+        std::vector<std::vector<Point>> lines;
+        for (const std::vector<Track>& tracks : laid) lines.push_back(lineOf(tracks));
+        for (std::size_t i = 0; i < laid.size() && !again; ++i) {
+            for (const Track& track : laid[i]) {
+                if (track.bow == 0) continue;
+                const std::vector<Point> arc = core::trackPoints(track);
+                bool fits = core::trackPieces(board, track.net, layer, track.a, track.b, track.width).size() == 1 && core::trackPieces(board, track.net, layer, track.a, track.b, track.width)[0].width == track.width;
+                for (std::size_t k = 1; k < arc.size() && fits; ++k) {
+                    const Vec2 a = toVec(arc[k - 1]), b = toVec(arc[k]);
+                    fits = segmentFree(fields[i], a, b);
+                    for (std::size_t j = 0; j < lines.size() && fits; ++j) {
+                        if (j == i) continue;
+                        const double keep = (laneWidth(board, lanes[i].net, layer) + laneWidth(board, lanes[j].net, layer)) / 2 + static_cast<double>(board.clearanceBetween(lanes[i].net, lanes[j].net));
+                        for (std::size_t m = 1; m < lines[j].size() && fits; ++m) fits = core::segmentDistance(a, b, toVec(lines[j][m - 1]), toVec(lines[j][m])) >= keep;
+                    }
+                }
+                if (fits) continue;
+                // Sharp again, with those that turn with it.
+                const auto corner = std::find_if(corners.begin(), corners.end(), [&](const Corner& c) {
+                    const Point p = ways[c.lane][c.at];
+                    return c.lane == i && c.radius > 0 && std::hypot(static_cast<double>(p.x - track.a.x), static_cast<double>(p.y - track.a.y)) <= c.radius / std::tan(c.half) + 2 &&
+                           std::hypot(static_cast<double>(p.x - track.b.x), static_cast<double>(p.y - track.b.y)) <= c.radius / std::tan(c.half) + 2;
+                });
+                if (corner == corners.end()) continue;
+                const int group = corner->group;
+                for (Corner& c : corners) if (c.group == group) c.radius = 0;
+                for (std::size_t j = 0; j < laid.size(); ++j) laid[j] = build(j);
+                again = true;
+                break;
+            }
+        }
+    }
+    return laid;
 }
 
 std::vector<BundleEnd> bundleVias(const Board& board, const std::vector<BundleLane>& lanes, Point at, Vec2 direction) {

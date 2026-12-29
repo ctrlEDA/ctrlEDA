@@ -100,6 +100,24 @@ void BoardView::scribbleDone() {
     update();
 }
 
+void BoardView::bundleScribbleDone() {
+    // As above, all tracks beside each other.
+    m_scribbling = false;
+    m_bundleDrawn = std::move(m_scribble);
+    m_scribble.clear();
+    const route::BundleWay way = bundleTo(m_cursor);
+    const bool part = way.clear && way.part;
+    bundleClick();
+    m_bundleDrawn.clear();
+    if (part) emit hint(tr("Laid as far as the rules let it: something is in the way further on."));
+    update();
+}
+
+Coord BoardView::bundleArcRadius() const {
+    if (!m_arcCorners || m_bundleLanes.empty()) return 0;
+    return m_arcRadius > 0 ? m_arcRadius : std::max<Coord>(3 * m_session.board.trackWidthOn(m_bundleLanes.front().net, m_activeLayer), fromMm(0.5));
+}
+
 void BoardView::routingChanged() {
     if (m_routing) m_routePreview = routePath(m_cursor, &m_routeBlocked);
     if (m_bundling) m_bundleWay = bundleTo(m_cursor);
@@ -337,6 +355,9 @@ route::BundleWay BoardView::bundleTo(Point cursor, const std::vector<route::Bund
     options.shove = m_shove;
     options.walk = m_walk;
     options.hug = m_hug ? std::max(pixelsToNm(40), 1.5e6) : 0;
+    options.drawn = m_bundleDrawn;
+    options.tolerance = std::clamp(pixelsToNm(14), 0.25e6, 3e6);
+    options.arcRadius = bundleArcRadius();
     route::BundleWay way = route::bundleWay(board, m_activeLayer, lanes, snapped(cursor), options);
     m_bundleLands = std::any_of(lanes.begin(), lanes.end(), [](const route::BundleLane& lane) { return lane.end.has_value(); });
     return way;
@@ -353,6 +374,10 @@ Point BoardView::bundleMiddle() const {
 
 void BoardView::bundleMove() {
     if (!m_bundling) return;
+    if (m_scribbling) {
+        update();
+        return;
+    }
     routePosture(m_cursor, bundleMiddle());
     m_bundleWay = bundleTo(m_cursor);
     update();
@@ -380,8 +405,9 @@ bool BoardView::bundleLay(const route::BundleWay& way) {
         board.vias = way.vias;
     }
     for (std::size_t i = 0; i < way.ways.size(); ++i) {
-        for (std::size_t k = 1; k < way.ways[i].size(); ++k) {
-            if (!(way.ways[i][k - 1] == way.ways[i][k])) layTrack(board, m_bundleLanes[i].net, m_activeLayer, way.ways[i][k - 1], way.ways[i][k]);
+        for (const Track& track : way.laid[i]) {
+            if (track.bow != 0) board.tracks.push_back(track);
+            else layTrack(board, track.net, track.layer, track.a, track.b);
         }
         if (!way.ways[i].empty()) m_bundleLanes[i].start = {way.ways[i].back(), 0};
     }
@@ -487,8 +513,9 @@ bool BoardView::bundleEvened(Point cursor) {
             with.vias = way.vias;
         }
         for (std::size_t i = 0; i < way.ways.size(); ++i) {
-            for (std::size_t k = 1; k < way.ways[i].size(); ++k) {
-                if (!(way.ways[i][k - 1] == way.ways[i][k])) layTrack(with, m_bundleLanes[i].net, m_activeLayer, way.ways[i][k - 1], way.ways[i][k]);
+            for (const Track& track : way.laid[i]) {
+                if (track.bow != 0) with.tracks.push_back(track);
+                else layTrack(with, track.net, track.layer, track.a, track.b);
             }
         }
         const route::MatchResult matched = route::matchLengths(with, nets, fromMm(0.1), 0, fromMm(1.5), meanderCorners());
@@ -577,6 +604,7 @@ void BoardView::bundleBack() {
 
 void BoardView::bundleFinish() {
     m_bundling = false;
+    m_scribbling = m_scribblePressed = false;
     m_bundleBand = false;
     m_bundleLanes.clear();
     m_bundleSteps.clear();
@@ -600,7 +628,15 @@ void BoardView::drawBundle(QPainter& painter) const {
             painter.drawEllipse(millimetres(lane.start.at), r, r);
         }
     }
-    if (m_bundling && m_bundleWay.ok) {
+    if (m_bundling && m_scribbling) {
+        // The line as the hand draws it.
+        QPen pen(QColor(255, 255, 255, 210), 2, Qt::DotLine);
+        pen.setCosmetic(true);
+        painter.setPen(pen);
+        QPolygonF line;
+        for (Point p : m_scribble) line << millimetres(p);
+        painter.drawPolyline(line);
+    } else if (m_bundling && m_bundleWay.ok) {
         if (m_bundleWay.pushed) {
             for (const Track& now : m_bundleWay.tracks) {
                 if (std::any_of(board.tracks.begin(), board.tracks.end(), [&](const Track& t) { return t.net == now.net && t.layer == now.layer && t.a == now.a && t.b == now.b; })) continue;
@@ -613,7 +649,7 @@ void BoardView::drawBundle(QPainter& painter) const {
         if (!m_bundleWay.clear) colour = QColor(0xe5, 0x48, 0x4d, 200);
         for (std::size_t i = 0; i < m_bundleWay.ways.size() && i < m_bundleLanes.size(); ++i) {
             QPolygonF line;
-            for (Point p : m_bundleWay.ways[i]) line << millimetres(p);
+            for (const Track& track : m_bundleWay.laid[i]) for (Point p : trackPoints(track)) line << millimetres(p);
             painter.setPen(QPen(colour, toMm(board.trackWidthOn(m_bundleLanes[i].net, m_activeLayer)), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
             painter.drawPolyline(line);
         }
@@ -670,9 +706,17 @@ QStringList BoardView::routeFacts() const {
         }
     } else if (m_bundling) {
         facts << tr("%1 tracks").arg(m_bundleLanes.size());
+        if (m_scribbling) {
+            facts << tr("Let go to lay it along the line drawn");
+            return facts;
+        }
         if (m_bundleWay.ok && !m_bundleWay.ways.empty()) {
             double shortest = 1e300, longest = 0;
-            for (const std::vector<Point>& way : m_bundleWay.ways) shortest = std::min(shortest, length(way)), longest = std::max(longest, length(way));
+            for (const std::vector<Track>& way : m_bundleWay.laid) {
+                double sum = 0;
+                for (const Track& track : way) sum += trackLength(track);
+                shortest = std::min(shortest, sum), longest = std::max(longest, sum);
+            }
             facts << tr("Length %1 to %2 mm").arg(mm(shortest), mm(longest));
         }
         if (m_bundleMatch) facts << tr("Made equally long where they end");

@@ -613,6 +613,9 @@ private:
     void bundleVia(int toLayer = -1);
     void bundleComplete();
     void bundleBack();
+    void bundleScribbleDone();
+    std::vector<ctrleda::core::Point> m_bundleDrawn;        // the line drawn with the button held, while it is laid
+    ctrleda::core::Coord bundleArcRadius() const;
     void bundleFinish();
     void bundleRefuse(const ctrleda::route::BundleWay& way);
     bool bundleLay(const ctrleda::route::BundleWay& way);
