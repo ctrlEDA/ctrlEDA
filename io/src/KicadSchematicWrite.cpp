@@ -68,8 +68,11 @@ private:
         for (std::size_t i = 0; i < sheet.boxes.size(); ++i) {
             const SchSheetBox& box = sheet.boxes[i];
             const std::string& drawn = box.copyOf.empty() ? box.name : box.copyOf;
-            const auto [known, isNew] = m_fileOf.try_emplace({file, drawn}, m_sheets.size());
+            const auto shared = box.drawing.empty() ? m_shared.end() : m_shared.find(box.drawing);
+            const auto [known, first] = m_fileOf.try_emplace({file, drawn}, shared != m_shared.end() ? shared->second : m_sheets.size());
             const std::size_t below = known->second;
+            const bool isNew = first && shared == m_shared.end();
+            if (isNew && !box.drawing.empty()) m_shared[box.drawing] = below;
             if (isNew) {
                 std::string stem;
                 for (char c : drawn) stem += std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || static_cast<unsigned char>(c) >= 128 ? c : '_';
@@ -647,6 +650,7 @@ private:
     std::set<std::string> m_notPlaced, m_everywhere;
     std::vector<SheetFile> m_sheets;
     std::map<std::pair<std::size_t, std::string>, std::size_t> m_fileOf;   // a file and the name of a box in it -> the file of that sheet
+    std::map<std::string, std::size_t> m_shared;   // a drawing used on different sheets -> its file
     std::map<std::string, std::set<std::string>> m_pinsOf;                 // the pins of the box, by the path of the sheet
     std::set<std::string> m_taken;
     std::string m_top;

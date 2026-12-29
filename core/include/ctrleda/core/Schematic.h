@@ -296,6 +296,9 @@ struct SchSheetBox {
     // The name of another box of the same sheet whose drawing this one repeats: one drawing used more
     // than once. The parts keep references of their own. Empty for a sheet of its own.
     std::string copyOf;
+    // One drawing used on different sheets: all boxes with this name, wherever they are, stand for the same drawing.
+    // Their pins are their own. Empty for a drawing used on one sheet only.
+    std::string drawing;
     bool operator==(const SchSheetBox&) const = default;
 };
 
@@ -504,6 +507,15 @@ std::map<std::string, std::vector<int>> globalNameSheets(const Schematic& root);
 // each with its own references. `edited` is the sheet that was just changed (the boxes to go through
 // from the top); the others of its group follow it. Call after every edit of the schematic.
 void repeatSheets(Schematic& root, const std::vector<int>& edited = {});
+// The sheets whose drawing a new box on the sheet `into` can use once more, besides those with a box on it: each
+// drawing once, and none that holds that sheet, for it would lie in itself.
+std::vector<std::vector<int>> sharableSheets(const Schematic& root, const std::vector<int>& into);
+// Makes the sheet `onto` the same drawing as `from`, a sheet with its box elsewhere; its parts get references of
+// their own. False when there is no such sheet or it would lie in itself.
+bool shareDrawing(Schematic& root, const std::vector<int>& from, const std::vector<int>& onto);
+// Before `piece` (copied, or from another project) is put into the schematic: its drawings used more than once are
+// not those of the schematic, even when they are called the same.
+void ownDrawings(const Schematic& root, Schematic& piece);
 // Gives a box of the sheet another name; the boxes that repeat it follow the new name. False when the
 // name is empty or taken.
 bool renameSheetBox(Schematic& sheet, int box, const std::string& name);

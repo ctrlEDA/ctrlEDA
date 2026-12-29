@@ -2616,6 +2616,7 @@ struct SchReader {
             for (SchLabel& label : child.labels) fillNames(label.net, own);
             for (SchSymbol& symbol : child.symbols) fillNames(symbol.value, own);
             schematic.children[static_cast<std::size_t>(index)].frame = frame;
+            schematic.boxes[static_cast<std::size_t>(index)].drawing = whole.string();   // until nameShared()
             // One file used by more boxes of this sheet is one drawing: the later boxes repeat the first.
             // The parts are paired by their order in the file; each use keeps its own references.
             const auto first = usedFiles.find(file);
@@ -2790,6 +2791,34 @@ struct SchReader {
         for (std::size_t i = 0; i < a.children.size(); ++i) if (!sameNames(a.children[i], b.children[i])) return false;
         return true;
     }
+    // A file used on different sheets is one drawing too: its boxes say so, those of the other files say nothing.
+    static void nameShared(Schematic& root) {
+        std::map<std::string, std::vector<SchSheetBox*>> boxes;       // of a file, in the order of the sheets
+        std::map<std::string, std::vector<const Schematic*>> uses;    // what is behind them
+        std::map<std::string, int> places;                            // without the boxes that repeat one of their sheet
+        const std::function<void(Schematic&, bool)> gather = [&](Schematic& sheet, bool repeated) {
+            for (std::size_t i = 0; i < std::min(sheet.boxes.size(), sheet.children.size()); ++i) {
+                SchSheetBox& box = sheet.boxes[i];
+                const bool again = repeated || !box.copyOf.empty();
+                if (!box.drawing.empty()) {
+                    boxes[box.drawing].push_back(&box), uses[box.drawing].push_back(&sheet.children[i]);
+                    places[box.drawing] += again ? 0 : 1;
+                }
+                gather(sheet.children[i], again);
+            }
+        };
+        gather(root, false);
+        std::set<std::string> taken;
+        for (auto& [file, all] : boxes) {
+            std::string name;
+            if (places[file] > 1) {
+                const std::string stem = std::filesystem::path(file).stem().string();
+                name = stem;
+                for (int n = 2; !taken.insert(name).second; ++n) name = stem + " " + std::to_string(n);
+            }
+            for (std::size_t i = 0; i < all.size(); ++i) all[i]->drawing = sameNames(*uses[file].front(), *uses[file][i]) ? name : std::string();
+        }
+    }
     std::map<std::string, Node> instancesOfAll;   // of KiCad 6: "/<sheet>/<part>" -> its (path ...)
     std::string sheetPath;   // of the sheet being read, by the names of the boxes
     bool implicit = false;
@@ -2804,6 +2833,7 @@ static Schematic readKicadSchematic(const std::string& path, KicadProjectReport*
     const std::filesystem::path file(path);
     reader.variables = projectVariables((file.parent_path() / file.stem()).string() + ".kicad_pro");
     Schematic schematic = reader.read(std::filesystem::path(path), std::string(), 0);
+    reader.nameShared(schematic);
     if (reader.implicit) {
         reader.note("Hidden supply pins (VCC, GND of logic chips) are joined to the net of their name, as KiCad does, by power symbols that are not shown.");
     }

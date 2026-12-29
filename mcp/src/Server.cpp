@@ -6675,7 +6675,7 @@ struct Server::Impl {
                                                          "They are spread along their side 2.54 mm apart, from the top or from the left; "
                                                          "'at' gives the distance in mm from the top or left corner instead."},
                        {"items", {{"type", "object"}}}}},
-             {"repeats", str("Name of another box of this sheet: the new sheet is the same drawing used once more. What is "
+             {"repeats", str("Name of another box of this sheet, or the path of a sheet elsewhere (power/filter): the new sheet is the same drawing used once more. What is "
                              "drawn on one is on both; the parts have references of their own. Without 'pins' the box "
                              "gets the pins and the size of that box.")}},
             {"name", "x", "y"}, true, [this](const json& args) {
@@ -6683,12 +6683,22 @@ struct Server::Impl {
                 SchSheetBox box;
                 box.name = text(args, "name");
                 const SchSheetBox* repeated = nullptr;
+                std::vector<int> elsewhere;
                 if (args.contains("repeats") && !text(args, "repeats").empty()) {
                     for (const SchSheetBox& other : schematic.boxes) {
                         if (other.name == text(args, "repeats")) repeated = &other;
                     }
-                    if (!repeated) throw ToolError("This sheet has no sheet '" + text(args, "repeats") + "' to repeat");
-                    box.copyOf = repeated->name;
+                    if (repeated) {
+                        box.copyOf = repeated->name;
+                    } else {
+                        std::string wanted = text(args, "repeats");
+                        if (wanted.front() == '/') wanted.erase(0, 1);
+                        for (const std::vector<int>& path : sheetPaths(board.schematic)) {
+                            if (!path.empty() && sheetPathName(board.schematic, path) == wanted) elsewhere = path;
+                        }
+                        if (elsewhere.empty()) throw ToolError("There is no sheet '" + wanted + "' to repeat, neither on this sheet nor by its path");
+                        repeated = &board.schematic.sheetAt(std::vector<int>(elsewhere.begin(), elsewhere.end() - 1))->boxes[static_cast<std::size_t>(elsewhere.back())];
+                    }
                 }
                 if (box.name.empty() || box.name.find('/') != std::string::npos) {
                     throw ToolError("The name of a sheet must not be empty or hold '/'");
@@ -6744,7 +6754,12 @@ struct Server::Impl {
                         box.pins.push_back(pin);
                     }
                 }
-                schematic.addSheet(box);
+                std::vector<int> onto = sheetPath;
+                onto.push_back(schematic.addSheet(box));
+                if (!elsewhere.empty() && !shareDrawing(board.schematic, elsewhere, onto)) {
+                    schematic.removeSheet(onto.back());
+                    throw ToolError("The sheet '" + text(args, "repeats") + "' cannot be used here: this sheet lies in it, and it would lie in itself");
+                }
                 json made = json::array();
                 for (const SheetPin& pin : box.pins) {
                     made.push_back({{"name", pin.name}, {"at", mmPoint(pin.at)}, {"shape", labelShapeName(pin.shape)}});
@@ -7094,6 +7109,8 @@ struct Server::Impl {
                     }
                     sheets.push_back({{"name", box.name}, {"at", mmPoint(box.position)}, {"width", toMm(box.width)},
                                       {"height", toMm(box.height)}, {"pins", pins}});
+                    if (!box.copyOf.empty()) sheets.back()["repeats"] = box.copyOf;
+                    if (!box.drawing.empty()) sheets.back()["drawing"] = box.drawing;   // the same on all sheets that use it
                 }
                 json all = json::array();
                 for (const std::vector<int>& path : sheetPaths(board.schematic)) {

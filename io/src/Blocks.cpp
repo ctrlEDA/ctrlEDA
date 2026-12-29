@@ -238,6 +238,7 @@ BlockReport insertBlock(Board& target, const DesignBlock& block, const BlockPlac
         for (Schematic& child : sheet.children) number(child);
     };
     number(piece);
+    ownDrawings(board.schematic, piece);
     Schematic* sheet = board.schematic.sheetAt(place.sheet);
     if (!sheet) throw std::runtime_error("there is no such sheet");
     const auto freeName = [](const Schematic& where, const std::string& wanted) {

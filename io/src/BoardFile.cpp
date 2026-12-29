@@ -888,6 +888,7 @@ json schematicJson(const Schematic& schematic) {
         sheets.push_back({{"name", box.name}, {"at", point(box.position)}, {"size", json::array({box.width, box.height})},
                           {"pins", pins}, {"schematic", schematicJson(schematic.children[i])}});
         if (!box.copyOf.empty()) sheets.back()["copy_of"] = box.copyOf;
+        if (!box.drawing.empty()) sheets.back()["drawing"] = box.drawing;
     }
     if (!sheets.empty()) result["sheets"] = sheets;
     return result;
@@ -1019,6 +1020,7 @@ Schematic schematicFrom(const json& j) {
         SchSheetBox box;
         box.name = entry.value("name", "");
         box.copyOf = entry.value("copy_of", "");
+        box.drawing = entry.value("drawing", "");
         if (entry.contains("at")) box.position = toPoint(entry["at"]);
         if (entry.contains("size") && entry["size"].is_array() && entry["size"].size() == 2) {
             box.width = entry["size"][0].get<Coord>();

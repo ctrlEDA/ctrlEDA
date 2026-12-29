@@ -8187,6 +8187,25 @@ private slots:
         QVERIFY(session.undo());
         view.refresh();
         QCOMPARE(session.board.schematic.boxes.size(), std::size_t{1});
+        // On another sheet too: the drawing is named by its path.
+        QVERIFY(view.addSheet({fromMm(101.6), fromMm(-12.7)}, "audio"));
+        view.openSheet({1});
+        QVERIFY(view.addSheet({0, 0}, "input", "/filter"));
+        QCOMPARE(session.board.schematic.boxes[0].drawing, session.board.schematic.children[1].boxes[0].drawing);
+        QCOMPARE(session.board.schematic.children[1].boxes[0].pins.size(), session.board.schematic.boxes[0].pins.size());
+        view.openSheet({1, 0});
+        view.addLabel({0, fromMm(-3.81)}, "OUT");
+        QCOMPARE(session.board.schematic.children[0].labels.size(), std::size_t{2});
+        // Copied, a box is a sheet of its own.
+        view.openSheet({1});
+        view.select({SchematicView::Selection::Kind::Sheet, 0});
+        view.copySelected();
+        view.paste();
+        QVERIFY(session.board.schematic.children[1].boxes.size() < 2 || session.board.schematic.children[1].boxes[1].drawing.empty());
+        view.openSheet({});
+        for (int n = 0; n < 4 && session.board.schematic.boxes.size() > 1; ++n) QVERIFY(session.undo());
+        view.refresh();
+        QCOMPARE(session.board.schematic.boxes.size(), std::size_t{1});
         view.select({SchematicView::Selection::Kind::Sheet, 0});
         view.deleteSelected();
         QVERIFY(session.board.schematic.children.empty());

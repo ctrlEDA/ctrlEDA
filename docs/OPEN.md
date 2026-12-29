@@ -19,7 +19,6 @@ One list of what is missing, limited or unverified in ctrlEDA. Every item has a 
 
 | Mark | Size | What |
 | --- | --- | --- |
-| S-09 | M | A repeated sheet works only between boxes of the same sheet; the same KiCad file under different sheets becomes copies. |
 | S-17 | S | Verify ngspice bundled in the Windows installer and the AppImage; on macOS it comes from Homebrew. |
 
 ## Board and router

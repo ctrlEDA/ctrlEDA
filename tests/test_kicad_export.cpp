@@ -196,6 +196,42 @@ std::map<std::string, Pins> byName(const Schematic& schematic) {
 
 }  // namespace
 
+TEST_CASE("A drawing used on different sheets is one file of KiCad and comes back as one drawing", "[kicad-export]") {
+    Board board;
+    board.name = "shared";
+    const auto g = [](int x, int y) { return Point{x * kSchematicGrid, y * kSchematicGrid}; };
+    SchSheetBox box;
+    box.width = 10 * kSchematicGrid, box.height = 6 * kSchematicGrid;
+    box.name = "power", box.position = g(10, 10);
+    board.schematic.addSheet(box);
+    box.name = "audio", box.position = g(40, 10);
+    board.schematic.addSheet(box);
+    box.name = "filter", box.position = g(10, 10);
+    board.schematic.children[0].addSheet(box);
+    SchSymbol resistor = makeSchSymbol(board.schematic, builtinSymbols().at("R"));
+    resistor.position = g(10, 10), resistor.footprint = "R_0603";
+    board.schematic.children[0].children[0].symbols.push_back(resistor);
+    box.name = "input", box.position = g(20, 10);
+    board.schematic.children[1].addSheet(box);
+    REQUIRE(shareDrawing(board.schematic, {0, 0}, {1, 0}));
+    for (const int version : io::kicadVersions()) {
+        INFO("for KiCad " << version);
+        std::map<std::string, std::string> files;
+        std::vector<std::string> notes;
+        Board there = back(board, version, &files, &notes);
+        CHECK(files.size() == 6);   // board, project, top, power, audio, filter
+        REQUIRE(there.schematic.children.size() == 2);
+        CHECK(there.schematic.children[0].boxes[0].drawing == "filter");
+        CHECK(there.schematic.children[1].boxes[0].drawing == "filter");
+        CHECK(there.schematic.boxes[0].drawing.empty());
+        CHECK(there.schematic.children[1].children[0].symbols[0].reference == "R2");
+        there.schematic.children[1].children[0].symbols[0].value = "47k";
+        repeatSheets(there.schematic, {1, 0});
+        CHECK(there.schematic.children[0].children[0].symbols[0].value == "47k");
+        CHECK(there.schematic.children[0].children[0].symbols[0].reference == "R1");
+    }
+}
+
 TEST_CASE("Everything a schematic can hold goes to KiCad and comes back", "[kicad-export]") {
     Board board;
     board.name = "all";

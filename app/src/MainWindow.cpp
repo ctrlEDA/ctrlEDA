@@ -4074,6 +4074,7 @@ void MainWindow::refreshSheets() {
 
     // The schematic: its sheets as they are inside one another.
     QTreeWidgetItem* schematic = item(project, tr("Schematic"), QStringLiteral("sch-sheet"), ProjectItem::Group, QStringLiteral("schematic"));
+    std::map<std::string, std::string> firstUse;   // a drawing used on different sheets -> the first of them
     const std::function<void(const core::Schematic&, QTreeWidgetItem*, std::vector<int>)> fill =
         [&](const core::Schematic& sheet, QTreeWidgetItem* it, std::vector<int> path) {
             QVariantList steps;
@@ -4081,7 +4082,13 @@ void MainWindow::refreshSheets() {
             it->setData(0, Qt::UserRole, steps);
             for (std::size_t i = 0; i < sheet.boxes.size() && i < sheet.children.size(); ++i) {
                 // A sheet that repeats another one says so: what is drawn on one is drawn on the other.
-                const std::string& original = sheet.boxes[i].copyOf;
+                std::string original = sheet.boxes[i].copyOf;
+                if (const std::string& drawing = sheet.boxes[i].drawing; original.empty() && !drawing.empty()) {
+                    std::vector<int> here = path;
+                    here.push_back(static_cast<int>(i));
+                    const auto [first, isFirst] = firstUse.emplace(drawing, "/" + core::sheetPathName(m_session.board.schematic, here));
+                    if (!isFirst) original = first->second;
+                }
                 QTreeWidgetItem* child = item(it, original.empty() ? QString::fromStdString(sheet.boxes[i].name)
                                                                    : tr("%1 (repeats %2)").arg(QString::fromStdString(sheet.boxes[i].name), QString::fromStdString(original)),
                                               QStringLiteral("sch-sheet"), ProjectItem::Sheet, QString());
@@ -9137,6 +9144,11 @@ void MainWindow::askSheet(core::Point at) {
     repeats->setObjectName(QStringLiteral("repeats"));
     repeats->addItem(tr("A sheet of its own"), QString());
     for (const QString& other : m_schematic->sheetBoxNames()) {
+        repeats->addItem(tr("The same drawing as %1").arg(other), other);
+    }
+    const core::Schematic& root = m_session.board.schematic;
+    for (const std::vector<int>& path : core::sharableSheets(root, m_schematic->sheetPath())) {
+        const QString other = QLatin1Char('/') + QString::fromStdString(core::sheetPathName(root, path));
         repeats->addItem(tr("The same drawing as %1").arg(other), other);
     }
     form->addRow(tr("Name of the sheet:"), nameEdit);

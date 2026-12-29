@@ -993,7 +993,7 @@ void repeatInto(Schematic& source, Schematic& target) {
 
 bool anyRepeats(const Schematic& sheet) {
     for (const SchSheetBox& box : sheet.boxes) {
-        if (!box.copyOf.empty()) return true;
+        if (!box.copyOf.empty() || !box.drawing.empty()) return true;
     }
     return std::any_of(sheet.children.begin(), sheet.children.end(), anyRepeats);
 }
@@ -1051,7 +1051,135 @@ void repeatAll(Schematic& sheet) {
     for (Schematic& child : sheet.children) repeatAll(child);
 }
 
+// The drawings behind the boxes of this name, in the order of the sheets. None lies inside another.
+void collectShared(Schematic& sheet, const std::string& drawing, std::vector<Schematic*>& found) {
+    for (std::size_t i = 0; i < std::min(sheet.boxes.size(), sheet.children.size()); ++i) {
+        if (sheet.boxes[i].drawing == drawing) found.push_back(&sheet.children[i]);
+        else collectShared(sheet.children[i], drawing, found);
+    }
+}
+
+// How often each drawing is used, the boxes that repeat another on their sheet not counted; in the order they come.
+void countShared(const Schematic& sheet, std::vector<std::pair<std::string, int>>& uses) {
+    for (std::size_t i = 0; i < std::min(sheet.boxes.size(), sheet.children.size()); ++i) {
+        if (groupHead(sheet, static_cast<int>(i)) != static_cast<int>(i)) continue;
+        if (const std::string& name = sheet.boxes[i].drawing; !name.empty()) {
+            const auto known = std::find_if(uses.begin(), uses.end(), [&](const auto& use) { return use.first == name; });
+            if (known == uses.end()) uses.push_back({name, 1});
+            else ++known->second;
+        }
+        countShared(sheet.children[i], uses);
+    }
+}
+
+// Boxes that repeat one of their sheet are of the same drawing as that one; a drawing cannot lie in itself.
+void tidyShared(Schematic& sheet, std::vector<std::string>& open) {
+    for (std::size_t i = 0; i < std::min(sheet.boxes.size(), sheet.children.size()); ++i) {
+        const int head = groupHead(sheet, static_cast<int>(i));
+        std::string& name = sheet.boxes[i].drawing;
+        if (head != static_cast<int>(i)) name = sheet.boxes[static_cast<std::size_t>(head)].drawing;
+        if (std::find(open.begin(), open.end(), name) != open.end()) name.clear();
+        if (!name.empty()) open.push_back(name);
+        tidyShared(sheet.children[i], open);
+        if (!name.empty()) open.pop_back();
+    }
+}
+
+void dropShared(Schematic& sheet, const std::set<std::string>& names) {
+    for (SchSheetBox& box : sheet.boxes) if (names.count(box.drawing)) box.drawing.clear();
+    for (Schematic& child : sheet.children) dropShared(child, names);
+}
+
+void sharedNames(const Schematic& sheet, std::set<std::string>& names) {
+    for (const SchSheetBox& box : sheet.boxes) if (!box.drawing.empty()) names.insert(box.drawing);
+    for (const Schematic& child : sheet.children) sharedNames(child, names);
+}
+
+std::string freeDrawing(const std::set<std::string>& taken, const std::string& wanted) {
+    std::string name = wanted;
+    for (int n = 2; taken.count(name); ++n) name = wanted + " " + std::to_string(n);
+    return name;
+}
+
+// Whether the sheet `from` may be used on the sheet `into`: neither that sheet nor one it is in may be the drawing
+// itself or lie in it.
+bool sharable(const Schematic& root, const std::vector<int>& from, const std::vector<int>& into) {
+    if (from.empty() || !root.sheetAt(from) || !root.sheetAt(into)) return false;
+    const auto boxAt = [&](const std::vector<int>& path) -> std::pair<const Schematic*, int> {
+        return {root.sheetAt(std::vector<int>(path.begin(), path.end() - 1)), path.back()};
+    };
+    const auto [above, index] = boxAt(from);
+    std::set<std::string> inside;
+    sharedNames(*root.sheetAt(from), inside);
+    if (const std::string& own = above->boxes[static_cast<std::size_t>(index)].drawing; !own.empty()) inside.insert(own);
+    for (std::size_t depth = 1; depth <= into.size(); ++depth) {
+        const auto [sheet, box] = boxAt(std::vector<int>(into.begin(), into.begin() + static_cast<std::ptrdiff_t>(depth)));
+        if (sheet == above && groupHead(*sheet, box) == groupHead(*above, index)) return false;
+        if (inside.count(sheet->boxes[static_cast<std::size_t>(box)].drawing)) return false;
+    }
+    return true;
+}
+
 }  // namespace
+
+std::vector<std::vector<int>> sharableSheets(const Schematic& root, const std::vector<int>& into) {
+    std::vector<std::vector<int>> found;
+    std::set<std::string> told;
+    if (const Schematic* here = root.sheetAt(into)) for (const SchSheetBox& box : here->boxes) told.insert(box.drawing);
+    told.erase(std::string());
+    const std::function<void(const Schematic&, std::vector<int>)> look = [&](const Schematic& sheet, std::vector<int> path) {
+        for (std::size_t i = 0; i < std::min(sheet.boxes.size(), sheet.children.size()); ++i) {
+            if (groupHead(sheet, static_cast<int>(i)) != static_cast<int>(i)) continue;
+            path.push_back(static_cast<int>(i));
+            const std::string& name = sheet.boxes[i].drawing;
+            const bool isNew = name.empty() || told.insert(name).second;
+            if (isNew && std::vector<int>(path.begin(), path.end() - 1) != into && sharable(root, path, into)) found.push_back(path);
+            look(sheet.children[i], path);
+            path.pop_back();
+        }
+    };
+    look(root, {});
+    return found;
+}
+
+bool shareDrawing(Schematic& root, const std::vector<int>& from, const std::vector<int>& onto) {
+    if (onto.empty() || from == onto || !root.sheetAt(onto) || !sharable(root, from, std::vector<int>(onto.begin(), onto.end() - 1))) return false;
+    Schematic& above = *root.sheetAt(std::vector<int>(from.begin(), from.end() - 1));
+    SchSheetBox& box = above.boxes[static_cast<std::size_t>(groupHead(above, from.back()))];
+    if (box.drawing.empty()) {
+        std::set<std::string> taken;
+        sharedNames(root, taken);
+        box.drawing = freeDrawing(taken, box.name);
+    }
+    const std::string name = box.drawing;
+    Schematic fresh;
+    repeatInto(*root.sheetAt(from), fresh);
+    SchSheetBox& made = root.sheetAt(std::vector<int>(onto.begin(), onto.end() - 1))->boxes[static_cast<std::size_t>(onto.back())];
+    made.drawing = name;
+    made.copyOf.clear();
+    *root.sheetAt(onto) = std::move(fresh);
+    nameFresh(root, root);
+    return true;
+}
+
+void ownDrawings(const Schematic& root, Schematic& piece) {
+    std::set<std::string> taken, own;
+    sharedNames(root, taken);
+    sharedNames(piece, own);
+    std::map<std::string, std::string> renamed;
+    for (const std::string& name : own) {
+        if (!taken.count(name)) continue;
+        std::set<std::string> all = taken;
+        all.insert(own.begin(), own.end());
+        for (const auto& [was, now] : renamed) all.insert(now);
+        renamed[name] = freeDrawing(all, name);
+    }
+    const std::function<void(Schematic&)> rename = [&](Schematic& sheet) {
+        for (SchSheetBox& box : sheet.boxes) if (const auto known = renamed.find(box.drawing); known != renamed.end()) box.drawing = known->second;
+        for (Schematic& child : sheet.children) rename(child);
+    };
+    rename(piece);
+}
 
 bool renameSheetBox(Schematic& sheet, int box, const std::string& name) {
     if (box < 0 || box >= static_cast<int>(sheet.boxes.size()) || name.empty()) return false;
@@ -1144,6 +1272,14 @@ void repeatSheets(Schematic& root, const std::vector<int>& edited) {
     if (!anyRepeats(root)) {
         return;
     }
+    std::vector<std::string> open;
+    tidyShared(root, open);
+    std::vector<std::pair<std::string, int>> shared;
+    countShared(root, shared);
+    std::set<std::string> once;
+    sharedNames(root, once);
+    for (const auto& [name, uses] : shared) if (uses > 1) once.erase(name);
+    dropShared(root, once);
     // From the sheet that was changed upwards: each one is carried to the others of its group.
     for (std::size_t depth = edited.size(); depth > 0; --depth) {
         Schematic* above = root.sheetAt(std::vector<int>(edited.begin(), edited.begin() + static_cast<std::ptrdiff_t>(depth) - 1));
@@ -1155,6 +1291,18 @@ void repeatSheets(Schematic& root, const std::vector<int>& edited) {
                 repeatInto(above->children[static_cast<std::size_t>(index)], above->children[other]);
             }
         }
+        if (const std::string name = above->boxes[static_cast<std::size_t>(index)].drawing; !name.empty()) {
+            std::vector<Schematic*> uses;
+            collectShared(root, name, uses);
+            Schematic* changed = &above->children[static_cast<std::size_t>(index)];
+            for (Schematic* use : uses) if (use != changed) repeatInto(*changed, *use);
+        }
+    }
+    for (const auto& [name, count] : shared) {
+        if (count < 2) continue;
+        std::vector<Schematic*> uses;
+        collectShared(root, name, uses);
+        for (std::size_t i = 1; i < uses.size(); ++i) repeatInto(*uses.front(), *uses[i]);
     }
     repeatAll(root);
     nameFresh(root, root);
