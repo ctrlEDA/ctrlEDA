@@ -2184,6 +2184,12 @@ std::string afterColon(const std::string& name) {
 // A point of a schematic: millimetres with Y down become nanometres with Y up.
 Point schPoint(const Node& node, std::size_t first = 0) { return {fromMm(node.number(first)), -fromMm(node.number(first + 1))}; }
 
+// A sheet at the top of a project: its file, its name, and by what the parts of it are found.
+struct TopSheet {
+    std::filesystem::path file;
+    std::string name, uuid;
+};
+
 struct SchReader {
     KicadProjectReport* report;
     std::set<std::string> skipped;
@@ -2782,6 +2788,40 @@ struct SchReader {
             at += value->second.size();
         }
     }
+    // Several sheets at the top: here a sheet with a box for each, as they stand in the names of their nets
+    // ("/Page1/OUT").
+    Schematic readTops(const std::vector<TopSheet>& tops) {
+        Schematic all;
+        std::map<std::string, int> known;
+        for (const TopSheet& top : tops) {
+            SchSheetBox box;
+            const std::string wanted = top.name.empty() ? top.file.stem().string() : top.name;
+            box.name = wanted;
+            for (int n = 2; std::any_of(all.boxes.begin(), all.boxes.end(), [&](const SchSheetBox& b) { return b.name == box.name; }); ++n) box.name = wanted + " " + std::to_string(n);
+            const int at = static_cast<int>(all.boxes.size());
+            box.position = {(at % 4) * (box.width + 6 * kSchematicGrid), -(at / 4 + 1) * (box.height + 6 * kSchematicGrid)};
+            const int index = all.addSheet(box);
+            std::error_code gone;
+            const std::filesystem::path whole = std::filesystem::weakly_canonical(top.file, gone);
+            std::map<std::string, std::string> own{{"SHEETNAME", box.name}, {"SHEETFILE", top.file.filename().string()}, {"SHEETPATH", "/" + box.name + "/"}, {"#", std::to_string(at + 1)}};
+            open.assign(1, whole);
+            sheetPath = own["SHEETPATH"];
+            Schematic& child = all.children[static_cast<std::size_t>(index)];
+            child = read(top.file, top.uuid.empty() ? std::string() : "/" + top.uuid, 0);
+            open.clear(), sheetPath.clear();
+            for (SchLabel& label : child.labels) fillNames(label.net, own);
+            for (SchSymbol& symbol : child.symbols) fillNames(symbol.value, own);
+            all.boxes[static_cast<std::size_t>(index)].drawing = whole.string();
+            const auto [first, isNew] = known.try_emplace(whole.string(), index);
+            if (!isNew && sameNames(all.children[static_cast<std::size_t>(first->second)], child)) {
+                all.boxes[static_cast<std::size_t>(index)].copyOf = all.boxes[static_cast<std::size_t>(first->second)].name;
+            }
+        }
+        note("The schematic has " + std::to_string(tops.size()) + " sheets at the top; here they are boxes of one sheet above them.");
+        choosePaper(all);
+        return all;
+    }
+
     // Two uses of one file are one drawing only while their net names and supplies are the same (a name made of a
     // field of the box may differ).
     static bool sameNames(const Schematic& a, const Schematic& b) {
@@ -2828,11 +2868,34 @@ struct SchReader {
 
 }  // namespace
 
-static Schematic readKicadSchematic(const std::string& path, KicadProjectReport* report) {
+// The sheets the project file (.kicad_pro) lists as those at the top, KiCad 10 and later: as many as one likes beside
+// one another. Those whose file is there; empty when the project says nothing of them.
+static std::vector<TopSheet> topSheets(const std::filesystem::path& project, KicadProjectReport* report = nullptr) {
+    std::vector<TopSheet> sheets;
+    std::error_code gone;
+    if (!std::filesystem::is_regular_file(project, gone)) return sheets;
+    const nlohmann::json read = nlohmann::json::parse(readFile(project), nullptr, false);
+    if (!read.is_object() || !read.contains("schematic") || !read["schematic"].is_object()) return sheets;
+    const auto listed = read["schematic"].find("top_level_sheets");
+    if (listed == read["schematic"].end() || !listed->is_array()) return sheets;
+    for (const nlohmann::json& one : *listed) {
+        const auto text = [&](const char* key) { return one.is_object() && one.contains(key) && one[key].is_string() ? one[key].get<std::string>() : std::string(); };
+        const std::filesystem::path file = project.parent_path() / text("filename");
+        if (text("filename").empty()) continue;
+        if (!std::filesystem::is_regular_file(file, gone)) {
+            if (report && listed->size() > 1) report->notes.push_back("The sheet " + file.filename().string() + " is missing and was left out.");
+            continue;
+        }
+        sheets.push_back({file, text("name"), text("uuid")});
+    }
+    return sheets;
+}
+
+static Schematic readKicadSchematic(const std::filesystem::path& file, const std::filesystem::path& project, KicadProjectReport* report) {
     SchReader reader{report};
-    const std::filesystem::path file(path);
-    reader.variables = projectVariables((file.parent_path() / file.stem()).string() + ".kicad_pro");
-    Schematic schematic = reader.read(std::filesystem::path(path), std::string(), 0);
+    reader.variables = projectVariables(project);
+    const std::vector<TopSheet> tops = topSheets(project, report);
+    Schematic schematic = tops.size() > 1 ? reader.readTops(tops) : reader.read(tops.empty() ? file : tops.front().file, std::string(), 0);
     reader.nameShared(schematic);
     if (reader.implicit) {
         reader.note("Hidden supply pins (VCC, GND of logic chips) are joined to the net of their name, as KiCad does, by power symbols that are not shown.");
@@ -3981,10 +4044,13 @@ void importKicadBoard(const std::string& text, Board& board, KicadProjectReport*
 }
 
 Schematic importKicadSchematic(const std::string& path, KicadProjectReport* report) {
-    Schematic made = readKicadSchematic(path, report);
+    const std::filesystem::path file(path);
+    Schematic made = readKicadSchematic(file, (file.parent_path() / file.stem()).string() + ".kicad_pro", report);
     checkSchematic(made);
     return made;
 }
+
+bool namesKicadSheets(const std::string& project) { return !topSheets(project).empty(); }
 
 Board importKicadProject(const std::string& path, KicadProjectReport* report) {
     namespace fs = std::filesystem;
@@ -3995,6 +4061,9 @@ Board importKicadProject(const std::string& path, KicadProjectReport* report) {
     const fs::path pcb = base.string() + ".kicad_pcb";
     // A project of KiCad 5 or before has its schematic as .sch.
     if (!fs::exists(schematic) && fs::exists(base.string() + ".sch")) schematic = base.string() + ".sch";
+    // The project may call its schematic otherwise than itself.
+    const std::vector<TopSheet> tops = topSheets(base.string() + ".kicad_pro");
+    if (!tops.empty()) schematic = tops.front().file;
     if (!fs::exists(schematic) && !fs::exists(pcb)) {
         throw std::runtime_error("There is no " + schematic.filename().string() + " or " + pcb.filename().string() + " next to " + given.filename().string());
     }
@@ -4025,9 +4094,15 @@ Board importKicadProject(const std::string& path, KicadProjectReport* report) {
         if (fs::exists(base.string() + ".kicad_pro")) readKicadProjectRules(readFile(base.string() + ".kicad_pro"), board, report, KicadPlaces{});
     }
     if (fs::exists(schematic)) {
-        board.schematic = importKicadSchematic(schematic.string(), report);
+        board.schematic = readKicadSchematic(schematic, base.string() + ".kicad_pro", report);
+        checkSchematic(board.schematic);
         // Chains of nets the schematic has and the board file does not.
-        if (const std::string text = board.rules.netChains.empty() ? readFile(schematic) : std::string(); text.find("(net_chain ") != std::string::npos) {
+        std::vector<fs::path> top;
+        if (board.rules.netChains.empty()) for (const TopSheet& one : tops) top.push_back(one.file);
+        if (board.rules.netChains.empty() && top.empty()) top.push_back(schematic);
+        for (const fs::path& file : top) {
+            const std::string text = readFile(file);
+            if (text.find("(net_chain ") == std::string::npos) continue;
             const Node root = Parser(text).parse("schematic");
             for (const Node& one : root.items) {
                 if (one.head() != "net_chain" || one.value(0).empty() || !one.child("nets")) continue;

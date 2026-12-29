@@ -132,5 +132,7 @@ void importKicadBoard(const std::string& text, core::Board& board, KicadProjectR
 // A whole KiCad project: `path` is its .kicad_pro, .kicad_sch or .kicad_pcb; the schematic and
 // the board of the same name next to it are read, whichever are there.
 core::Board importKicadProject(const std::string& path, KicadProjectReport* report = nullptr);
+// Whether a project file (.kicad_pro) names schematics of its own that are there, whatever they are called.
+bool namesKicadSheets(const std::string& project);
 
 }  // namespace ctrleda::io
