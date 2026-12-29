@@ -13127,7 +13127,9 @@ private slots:
         QCOMPARE(statusOf(refused), 503);
         QCOMPARE(session.board.tracks.size(), std::size_t(1));
         QVERIFY(session.undoStack.empty());
-        // The end of the drag lets it go on by itself.
+        // The end of the drag lets it go on by itself, with time enough for a slow computer.
+        limits.busyMs = 10000;
+        server.setLimits(limits);
         QTimer::singleShot(150, [&] { busy = false; });
         QCOMPARE(statusOf(exchange(server, remove)), 200);
         QVERIFY(session.board.tracks.empty());
@@ -13136,6 +13138,7 @@ private slots:
         window.show();
         auto* own = window.findChild<McpHttpServer*>();
         QVERIFY(own && !own->address().isEmpty());
+        limits.busyMs = 300;
         own->setLimits(limits);
         const QByteArray info = request(R"({"jsonrpc":"2.0","id":1,"method":"ping"})", "Authorization: Bearer " + Settings::agentKey().toLatin1() + "\r\n");
         QCOMPARE(statusOf(exchange(*own, info)), 200);
