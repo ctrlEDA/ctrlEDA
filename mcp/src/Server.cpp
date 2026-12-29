@@ -54,7 +54,9 @@
 #include "ctrleda/io/Fabrication.h"
 #include "ctrleda/io/Ipc2581.h"
 #include "ctrleda/io/Odb.h"
+#include "ctrleda/io/Jobs.h"
 #include "ctrleda/io/KicadImport.h"
+#include "ctrleda/jobs/Run.h"
 #include "ctrleda/route/Tune.h"
 #include "ctrleda/core/Length.h"
 #include "ctrleda/core/PowerLoss.h"
@@ -5171,6 +5173,94 @@ struct Server::Impl {
                 const drc::Report report = drc::check(board);
                 return json{{"folder", folder.string()}, {"files", written},
                             {"drc_clean", report.clean()}, {"drc_violations", report.violations.size()}};
+            }});
+
+        const auto kinds = [] {
+            json list = json::array();
+            for (const JobKind& kind : jobKinds()) list.push_back(kind.kind);
+            return list;
+        };
+        add("jobs_set", {"What is written and checked for the board, kept with it: jobs (one thing to do each) and outputs, which run some of "
+                         "the jobs in order and put their files into a folder or one ZIP file. Replaces what is given; ids are how outputs name "
+                         "jobs. jobs_list tells the options of each kind.",
+            {{"jobs", {{"type", "array"}, {"items", {{"type", "object"}, {"properties", {{"id", str("Told apart by it")}, {"kind", {{"type", "string"}, {"enum", kinds()}}}, {"name", str("For people")},
+                       {"options", {{"type", "object"}, {"description", "Option -> text; a switch is yes or no"}}}}}, {"required", json::array({"kind"})}}}, {"description", "The jobs, in their order"}}},
+             {"outputs", {{"type", "array"}, {"items", {{"type", "object"}, {"properties", {{"name", str("For people")}, {"to", {{"type", "string"}, {"enum", {"folder", "zip"}}}},
+                          {"path", str("Beside the board; ${PROJECTNAME}, ${REVISION}, ${DATE} are filled in")}, {"jobs", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Ids of its jobs in order. Leave out for all."}}}}}, {"required", json::array({"path"})}}}, {"description", "Where the results go"}}},
+             {"usual", boolean("Start from the usual set: checks, everything for the manufacturer in a ZIP, drawings and a 3D model in a folder.")},
+             {"file", str("Take them from a file: .ctrljobs or .kicad_jobset.")}},
+            {}, true, [this](const json& args) {
+                JobSet set = board.jobs;
+                std::vector<std::string> notes;
+                try {
+                    if (args.value("usual", false)) set = usualJobs();
+                    if (const std::string file = text(args, "file", ""); !file.empty()) set = io::readJobs(io::readTextFile(file), &notes);
+                    json given = json::parse(io::writeJobs(set));
+                    for (const char* list : {"jobs", "outputs"}) if (args.contains(list)) given[list] = args[list];
+                    set = io::readJobs(given.dump());
+                } catch (const std::exception& error) {
+                    throw ToolError(error.what());
+                }
+                for (const Job& job : set.jobs) {
+                    const JobKind* kind = jobKind(job.kind);
+                    if (!kind) continue;   // one of another program, kept
+                    for (const auto& [key, value] : job.options) {
+                        const auto option = std::find_if(kind->options.begin(), kind->options.end(), [&, key = key](const JobOption& one) { return key == one.key; });
+                        if (option == kind->options.end()) throw ToolError("The job " + job.kind + " has no option " + key);
+                        if (option->kind == JobOption::Kind::Choice && jobOption(job, key) != value) throw ToolError("'" + value + "' is no choice for " + key + " of " + job.kind);
+                    }
+                }
+                for (const JobOutput& output : set.outputs) {
+                    if (output.path.empty()) throw ToolError("An output needs a path");
+                    if (jobsOf(set, output).size() != (output.jobs.empty() ? set.jobs.size() : output.jobs.size())) throw ToolError("An output names a job that is not there");
+                }
+                board.jobs = set;
+                json answer = json::parse(io::writeJobs(set));
+                answer.erase("format");
+                if (!notes.empty()) answer["notes"] = notes;
+                return answer;
+            }});
+
+        add("jobs_list", {"The jobs and outputs of the board, and every kind of job there is with its options.", json::object(), {}, false, [this](const json&) {
+                json answer = json::parse(io::writeJobs(board.jobs));
+                answer.erase("format");
+                for (const JobKind& kind : jobKinds()) {
+                    json entry = {{"kind", kind.kind}, {"does", kind.meaning}, {"options", json::array()}};
+                    if (kind.painted) entry["needs_window"] = true;
+                    for (const JobOption& option : kind.options) {
+                        json one = {{"option", option.key}, {"means", option.meaning}, {"usual", option.usual}};
+                        for (const auto& choice : option.choices) one["choices"].push_back(choice.first);
+                        if (option.kind == JobOption::Kind::Switch) one["choices"] = {"yes", "no"};
+                        entry["options"].push_back(one);
+                    }
+                    answer["kinds"].push_back(entry);
+                }
+                return answer;
+            }});
+
+        add("jobs_run", {"Run the jobs of the board for its outputs and write the files. A check that finds something fails and the files are "
+                         "written all the same. Jobs that run commands are refused here, and PDF drawings need the program with its window.",
+            {{"folder", str("The folder the paths of the outputs start from")}, {"output", str("One output, by its name, path or id. Leave out for all.")}},
+            {"folder"}, false, [this](const json& args) {
+                jobs::Around around;
+                around.boardFile = std::filesystem::path(text(args, "folder")) / ((board.name.empty() ? "board" : board.name) + ".ctrlboard");
+                const std::string wanted = text(args, "output", "");
+                json answer = {{"good", true}, {"outputs", json::array()}};
+                for (const JobOutput& output : board.jobs.outputs) {
+                    if (!wanted.empty() && output.name != wanted && output.path != wanted && output.id != wanted) continue;
+                    const jobs::OutputResult result = jobs::run(board, board.jobs, output, around);
+                    json entry = {{"output", output.name.empty() ? output.path : output.name}, {"good", result.good}, {"written", result.written}, {"where", result.where}, {"jobs", json::array()}};
+                    if (!result.message.empty()) entry["message"] = result.message;
+                    for (const jobs::JobResult& job : result.jobs) {
+                        json one = {{"id", job.id}, {"good", job.good}, {"files", job.files}};
+                        if (!job.message.empty()) one["message"] = job.message;
+                        entry["jobs"].push_back(one);
+                    }
+                    if (!result.good) answer["good"] = false;
+                    answer["outputs"].push_back(entry);
+                }
+                if (answer["outputs"].empty()) throw ToolError(wanted.empty() ? "The board has no outputs for its jobs: set them with jobs_set" : "There is no output '" + wanted + "'");
+                return answer;
             }});
 
         add("netlist_import_kicad", {"Bring the board in line with a netlist exported from the KiCad schematic "

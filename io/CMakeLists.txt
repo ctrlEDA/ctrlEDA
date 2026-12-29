@@ -1,6 +1,7 @@
 add_library(ctrleda_io STATIC
   src/BoardFile.cpp
   src/Fabrication.cpp
+  src/Jobs.cpp
   src/Ipc2581.cpp
   src/Odb.cpp
   src/KicadImport.cpp

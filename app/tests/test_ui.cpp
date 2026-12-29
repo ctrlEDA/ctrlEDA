@@ -81,6 +81,7 @@
 #include "ctrleda/io/KicadImport.h"
 #include "ctrleda/core/Length.h"
 #include "BoardSetup.h"
+#include "JobsDialog.h"
 #include "RulesPage.h"
 #include "LayerForms.h"
 #include "Stitchings.h"
@@ -9464,6 +9465,66 @@ private slots:
         fill([](QDialog* dialog) { dialog->findChild<QCheckBox*>("directive")->setChecked(true); });
         QVERIFY(properties::editText(nullptr, session, sheet, 0));
         QVERIFY(sheet.texts[0].directive);
+    }
+
+    void jobsAreSetAndRunInTheirWindow() {
+        const QTemporaryDir place;
+        Board board = sample();
+        board.variants.push_back({"light", {}, {}, {}});
+        JobsDialog dialog(board, place.filePath("b.ctrlboard"));
+        dialog.show();
+        auto* list = dialog.findChild<QListWidget*>("jobList");
+        auto* outputs = dialog.findChild<QTableWidget*>("outputs");
+        auto* log = dialog.findChild<QPlainTextEdit*>("log");
+        QCOMPARE(list->count(), 0);
+        dialog.findChild<QPushButton*>("usualJobs")->click();
+        QCOMPARE(list->count(), 10);
+        QCOMPARE(outputs->rowCount(), 2);
+        QCOMPARE(outputs->item(1, 3)->text(), QString("8, 9, 10"));
+        // An output of its own: a list and a drawing of the board.
+        for (QAction* action : dialog.findChild<QPushButton*>("addJob")->menu()->actions()) if (action->data().toString() == "statistics") action->trigger();
+        QCOMPARE(list->count(), 11);
+        auto* format = dialog.findChild<QComboBox*>("format");
+        QVERIFY(format);
+        format->setCurrentIndex(format->findData("json"));
+        QCOMPARE(dialog.jobs().jobs.back().options.at("format"), std::string("json"));
+        dialog.findChild<QPushButton*>("addOutput")->click();
+        QCOMPARE(outputs->rowCount(), 3);
+        outputs->item(2, 0)->setText("Mine");
+        outputs->item(2, 2)->setText("mine/${PROJECTNAME}");
+        outputs->item(2, 3)->setText("11, 9, 77");
+        QCoreApplication::processEvents();
+        QCOMPARE(outputs->item(2, 3)->text(), QString("11, 9"));
+        outputs->setCurrentCell(2, 0);
+        dialog.findChild<QPushButton*>("runOutput")->click();
+        QVERIFY2(QFileInfo::exists(place.filePath("mine/b/b-statistics.json")), qPrintable(log->toPlainText()));
+        QFile drawing(place.filePath("mine/b/b-board.pdf"));
+        QVERIFY(drawing.open(QIODevice::ReadOnly));
+        QVERIFY(drawing.read(5).startsWith("%PDF"));
+        // Moved, a job stays in its outputs under its new number.
+        list->setCurrentRow(10);
+        dialog.findChild<QPushButton*>("jobUp")->click();
+        QCOMPARE(outputs->item(2, 3)->text(), QString("10, 9"));
+        QCOMPARE(outputs->item(1, 3)->text(), QString("8, 9, 11"));
+        picture(&dialog, "jobs.png");
+        // A command is asked about, and does not run when the answer is no.
+        for (QAction* action : dialog.findChild<QPushButton*>("addJob")->menu()->actions()) if (action->data().toString() == "command") action->trigger();
+        dialog.findChild<QLineEdit*>("command")->setText("echo ${PROJECTNAME}");
+        outputs->item(2, 3)->setText("12");
+        QCoreApplication::processEvents();
+        QStringList asked;
+        bool answer = false;
+        dialog.allowCommands = [&](const QStringList& commands) { asked = commands; return answer; };
+        outputs->setCurrentCell(2, 0);
+        dialog.findChild<QPushButton*>("runOutput")->click();
+        QCOMPARE(asked, QStringList{"echo b"});
+        QVERIFY(QDir(place.filePath("mine/b")).entryList({"*.log"}).isEmpty());
+        answer = true;
+        dialog.findChild<QPushButton*>("runOutput")->click();
+        QVERIFY2(!QDir(place.filePath("mine/b")).entryList({"*.log"}).isEmpty(), qPrintable(log->toPlainText()));
+        // Its only job gone, the output goes too: it would become one of all jobs.
+        dialog.findChild<QPushButton*>("removeJob")->click();
+        QCOMPARE(outputs->rowCount(), 2);
     }
 
     void chainsAndTuningProfilesAreSetInTheBoardSetup() {

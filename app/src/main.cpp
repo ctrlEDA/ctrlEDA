@@ -12,6 +12,7 @@
 #include "Appearance.h"
 #include "Application.h"
 #include "BoardView.h"
+#include "JobsDialog.h"
 #include "MainWindow.h"
 #include "Settings.h"
 #include "Theme.h"
@@ -63,7 +64,14 @@ int main(int argc, char* argv[]) {
     parser.addOption(solid);
     QCommandLineOption pdf("pdf", "Write the schematic and the board of the opened file to the PDF <file> and quit.", "file");
     parser.addOption(pdf);
+    QCommandLineOption jobs("jobs", "Run the jobs of the opened file, write what they make and quit.");
+    parser.addOption(jobs);
+    QCommandLineOption output("output", "With --jobs: only the output of this <name>.", "name");
+    parser.addOption(output);
+    QCommandLineOption commands("commands", "With --jobs: jobs may run commands.");
+    parser.addOption(commands);
     parser.process(app);
+    const bool quiet = parser.isSet(jobs) || parser.isSet("pdf") || parser.isSet("screenshot");
 
     Theme::apply(app, settings.scheme);
     Appearance::loadFonts();
@@ -71,7 +79,7 @@ int main(int argc, char* argv[]) {
 
     MainWindow window;
     window.resize(1440, 900);
-    if (!parser.isSet(screenshot) && !parser.isSet(pdf)) {
+    if (!quiet) {
         window.restoreWindow();
     }
     QString foreign;
@@ -80,7 +88,7 @@ int main(int argc, char* argv[]) {
         // unsaved work: it tells what came with it.
         const QString file = parser.positionalArguments().first();
         const bool own = QFileInfo(file).suffix().compare(QStringLiteral("ctrlboard"), Qt::CaseInsensitive) == 0 || !QFileInfo::exists(file);
-        if (parser.isSet(screenshot) || parser.isSet(pdf)) {
+        if (quiet) {
             QString problem;
             if (!window.openQuietly(file, &problem)) {
                 qCritical("%s", qPrintable(problem));
@@ -95,6 +103,7 @@ int main(int argc, char* argv[]) {
     if (parser.isSet(schematic)) {
         window.showSchematic();
     }
+    if (parser.isSet(jobs)) return runJobsQuietly(window.session().board, parser.positionalArguments().value(0), parser.value(output), parser.isSet(commands));
     window.show();
     if (parser.isSet(library)) {
         // After the libraries are read, which the window does once it is shown.
@@ -106,7 +115,7 @@ int main(int argc, char* argv[]) {
     }
     // Work left unsaved by a start that crashed: offered once the window is up. Then the windows of their
     // own as they were left, and - when no file was given to open - the start page.
-    if (!parser.isSet(screenshot) && !parser.isSet(pdf)) {
+    if (!quiet) {
         const bool fileGiven = !parser.positionalArguments().isEmpty();
         QTimer::singleShot(0, &window, [&window, fileGiven, foreign] {
             window.offerRecovery();

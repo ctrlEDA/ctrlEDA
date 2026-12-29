@@ -31,7 +31,9 @@
 #include "ctrleda/io/OrcadSchematic.h"
 #include "ctrleda/io/TextBoards.h"
 #include "ctrleda/io/EasyEdaImport.h"
+#include "ctrleda/io/Jobs.h"
 #include "ctrleda/io/KicadImport.h"
+#include "ctrleda/jobs/Run.h"
 #include "ctrleda/mcp/Session.h"
 
 #include "ctrleda/mcp/Server.h"
@@ -59,6 +61,13 @@ void printUsage(std::ostream& out) {
         << "                            (.prj .pcb .sch), EasyEDA (.json .epro .epro2 .zip),\n"
         << "                            PADS (.pcb .sch .asc .txt), or what P-CAD and gEDA keep as text (.pcb .sch); --board names\n"
         << "                            one of several boards in a project of EasyEDA Pro. import-kicad is the same.\n"
+        << "  ctrleda-cli jobs <board.ctrlboard> [--output <name>]... [--from <file>] [--list] [--commands] [--stop]\n"
+        << "                            Run the jobs of a board: checks, Gerber and drill files, lists, pictures ... into the\n"
+        << "                            folders and ZIP files its outputs name. --output runs one of them (by its name, its\n"
+        << "                            path or its id), --from takes the jobs of another file (.ctrljobs, .kicad_jobset,\n"
+        << "                            .ctrlboard), --commands lets jobs run commands, --stop ends an output at the first\n"
+        << "                            job that fails. Ends with 1 when something failed. PDF drawings need the program with\n"
+        << "                            its window: ctrlEDA --jobs <board.ctrlboard>.\n"
         << "  ctrleda-cli footprint-graphics <folder or file>... --into <library.ctrllib>\n"
         << "                            Give the footprints of a library their silkscreen, fabrication outline,\n"
         << "                            courtyard and texts from KiCad footprints of the same name.\n"
@@ -97,6 +106,56 @@ ctrleda::core::Board importProject(const std::string& path, ctrleda::io::KicadPr
 }
 
 // Converts every KiCad footprint and symbol under the given paths into one library file.
+int runJobs(const std::string& input, const std::string& from, const std::vector<std::string>& wanted, bool list, bool commands, bool stop) {
+    using namespace ctrleda;
+    try {
+        const core::Board board = io::loadBoard(input);
+        core::JobSet set = board.jobs;
+        if (!from.empty()) {
+            std::vector<std::string> notes;
+            set = std::filesystem::path(from).extension() == ".ctrlboard" ? io::loadBoard(from).jobs : io::readJobs(io::readTextFile(from), &notes);
+            for (const std::string& note : notes) std::cerr << "Note: " << note << "\n";
+        }
+        const auto called = [](const auto& one, const std::string& usual) { return one.name.empty() ? usual : one.name; };
+        const auto jobName = [&](const core::Job& job) { const core::JobKind* kind = core::jobKind(job.kind); return called(job, kind ? kind->meaning : job.kind); };
+        if (set.outputs.empty()) {
+            std::cerr << "The board has no outputs for its jobs. Set them in the window: File > Export > Jobs...\n";
+            return 2;
+        }
+        std::vector<const core::JobOutput*> outputs;
+        for (const std::string& name : wanted) {
+            const std::size_t before = outputs.size();
+            for (const core::JobOutput& output : set.outputs) if (output.name == name || output.path == name || output.id == name) outputs.push_back(&output);
+            if (outputs.size() == before) {
+                std::cerr << "There is no output " << name << "\n";
+                return 2;
+            }
+        }
+        if (wanted.empty()) for (const core::JobOutput& output : set.outputs) outputs.push_back(&output);
+        jobs::Around around;
+        around.boardFile = input, around.commands = commands, around.stopAtFailure = stop;
+        bool good = true;
+        for (const core::JobOutput* output : outputs) {
+            std::cout << called(*output, output->path) << "\n";
+            const std::vector<const core::Job*> jobs = core::jobsOf(set, *output);
+            if (list) {
+                for (const core::Job* job : jobs) std::cout << "  " << jobName(*job) << "\n";
+                continue;
+            }
+            const jobs::OutputResult result = jobs::run(board, set, *output, around);
+            for (std::size_t i = 0; i < result.jobs.size(); ++i) {
+                std::cout << "  " << (result.jobs[i].good ? "done    " : "failed  ") << jobName(*jobs[i]) << (result.jobs[i].message.empty() ? "" : ": " + result.jobs[i].message) << "\n";
+            }
+            std::cout << "  " << (result.written ? "written to " + result.where : result.message) << "\n";
+            good = good && result.good;
+        }
+        return good ? 0 : 1;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << "\n";
+        return 2;
+    }
+}
+
 void writeLibraryWithModels(const std::string& output, std::vector<ctrleda::core::Footprint> footprints,
                             const std::vector<ctrleda::core::SymbolDef>& symbols, ctrleda::io::ModelFileWriter* aside = nullptr);
 
@@ -626,6 +685,25 @@ int main(int argc, char* argv[]) {
             return 2;
         }
         return basicModels(folder, output, names);
+    }
+    if (command == "jobs") {
+        std::string input, from;
+        std::vector<std::string> wanted;
+        bool list = false, commands = false, stop = false;
+        for (int i = 2; i < argc; ++i) {
+            const std::string_view argument = argv[i];
+            if (argument == "--output" && i + 1 < argc) wanted.push_back(argv[++i]);
+            else if (argument == "--from" && i + 1 < argc) from = argv[++i];
+            else if (argument == "--list") list = true;
+            else if (argument == "--commands") commands = true;
+            else if (argument == "--stop") stop = true;
+            else input = argument;
+        }
+        if (input.empty()) {
+            std::cerr << "jobs needs a board\n";
+            return 2;
+        }
+        return runJobs(input, from, wanted, list, commands, stop);
     }
     if (command == "import-kicad" || command == "import-project") {
         std::string input, output, which;

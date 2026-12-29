@@ -23,6 +23,9 @@ LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"\s*')
 # The kinds of findings of the two checks: {"off_grid", "A pin is off the grid", Severity::Warning}.
 CHECKS = [ROOT / "drc" / "src" / "Drc.cpp", ROOT / "core" / "src" / "SchCheck.cpp"]
 KIND = re.compile(r'\{"[a-z_]+",\s*"((?:[^"\\]|\\.)+)",\s*(?:core::)?Severity::')
+# The kinds of jobs, their options and choices: {"gerbers", "Gerber files", ...}.
+JOBS = ROOT / "core" / "src" / "Jobs.cpp"
+JOB = re.compile(r'\{"[a-z_0-9]+",\s*"((?:[^"\\]|\\.)+)"')
 ESCAPES = {"n": "\n", "t": "\t", '"': '"', "\\": "\\"}
 
 
@@ -52,6 +55,10 @@ def texts():
             text = unescape(kind.group(1))
             if text not in found:
                 found.append(text)
+    for kind in JOB.finditer(JOBS.read_text(encoding="utf-8").split("const JobKind* jobKind(")[0]):
+        text = unescape(kind.group(1))
+        if text not in found:
+            found.append(text)
     return found
 
 

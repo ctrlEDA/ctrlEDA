@@ -19,4 +19,7 @@ namespace ctrleda::io {
 // are Excellon. Everything is seen from the front of the board.
 std::map<std::string, std::string> fabricationFiles(const core::Board& board, const std::string& name);
 
+// The layer build in words, from the front to the back: the one of the board, or the usual one for its layers.
+std::string stackupText(const core::Board& board, const std::string& name);
+
 }  // namespace ctrleda::io

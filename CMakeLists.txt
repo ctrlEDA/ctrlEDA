@@ -48,6 +48,7 @@ add_subdirectory(io)     # .ctrlboard and .ctrllib files, KiCad import, pictures
 add_subdirectory(drc)    # design rule check
 add_subdirectory(route)  # autorouter
 add_subdirectory(step)   # 3D models of components from STEP files (Open CASCADE, when it is there)
+add_subdirectory(jobs)   # what is written and checked for a board, one after the other
 add_subdirectory(mcp)    # Model Context Protocol server: lets AI agents drive a session
 add_subdirectory(cli)    # headless command line tool, hosts the MCP server
 

@@ -1,4 +1,5 @@
 #include "ctrleda/io/BoardFile.h"
+#include "JobsJson.h"
 #include "ctrleda/core/SchCheck.h"
 
 #include <algorithm>
@@ -1267,6 +1268,7 @@ std::string writeBoard(const Board& board) {
         j["rules"]["net_chains"].push_back(entry);
     }
     if (board.rules.sheetsAreClasses) j["rules"]["sheets_are_part_classes"] = true;
+    if (!board.jobs.empty()) j["jobs"] = jobsJson(board.jobs);
     j["nets"] = json::array();
     for (std::size_t i = 1; i < board.nets.size(); ++i) {
         json net = {{"name", board.nets[i].name}};
@@ -1902,6 +1904,7 @@ Board readBoard(const std::string& text) {
             }
             if (!offer.mpn.empty() || !offer.sku.empty()) board.offers.push_back(offer);
         }
+        if (j.contains("jobs")) board.jobs = jobsFrom(j["jobs"]);
         for (const json& entry : j.value("variants", json::array())) {
             Board::Variant variant;
             variant.name = entry.value("name", "");

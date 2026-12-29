@@ -16,6 +16,7 @@ add_library(ctrleda_ui STATIC
   src/BoardSetup.cpp
   src/RulesPage.cpp
   src/Stitchings.cpp
+  src/JobsDialog.cpp
   src/LayerForms.cpp
   src/PartsTableDialog.cpp
   src/PartPins.cpp
@@ -97,6 +98,7 @@ target_link_libraries(ctrleda_ui PUBLIC
   ctrleda::drc
   ctrleda::route
   ctrleda::mcp
+  ctrleda::jobs
   Qt6::Widgets
   Qt6::Svg
   Qt6::Network
