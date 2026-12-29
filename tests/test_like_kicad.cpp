@@ -346,7 +346,7 @@ TEST_CASE("Rules KiCad has and ctrlEDA cannot read become remarks, the others wo
     folder.write("b.kicad_pcb", R"((kicad_pcb (version 20240108) (net 0 "") (net 1 "A") (gr_rect (start 0 0) (end 20 20) (layer "Edge.Cuts"))
       (gr_text_box "in a frame" (start 1 1) (end 9 4) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))) (border yes) (stroke (width 0.1) (type solid)))))");
     folder.write("b.kicad_pro", R"({"board": {"design_settings": {"rules": {"min_clearance": 0.1}}}})");
-    folder.write("b.kicad_dru", "(version 1)\n(rule chains (condition \"A.inNetChain('x')\") (constraint clearance (min 1mm)))\n"
+    folder.write("b.kicad_dru", "(version 1)\n(rule chains (condition \"A.ofTomorrow('x')\") (constraint clearance (min 1mm)))\n"
                                 "(rule wide (condition \"A.NetName == 'A'\") (constraint track_width (min 0.5mm)))\n");
     io::KicadProjectReport report;
     Board board = io::importKicadProject((folder.path / "b.kicad_pro").string(), &report);

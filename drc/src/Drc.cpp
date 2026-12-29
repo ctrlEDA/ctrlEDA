@@ -433,6 +433,12 @@ const std::vector<CheckType>& checkTypes() {
         {"via_stack", "More micro vias stand on each other than a rule allows", Severity::Error},
         {"line_width", "A drawn line is thinner or thicker than a rule asks", Severity::Warning},
         {"net_conflict", "A pad is on another net than in the schematic", Severity::Ignore},
+        {"chain_length", "A chain of nets is longer or shorter than a rule allows", Severity::Error},
+        {"chain_stub", "What branches off a chain of nets is longer than a rule allows", Severity::Error},
+        {"chain_return_path", "A chain of nets runs where the copper a rule asks for is missing", Severity::Error},
+        {"chain_profiles", "The nets of a chain have different tuning profiles", Severity::Warning},
+        {"tuning_profile_missing", "A net class names a tuning profile the board does not have", Severity::Warning},
+        {"tuning_profile_width", "A track is not as wide as its tuning profile says", Severity::Ignore},
         {"copper_sliver", "Copper runs out into a sharp point that may come loose", Severity::Warning},
         {"footprint_type", "A footprint says it is soldered on the surface or through holes, and its pads say otherwise", Severity::Ignore},
     };

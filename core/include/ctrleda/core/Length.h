@@ -8,7 +8,7 @@
 namespace ctrleda::core {
 
 // How long the copper of a net is: the sum of its tracks, in nanometres. Vias and poured
-// copper do not count; teardrops neither.
+// copper do not count; teardrops neither. The ways inside the packages (Pad::dieLength) do, once a track is laid.
 double netLength(const Board& board, int net);
 // How long a signal takes along the copper of a net, in picoseconds: each track by the build of the board on its
 // layer (on an outer layer half in air, on an inner one wholly in the dielectric), and through its vias as deep as
@@ -16,6 +16,29 @@ double netLength(const Board& board, int net);
 double netDelay(const Board& board, int net);
 // The delay of one millimetre of track of this width on a copper layer, ps.
 double delayPerMm(const Board& board, int layer, Coord width);
+
+// The same on the tracks of a net: as the tuning profile of its class says, when it has one.
+double delayPerMm(const Board& board, int net, int layer, Coord width);
+
+// How a chain of nets (NetChain) runs. When both its ends are said and its copper joins them, the way from the one
+// to the other, through the parts in series (as far as their pads are apart), and what branches off it; else the sum of
+// its tracks and those parts.
+struct ChainPath {
+    enum class Status { Through, NoEnds, Open, Loop } status = Status::NoEnds;
+    double length = 0;   // nm
+    double delay = 0;    // ps
+    struct Stub {
+        Point at;        // where it leaves the way
+        int layer = 0;
+        double length = 0, delay = 0;
+    };
+    std::vector<Stub> stubs;
+};
+std::vector<int> chainNets(const Board& board, const NetChain& chain);
+ChainPath chainPath(const Board& board, const NetChain& chain);
+// Chains that could be made: signals that go on through a part in series and are in no chain yet, with the pads
+// they run between when these are plain.
+std::vector<NetChain> possibleChains(const Board& board);
 
 // The nets a length group names, by their indices, in the order of the board's nets.
 std::vector<int> lengthGroupNets(const Board& board, const Board::LengthGroup& group);

@@ -182,6 +182,14 @@ RuleDialog::RuleDialog(const Board& board, const CustomRules::Rule* rule, QWidge
         grid->addWidget(box, i / 4, i % 4);
     }
     m_form->addRow(tr("Not allowed"), m_items);
+    m_under = new QLineEdit(this);
+    m_under->setObjectName(QStringLiteral("under"));
+    m_under->setPlaceholderText(QStringLiteral("B.Cu"));
+    m_form->addRow(tr("Copper on the layer"), m_under);
+    m_underNet = new QLineEdit(this);
+    m_underNet->setObjectName(QStringLiteral("underNet"));
+    m_underNet->setPlaceholderText(QStringLiteral("GND"));
+    m_form->addRow(tr("Of the net"), m_underNet);
     m_connection = new QComboBox(this);
     m_connection->addItems({tr("Solid"), tr("Thermal relief"), tr("Not joined")});
     m_form->addRow(tr("Joined"), m_connection);
@@ -252,6 +260,7 @@ RuleDialog::RuleDialog(const Board& board, const CustomRules::Rule* rule, QWidge
             else m_length[i]->setValue(*values[i] / 1e6);
         }
         for (const std::string& item : c.items) {
+            if (c.type == "return_path") (item.rfind("layer=", 0) == 0 ? m_under : m_underNet)->setText(QString::fromStdString(item.substr(item.find('=') + 1)));
             if (auto* box = m_items->findChild<QCheckBox*>(QStringLiteral("no_") + QString::fromStdString(item))) box->setChecked(true);
             for (int i = 0; i < 3; ++i) if (item == kConnections[i]) m_connection->setCurrentIndex(i);
         }
@@ -277,6 +286,7 @@ void RuleDialog::typeChanged() {
         m_form->setRowVisible(m_number[i], wanted[i] && !length);
     }
     m_form->setRowVisible(m_items, now.value == Value::Items && std::string(now.type) == "disallow");
+    for (QLineEdit* line : {m_under, m_underNet}) m_form->setRowVisible(line, std::string(now.type) == "return_path");
     m_form->setRowVisible(m_connection, now.value == Value::Connection);
     m_form->setRowVisible(m_test, now.value == Value::Test);
     m_form->setRowVisible(m_kind[1]->parentWidget(), now.pair);
@@ -332,6 +342,10 @@ CustomRules::Rule RuleDialog::rule() const {
             const auto* box = m_items->findChild<QCheckBox*>(QStringLiteral("no_") + QLatin1String(item));
             if (box && box->isChecked()) c.items.push_back(item);
         }
+    }
+    if (c.type == "return_path") {
+        if (const QString layer = m_under->text().trimmed(); !layer.isEmpty()) c.items.push_back("layer=" + layer.toStdString());
+        if (const QString net = m_underNet->text().trimmed(); !net.isEmpty()) c.items.push_back("net=" + net.toStdString());
     }
     if (now.value == Value::Connection) c.items.push_back(kConnections[m_connection->currentIndex()]);
     if (now.value == Value::Test) c.test = m_test->text().trimmed().toStdString();

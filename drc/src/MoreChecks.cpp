@@ -474,6 +474,104 @@ void moreChecks(const Board& board, const std::vector<CopperItem>& items, const 
         }
     }
 
+    // ---- chains of nets: how long from end to end, what branches off, and the copper under them ----------------------
+    if (custom.has("net_chain_length") || custom.has("stub_length") || custom.has("return_path")) {
+        for (const NetChain& chain : board.rules.netChains) {
+            const std::vector<int> nets = chainNets(board, chain);
+            const RuleConstraint *length = nullptr, *branch = nullptr, *under = nullptr;
+            Point at{};
+            for (std::size_t t = 0; t < board.tracks.size(); ++t) {
+                const Track& track = board.tracks[t];
+                if (track.teardrop || std::find(nets.begin(), nets.end(), track.net) == nets.end()) continue;
+                const RuleItem item{RuleItem::Kind::Track, static_cast<int>(t), -1, track.net, track.layer, Shape::capsule(toVec(track.a), toVec(track.b), static_cast<double>(track.width) / 2)};
+                if (at == Point{}) at = trackMiddle(track);
+                if (!length) length = custom.find(board, "net_chain_length", item);
+                if (!branch) branch = custom.find(board, "stub_length", item);
+                if (!under) under = custom.find(board, "return_path", item);
+                if ((length || !custom.has("net_chain_length")) && (branch || !custom.has("stub_length")) && (under || !custom.has("return_path"))) break;
+            }
+            const auto said = [](double value, bool time) {
+                if (!time) return mm(value);
+                char buffer[32];
+                std::snprintf(buffer, sizeof buffer, "%.1f ps", value);
+                return std::string(buffer);
+            };
+            if (length || branch) {
+                const ChainPath path = chainPath(board, chain);
+                if (length) {
+                    const double is = length->time ? path.delay : path.length, room = length->time ? 0.05 : 1;
+                    if (length->min && is + room < *length->min) add("chain_length", "the chain " + chain.name + " is " + said(is, length->time) + " long, at least " + said(*length->min, length->time) + " is asked for" + byRule(*length), at, -1, is / 1e6, *length->min / 1e6);
+                    if (length->max && is - room > *length->max) add("chain_length", "the chain " + chain.name + " is " + said(is, length->time) + " long, " + said(*length->max, length->time) + " at most is asked for" + byRule(*length), at, -1, is / 1e6, *length->max / 1e6);
+                }
+                if (branch) {
+                    const double room = branch->time ? 0.05 : 1;
+                    const auto judge = [&](double is, Point where, int layer) {
+                        if ((!branch->max || is - room <= *branch->max) && (!branch->min || is + room >= *branch->min)) return;
+                        const double asked = branch->max && is > *branch->max ? *branch->max : *branch->min;
+                        add("chain_stub", "a branch of the chain " + chain.name + " is " + said(is, branch->time) + " long, " + said(asked, branch->time) + " is asked for" + byRule(*branch), where, layer, is / 1e6, asked / 1e6);
+                    };
+                    if (path.status == ChainPath::Status::Through) {
+                        for (const ChainPath::Stub& stub : path.stubs) judge(branch->time ? stub.delay : stub.length, stub.at, stub.layer);
+                    } else {
+                        // No way from end to end: each net that has no end on it counts as a branch.
+                        for (int net : nets) {
+                            const auto ends = [&](const std::string& end) {
+                                const std::size_t dot = end.rfind('.');
+                                const int part = dot == std::string::npos ? -1 : board.findFootprint(end.substr(0, dot));
+                                if (part < 0) return false;
+                                const std::vector<Pad>& pads = board.footprints[static_cast<std::size_t>(part)].pads;
+                                return std::any_of(pads.begin(), pads.end(), [&](const Pad& pad) { return pad.net == net && pad.name == end.substr(dot + 1); });
+                            };
+                            if (ends(chain.from) || ends(chain.to)) continue;
+                            for (const Track& track : board.tracks) {
+                                if (track.net != net || track.teardrop) continue;
+                                judge(branch->time ? netDelay(board, net) : netLength(board, net), trackMiddle(track), track.layer);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (under) {
+                std::string layer, net;
+                for (const std::string& item : under->items) (item.rfind("layer=", 0) == 0 ? layer : net) = item.substr(item.find('=') + 1);
+                const int reference = board.findLayer(layer);
+                if (reference < 0) continue;
+                for (const BarePlace& place : withoutCopper(board, nets, reference, net)) {
+                    add("chain_return_path", "the chain " + chain.name + " has no copper" + (net.empty() ? "" : " of " + net) + " on " + layer + " here" + byRule(*under), place.at, place.layer, 0, 0);
+                }
+            }
+        }
+    }
+    if (asked("chain_profiles")) {
+        for (const NetChain& chain : board.rules.netChains) {
+            std::set<std::string> profiles;
+            for (int net : chainNets(board, chain)) {
+                const NetClass* netClass = board.classOf(net);
+                profiles.insert(netClass ? netClass->tuningProfile : std::string());
+            }
+            if (profiles.size() > 1) add("chain_profiles", "the nets of the chain " + chain.name + " have different tuning profiles", {}, -1, 0, 0);
+        }
+    }
+    if (asked("tuning_profile_missing")) {
+        for (const NetClass& netClass : board.rules.classes) {
+            if (netClass.tuningProfile.empty() || std::any_of(board.rules.tuningProfiles.begin(), board.rules.tuningProfiles.end(), [&](const TuningProfile& one) { return one.name == netClass.tuningProfile; })) continue;
+            add("tuning_profile_missing", "the net class " + netClass.name + " names the tuning profile " + netClass.tuningProfile + ", which the board does not have", {}, -1, 0, 0);
+        }
+    }
+    if (asked("tuning_profile_width") && !board.rules.tuningProfiles.empty()) {
+        std::set<int> paired;
+        for (const DiffPair& pair : findDiffPairs(board)) paired.insert(pair.positive), paired.insert(pair.negative);
+        for (std::size_t t = 0; t < board.tracks.size(); ++t) {
+            const Track& track = board.tracks[t];
+            if (track.teardrop) continue;
+            const TuningProfile* profile = board.tuningProfileOf(track.net);
+            const TuningProfile::Layer* there = profile && (!profile->pair || paired.count(track.net)) ? profile->on(track.layer) : nullptr;
+            if (!there || there->width <= 0 || track.width == there->width) continue;
+            add("tuning_profile_width", "track " + std::to_string(t) + " is " + mm(static_cast<double>(track.width)) + " wide, the tuning profile " + profile->name + " says " + mm(static_cast<double>(there->width)), trackMiddle(track), track.layer, toMm(track.width), toMm(there->width));
+        }
+    }
+
     // ---- tracks: the corners and the pieces ---------------------------------------------------------------------------
     if (custom.has("track_segment_length")) {
         for (std::size_t t = 0; t < board.tracks.size(); ++t) {

@@ -1,4 +1,5 @@
 #include "ctrleda/core/Length.h"
+#include <tuple>
 
 #include "ctrleda/core/Copper.h"
 
@@ -18,6 +19,7 @@ double netLength(const Board& board, int net) {
             length += trackLength(track);
         }
     }
+    if (length > 0) for (const Footprint& footprint : board.footprints) for (const Pad& pad : footprint.pads) if (pad.net == net) length += static_cast<double>(pad.dieLength);
     return length;
 }
 
@@ -33,39 +35,72 @@ double delayPerMm(const Board& board, int layer, Coord width) {
     return kPerMm * std::sqrt(effective);
 }
 
+double delayPerMm(const Board& board, int net, int layer, Coord width) {
+    if (const TuningProfile* profile = board.tuningProfileOf(net)) {
+        if (const TuningProfile::Layer* there = profile->on(layer); there && there->delay > 0) return there->delay;
+    }
+    return delayPerMm(board, layer, width);
+}
+
+namespace {
+
+// How deep the middle of each copper layer lies, and the time through a millimetre of the board, ps.
+struct Depths {
+    std::vector<double> of;
+    double perMm = 0;
+    explicit Depths(const Board& board) {
+        double down = 0, weighed = 0, dielectric = 0;
+        for (const Board::StackLayer& layer : stackupOf(board)) {
+            const double t = static_cast<double>(layer.thickness);
+            if (layer.copper) of.push_back(down + t / 2);
+            else weighed += layer.epsilon * t, dielectric += t;
+            down += t;
+        }
+        perMm = 1000.0 / 299.792458 * std::sqrt(dielectric > 0 ? weighed / dielectric : 4.5);
+    }
+    double between(int a, int b) const {
+        const int last = static_cast<int>(of.size()) - 1;
+        return last < 0 ? 0 : std::abs(of[static_cast<std::size_t>(std::clamp(a, 0, last))] - of[static_cast<std::size_t>(std::clamp(b, 0, last))]);
+    }
+};
+
+double viaDelay(const Depths& depths, const TuningProfile* profile, int from, int to) {
+    if (profile) {
+        for (const TuningProfile::Via& via : profile->vias) if ((via.from == from && via.to == to) || (via.from == to && via.to == from)) return via.delay;
+        if (profile->viaDelay > 0) return depths.between(from, to) / 1e6 * profile->viaDelay;
+    }
+    return depths.between(from, to) / 1e6 * depths.perMm;
+}
+
+}  // namespace
+
 double netDelay(const Board& board, int net) {
     std::map<std::pair<int, Coord>, double> per;
     double delay = 0;
     for (const Track& track : board.tracks) {
         if (track.net != net || track.teardrop) continue;
         const auto [known, added] = per.try_emplace({track.layer, track.width}, 0.0);
-        if (added) known->second = delayPerMm(board, track.layer, track.width);
+        if (added) known->second = delayPerMm(board, net, track.layer, track.width);
         delay += trackLength(track) / 1e6 * known->second;
     }
     // Vias: from the highest to the lowest layer a track of the net meets them on.
-    const std::vector<Board::StackLayer> stack = stackupOf(board);
-    std::vector<double> depth;   // of the middle of each copper layer
-    double down = 0, weighed = 0, dielectric = 0;
-    for (const Board::StackLayer& layer : stack) {
-        const double t = static_cast<double>(layer.thickness);
-        if (layer.copper) depth.push_back(down + t / 2);
-        else weighed += layer.epsilon * t, dielectric += t;
-        down += t;
-    }
-    const double through = 1000.0 / 299.792458 * std::sqrt(dielectric > 0 ? weighed / dielectric : 4.5);
+    const Depths depths(board);
+    const TuningProfile* profile = board.tuningProfileOf(net);
     for (const Via& via : board.vias) {
         if (via.net != net) continue;
         int high = -1, low = -1;
         for (const Track& track : board.tracks) {
             if (track.net != net || track.teardrop || !viaOnLayer(board, via, track.layer)) continue;
             const double reach = static_cast<double>(std::max(viaDiameterOn(board, via, track.layer), via.drill)) / 2;
-            const auto near = [&](Point p) { return std::hypot(static_cast<double>(p.x - via.position.x), static_cast<double>(p.y - via.position.y)) <= reach; };
-            if (!near(track.a) && !near(track.b)) continue;
+            // Also where it sits on the middle of a track.
+            if (track.bow == 0 ? distance(Shape::capsule(toVec(track.a), toVec(track.b), 0), Shape::circle(toVec(via.position), 0)) > reach
+                               : std::min(std::hypot(static_cast<double>(track.a.x - via.position.x), static_cast<double>(track.a.y - via.position.y)), std::hypot(static_cast<double>(track.b.x - via.position.x), static_cast<double>(track.b.y - via.position.y))) > reach) continue;
             high = high < 0 ? track.layer : std::min(high, track.layer);
             low = std::max(low, track.layer);
         }
-        if (high >= 0 && low > high && low < static_cast<int>(depth.size())) delay += (depth[static_cast<std::size_t>(low)] - depth[static_cast<std::size_t>(high)]) / 1e6 * through;
+        if (high >= 0 && low > high) delay += viaDelay(depths, profile, high, low);
     }
+    if (delay > 0) for (const Footprint& footprint : board.footprints) for (const Pad& pad : footprint.pads) if (pad.net == net) delay += pad.dieDelay;
     return delay;
 }
 
@@ -130,6 +165,226 @@ std::vector<int> signalThrough(const Board& board, int net) {
         }
     }
     return way;
+}
+
+std::vector<int> chainNets(const Board& board, const NetChain& chain) {
+    std::vector<int> nets;
+    for (const std::string& name : chain.nets) if (const int net = board.findNet(name); net > 0) nets.push_back(net);
+    return nets;
+}
+
+ChainPath chainPath(const Board& board, const NetChain& chain) {
+    ChainPath path;
+    const std::vector<int> list = chainNets(board, chain);
+    const std::set<int> nets(list.begin(), list.end());
+    const Depths depths(board);
+
+    // Nodes: a pad (all its layers in one), a via on each of its layers, and every other place where tracks meet.
+    struct Node { Point at; int layer; };
+    struct Edge { int a, b; double length, delay; };
+    std::vector<Node> nodes;
+    std::vector<Edge> edges;
+    std::map<std::pair<int, int>, int> padNode;                 // footprint, pad
+    std::map<int, std::pair<double, double>> dies;              // what is inside the package behind a pad: length, delay
+    std::map<std::tuple<Coord, Coord, int>, int> pointNode;
+    const auto add = [&](Point at, int layer) { nodes.push_back({at, layer}); return static_cast<int>(nodes.size()) - 1; };
+    struct Copper { int net; int layer; Shape shape; int node; };   // of pads (layer -1: all) and vias
+    std::vector<Copper> lands;
+    for (std::size_t f = 0; f < board.footprints.size(); ++f) {
+        const Footprint& footprint = board.footprints[f];
+        for (std::size_t p = 0; p < footprint.pads.size(); ++p) {
+            if (!nets.count(footprint.pads[p].net)) continue;
+            const Pad& pad = footprint.pads[p];
+            const int layer = padLayer(board, footprint, pad), node = add(padPosition(footprint, pad), layer);
+            padNode[{static_cast<int>(f), static_cast<int>(p)}] = node;
+            if (pad.dieLength > 0 || pad.dieDelay > 0) dies[node] = {static_cast<double>(pad.dieLength), pad.dieDelay};
+            for (int l = 0; l < board.copperLayers; ++l) if (layer < 0 || layer == l) lands.push_back({pad.net, l, padShape(board, footprint, pad, l), node});
+        }
+    }
+    for (std::size_t v = 0; v < board.vias.size(); ++v) {
+        const Via& via = board.vias[v];
+        if (!nets.count(via.net)) continue;
+        int before = -1;
+        for (int l = viaFirstLayer(board, via); l <= viaLastLayer(board, via); ++l) {
+            const int node = add(via.position, l);
+            lands.push_back({via.net, l, Shape::circle(toVec(via.position), static_cast<double>(std::max(viaDiameterOn(board, via, l), via.drill)) / 2), node});
+            if (before >= 0) edges.push_back({before, node, 0, viaDelay(depths, board.tuningProfileOf(via.net), l - 1, l)});
+            before = node;
+        }
+    }
+    const auto nodeAt = [&](int net, Point at, int layer) {
+        for (const Copper& land : lands) if (land.net == net && land.layer == layer && distance(land.shape, Shape::circle(toVec(at), 0)) <= 0) return land.node;
+        const auto [there, added] = pointNode.try_emplace({at.x, at.y, layer}, -1);
+        if (added) there->second = add(at, layer);
+        return there->second;
+    };
+    std::map<std::tuple<int, int, Coord>, double> speed;
+    for (const Track& track : board.tracks) {
+        if (!nets.count(track.net) || track.teardrop) continue;
+        const auto [per, fresh] = speed.try_emplace({track.net, track.layer, track.width}, 0.0);
+        if (fresh) per->second = delayPerMm(board, track.net, track.layer, track.width);
+        // Where another track ends on its middle, or a land sits there, it is cut in two.
+        std::vector<std::pair<double, int>> along;   // how far from its beginning, in parts of its length; the node
+        const double whole = trackLength(track), dx = static_cast<double>(track.b.x - track.a.x), dy = static_cast<double>(track.b.y - track.a.y), square = dx * dx + dy * dy;
+        along.push_back({0, nodeAt(track.net, track.a, track.layer)}), along.push_back({1, nodeAt(track.net, track.b, track.layer)});
+        if (track.bow == 0 && square > 0) {
+            const auto cut = [&](Point at, double reach, int layer) {
+                const double x = static_cast<double>(at.x - track.a.x), y = static_cast<double>(at.y - track.a.y), t = (x * dx + y * dy) / square;
+                if (t <= 0 || t >= 1 || std::hypot(x - t * dx, y - t * dy) > reach) return;
+                const int node = nodeAt(track.net, at, layer);
+                if (node != along[0].second && node != along[1].second) along.push_back({t, node});
+            };
+            for (const Track& other : board.tracks) {
+                if (&other == &track || other.net != track.net || other.layer != track.layer || other.teardrop) continue;
+                const double reach = static_cast<double>(track.width) / 2;
+                cut(other.a, reach, track.layer), cut(other.b, reach, track.layer);
+            }
+            for (const Copper& land : lands) {
+                if (land.net == track.net && land.layer == track.layer) cut(nodes[static_cast<std::size_t>(land.node)].at, static_cast<double>(track.width) / 2, track.layer);
+            }
+        }
+        std::sort(along.begin(), along.end());
+        for (std::size_t i = 1; i < along.size(); ++i) {
+            if (along[i].second == along[i - 1].second) continue;
+            const double length = whole * (along[i].first - along[i - 1].first);
+            edges.push_back({along[i - 1].second, along[i].second, length, length / 1e6 * per->second});
+        }
+    }
+    // The parts in series: from each pad on one net of the chain to each on another. As fast as the tracks of the chain are.
+    double bridge = 0;
+    for (int net : list) if (const TuningProfile* profile = board.tuningProfileOf(net); profile && bridge <= 0) bridge = profile->bridgeDelay;
+    if (bridge <= 0 && !speed.empty()) bridge = speed.begin()->second;
+    std::vector<Edge> bridges;
+    double across = 0;   // the widest of each part, for the sum
+    for (std::size_t f = 0; f < board.footprints.size(); ++f) {
+        const std::vector<Pad>& pads = board.footprints[f].pads;
+        double widest = 0;
+        for (std::size_t a = 0; a < pads.size(); ++a) {
+            for (std::size_t b = a + 1; b < pads.size(); ++b) {
+                if (pads[a].net == pads[b].net || !nets.count(pads[a].net) || !nets.count(pads[b].net)) continue;
+                const Point p = padPosition(board.footprints[f], pads[a]), q = padPosition(board.footprints[f], pads[b]);
+                const double apart = std::hypot(static_cast<double>(p.x - q.x), static_cast<double>(p.y - q.y));
+                bridges.push_back({padNode[{static_cast<int>(f), static_cast<int>(a)}], padNode[{static_cast<int>(f), static_cast<int>(b)}], apart, apart / 1e6 * bridge});
+                widest = std::max(widest, apart);
+            }
+        }
+        across += widest;
+    }
+
+    const auto sum = [&](ChainPath::Status status) {
+        path.status = status;
+        path.length = across, path.delay = across / 1e6 * bridge;
+        for (int net : list) path.length += netLength(board, net), path.delay += netDelay(board, net);
+        return path;
+    };
+    const auto endOf = [&](const std::string& end) {
+        const std::size_t dot = end.rfind('.');
+        const int part = dot == std::string::npos ? -1 : board.findFootprint(end.substr(0, dot));
+        if (part < 0) return -1;
+        const std::vector<Pad>& pads = board.footprints[static_cast<std::size_t>(part)].pads;
+        for (std::size_t p = 0; p < pads.size(); ++p) {
+            if (pads[p].name != end.substr(dot + 1)) continue;
+            if (const auto node = padNode.find({part, static_cast<int>(p)}); node != padNode.end()) return node->second;
+        }
+        return -1;
+    };
+    const int from = endOf(chain.from), to = endOf(chain.to);
+    if (from < 0 || to < 0 || from == to) return sum(ChainPath::Status::NoEnds);
+
+    edges.insert(edges.end(), bridges.begin(), bridges.end());
+    // Several pieces between the same two places are one (tracks laid over each other), the shortest.
+    std::map<std::pair<int, int>, Edge> single;
+    for (const Edge& edge : edges) {
+        const auto [there, added] = single.try_emplace({std::min(edge.a, edge.b), std::max(edge.a, edge.b)}, edge);
+        if (!added && edge.length < there->second.length) there->second = edge;
+    }
+    edges.clear();
+    std::vector<std::vector<int>> at(nodes.size());
+    for (const auto& [ends, edge] : single) {
+        at[static_cast<std::size_t>(edge.a)].push_back(static_cast<int>(edges.size())), at[static_cast<std::size_t>(edge.b)].push_back(static_cast<int>(edges.size()));
+        edges.push_back(edge);
+    }
+    // From one end over all the copper: a tree leads to every place by one way only.
+    std::vector<int> by(nodes.size(), -2);
+    std::vector<int> open{from};
+    by[static_cast<std::size_t>(from)] = -1;
+    bool loop = false;
+    while (!open.empty()) {
+        const int node = open.back();
+        open.pop_back();
+        for (int e : at[static_cast<std::size_t>(node)]) {
+            if (e == by[static_cast<std::size_t>(node)]) continue;
+            const Edge& edge = edges[static_cast<std::size_t>(e)];
+            const int next = edge.a == node ? edge.b : edge.a;
+            if (by[static_cast<std::size_t>(next)] != -2) { loop = true; continue; }
+            by[static_cast<std::size_t>(next)] = e, open.push_back(next);
+        }
+    }
+    if (by[static_cast<std::size_t>(to)] == -2) return sum(ChainPath::Status::Open);
+    if (loop) return sum(ChainPath::Status::Loop);
+    path.status = ChainPath::Status::Through;
+    std::vector<char> on(nodes.size(), 0), used(edges.size(), 0);
+    on[static_cast<std::size_t>(from)] = 1;
+    for (int node = to; node != from;) {
+        const int e = by[static_cast<std::size_t>(node)];
+        const Edge& edge = edges[static_cast<std::size_t>(e)];
+        path.length += edge.length, path.delay += edge.delay;
+        on[static_cast<std::size_t>(node)] = 1, used[static_cast<std::size_t>(e)] = 1;
+        node = edge.a == node ? edge.b : edge.a;
+    }
+    for (int end : {from, to}) if (const auto die = dies.find(end); die != dies.end()) path.length += die->second.first, path.delay += die->second.second;
+    // What hangs on the way: each piece that leaves it, with all behind it.
+    for (std::size_t node = 0; node < nodes.size(); ++node) {
+        if (!on[node]) continue;
+        for (int first : at[node]) {
+            if (used[static_cast<std::size_t>(first)]) continue;
+            ChainPath::Stub stub;
+            stub.at = nodes[node].at, stub.layer = nodes[node].layer;
+            std::vector<std::pair<int, int>> behind{{static_cast<int>(node), first}};
+            bool copper = false;
+            while (!behind.empty()) {
+                const auto [here, e] = behind.back();
+                behind.pop_back();
+                if (used[static_cast<std::size_t>(e)]) continue;
+                used[static_cast<std::size_t>(e)] = 1;
+                const Edge& edge = edges[static_cast<std::size_t>(e)];
+                stub.length += edge.length, stub.delay += edge.delay;
+                const int next = edge.a == here ? edge.b : edge.a;
+                copper = copper || edge.length > 0;
+                if (const auto die = dies.find(next); die != dies.end()) stub.length += die->second.first, stub.delay += die->second.second;
+                if (stub.layer < 0) stub.layer = nodes[static_cast<std::size_t>(next)].layer;
+                for (int more : at[static_cast<std::size_t>(next)]) behind.push_back({next, more});
+            }
+            if (copper) path.stubs.push_back(stub);   // a via that only goes on through the board is none
+        }
+    }
+    return path;
+}
+
+std::vector<NetChain> possibleChains(const Board& board) {
+    std::vector<NetChain> chains;
+    std::set<int> taken;
+    for (int net = 1; net < static_cast<int>(board.nets.size()); ++net) if (board.chainOf(net)) taken.insert(net);
+    for (const Zone& zone : board.zones) taken.insert(zone.net);
+    for (int net = 1; net < static_cast<int>(board.nets.size()); ++net) {
+        if (taken.count(net)) continue;
+        const std::vector<int> way = signalThrough(board, net);
+        const std::set<int> inside(way.begin(), way.end());
+        if (way.size() < 2 || std::any_of(way.begin(), way.end(), [&](int one) { return taken.count(one) > 0; })) continue;
+        NetChain chain;
+        chain.name = board.nets[static_cast<std::size_t>(net)].name;
+        for (int one : way) chain.nets.push_back(board.nets[static_cast<std::size_t>(one)].name), taken.insert(one);
+        // The ends: pads of parts that are not the ones in series. With more than two of them they are for the user to say.
+        std::vector<std::string> ends;
+        for (const Footprint& footprint : board.footprints) {
+            const auto held = [&](const Pad& pad) { return inside.count(pad.net) > 0; };
+            if (footprint.pads.size() == 2 && held(footprint.pads[0]) && held(footprint.pads[1]) && footprint.pads[0].net != footprint.pads[1].net) continue;
+            for (const Pad& pad : footprint.pads) if (held(pad)) ends.push_back(footprint.reference + "." + pad.name);
+        }
+        if (ends.size() == 2) chain.from = ends[0], chain.to = ends[1];
+        chains.push_back(std::move(chain));
+    }
+    return chains;
 }
 
 std::vector<std::vector<int>> lengthGroupSignals(const Board& board, const Board::LengthGroup& group) {

@@ -54,6 +54,14 @@ struct Neck {
 // `pads`: the middles of pads joined by thermal spokes; the spokes are not what is looked for.
 std::vector<Neck> narrowPlaces(const Zone& zone, Coord least, const std::vector<Point>& pads = {});
 
+// Where the tracks of these nets have no poured copper over or under them on `reference`: pieces that hang together are
+// one place. `net`: a pattern of the nets whose pours count; empty = any.
+struct BarePlace {
+    Point at;
+    int layer = 0;   // of the track
+};
+std::vector<BarePlace> withoutCopper(const Board& board, const std::vector<int>& nets, int reference, const std::string& net = {});
+
 // Sharp points of the copper of a layer, all of it put together: a tip of less than `degrees` whose two sides are more
 // than `least` apart at their ends. The etching leaves such a tip loose, and it comes off. `items`: collectCopper(board, false).
 struct Sliver {

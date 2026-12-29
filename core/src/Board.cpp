@@ -1089,8 +1089,31 @@ int Board::findDimension(const std::string& dimensionName) const {
     return -1;
 }
 
+const TuningProfile::Layer* TuningProfile::on(int layer) const {
+    const auto found = std::find_if(layers.begin(), layers.end(), [&](const Layer& one) { return one.layer == layer; });
+    return found == layers.end() ? nullptr : &*found;
+}
+
+const TuningProfile* Board::tuningProfileOf(int net) const {
+    if (rules.tuningProfiles.empty()) return nullptr;
+    const NetClass* netClass = classOf(net);
+    if (!netClass || netClass->tuningProfile.empty()) return nullptr;
+    const auto found = std::find_if(rules.tuningProfiles.begin(), rules.tuningProfiles.end(), [&](const TuningProfile& one) { return one.name == netClass->tuningProfile; });
+    return found == rules.tuningProfiles.end() ? nullptr : &*found;
+}
+
+const NetChain* Board::chainOf(int net) const {
+    if (rules.netChains.empty() || net <= 0 || net >= static_cast<int>(nets.size())) return nullptr;
+    const std::string& name = nets[static_cast<std::size_t>(net)].name;
+    const auto found = std::find_if(rules.netChains.begin(), rules.netChains.end(), [&](const NetChain& one) { return std::find(one.nets.begin(), one.nets.end(), name) != one.nets.end(); });
+    return found == rules.netChains.end() ? nullptr : &*found;
+}
+
 Coord Board::trackWidthOn(int net, int layer) const {
     if (net > 0 && net < static_cast<int>(nets.size()) && nets[net].trackWidth > 0) return nets[net].trackWidth;
+    if (const TuningProfile* profile = tuningProfileOf(net)) {
+        if (const TuningProfile::Layer* there = profile->on(layer); there && there->width > 0) return there->width;
+    }
     const NetClass* netClass = classOf(net);
     if (netClass && netClass->trackWidth <= 0 && netClass->impedance > 0) {
         const Coord fits = widthForImpedance(*this, layer, netClass->impedance, netClass->coplanarGap);
@@ -1134,6 +1157,9 @@ const NetClass* Board::classOf(int net) const {
     }
     if (const std::string& said = nets[static_cast<std::size_t>(net)].netClass; !said.empty()) {
         for (const NetClass& netClass : rules.classes) if (listHas(said, netClass.name)) return &netClass;
+    }
+    if (const NetChain* chain = chainOf(net); chain && !chain->netClass.empty()) {
+        for (const NetClass& netClass : rules.classes) if (netClass.name == chain->netClass) return &netClass;
     }
     for (const NetClass& netClass : rules.classes) {
         for (const std::string& pattern : netClass.patterns) {
@@ -1872,6 +1898,9 @@ Coord pairGapForImpedance(const Board& board, int copperLayer, Coord width, doub
 }
 
 Coord pairGapOn(const Board& board, int positive, int negative, int copperLayer, Coord width) {
+    if (const TuningProfile* profile = board.tuningProfileOf(positive)) {
+        if (const TuningProfile::Layer* there = profile->on(copperLayer); there && there->gap > 0) return there->gap;
+    }
     const NetClass* netClass = board.classOf(positive);
     if (netClass && netClass->diffImpedance > 0) {
         const Coord fits = pairGapForImpedance(board, copperLayer, width, netClass->diffImpedance, netClass->coplanarGap);

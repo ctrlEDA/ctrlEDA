@@ -667,6 +667,43 @@ std::vector<Neck> narrowPlaces(const Zone& zone, Coord least, const std::vector<
     return necks;
 }
 
+std::vector<BarePlace> withoutCopper(const Board& board, const std::vector<int>& nets, int reference, const std::string& net) {
+    Paths64 there;
+    for (const Zone& zone : board.zones) {
+        if (zone.layer != reference || (!net.empty() && !matchesPattern(board.nets[static_cast<std::size_t>(zone.net)].name, net))) continue;
+        for (const ZoneArea& area : zoneAreas(zone)) {
+            const Paths64 one = areaPaths(area);
+            there.insert(there.end(), one.begin(), one.end());
+        }
+    }
+    there = Clipper2Lib::Union(there, Clipper2Lib::FillRule::NonZero);
+    Paths64 bare;
+    std::vector<std::pair<Path64, int>> each;   // with the layer, to say it again
+    for (const Track& track : board.tracks) {
+        if (track.teardrop || std::find(nets.begin(), nets.end(), track.net) == nets.end()) continue;
+        Path64 line;
+        for (Point p : trackPoints(track)) line.push_back({p.x, p.y});
+        const Paths64 body = Clipper2Lib::InflatePaths({line}, static_cast<double>(track.width) / 2, Clipper2Lib::JoinType::Round, Clipper2Lib::EndType::Round, 2.0, kArc);
+        for (const Path64& left : Clipper2Lib::Difference(body, there, Clipper2Lib::FillRule::NonZero)) {
+            if (std::abs(Clipper2Lib::Area(left)) < 1e8) continue;   // less than 0.01 x 0.01 mm: rounding
+            bare.push_back(left), each.emplace_back(left, track.layer);
+        }
+    }
+    std::vector<BarePlace> places;
+    for (const Path64& piece : Clipper2Lib::Union(Clipper2Lib::InflatePaths(bare, 1, Clipper2Lib::JoinType::Round, Clipper2Lib::EndType::Polygon), Clipper2Lib::FillRule::NonZero)) {
+        if (Clipper2Lib::Area(piece) <= 0) continue;
+        const Clipper2Lib::Rect64 box = Clipper2Lib::GetBounds(piece);
+        BarePlace place{{(box.left + box.right) / 2, (box.top + box.bottom) / 2}, 0};
+        for (const auto& [path, layer] : each) {
+            if (Clipper2Lib::PointInPolygon(path[0], piece) == Clipper2Lib::PointInPolygonResult::IsOutside) continue;
+            place.layer = layer;
+            break;
+        }
+        places.push_back(place);
+    }
+    return places;
+}
+
 std::vector<Sliver> copperSlivers(const Board& board, const std::vector<CopperItem>& items, int layer, double degrees, Coord least) {
     Paths64 copper;
     const auto ring = [&](Path64 path) {

@@ -51,6 +51,7 @@ private:
     LengthBox* m_length[3] = {};
     QDoubleSpinBox* m_number[3] = {};
     QWidget* m_items = nullptr;
+    QLineEdit *m_under = nullptr, *m_underNet = nullptr;   // of return_path
     QComboBox* m_connection = nullptr;
     QLineEdit* m_test = nullptr;
     QComboBox* m_layer = nullptr;

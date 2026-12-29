@@ -9466,6 +9466,73 @@ private slots:
         QVERIFY(sheet.texts[0].directive);
     }
 
+    void chainsAndTuningProfilesAreSetInTheBoardSetup() {
+        Board board;
+        board.copperLayers = 2;
+        board.outline = {{0, 0}, {fromMm(60), 0}, {fromMm(60), fromMm(30)}, {0, fromMm(30)}};
+        const int a = board.addNet("A"), b = board.addNet("B");
+        const auto part = [&](const char* reference, double x, std::vector<int> nets) {
+            Footprint one;
+            one.reference = reference, one.name = "x", one.position = {fromMm(x), fromMm(10)};
+            for (std::size_t i = 0; i < nets.size(); ++i) {
+                Pad pad;
+                pad.name = std::to_string(i + 1), pad.width = pad.height = fromMm(0.6), pad.offset = {fromMm(2.0 * static_cast<double>(i)), 0}, pad.net = nets[i];
+                one.pads.push_back(pad);
+            }
+            board.footprints.push_back(one);
+        };
+        part("U1", 5, {a}), part("R1", 15, {a, b}), part("U2", 37, {b});
+        Track track;
+        track.net = a, track.a = {fromMm(5), fromMm(10)}, track.b = {fromMm(15), fromMm(10)}, track.width = fromMm(0.2);
+        board.tracks.push_back(track);
+        track.net = b, track.a = {fromMm(17), fromMm(10)}, track.b = {fromMm(37), fromMm(10)};
+        board.tracks.push_back(track);
+        board.rules.classes = {NetClass{}};
+        board.rules.classes[0].name = "FAST", board.rules.classes[0].patterns = {"A"}, board.rules.classes[0].tuningProfile = "P50";
+        board.rules.classes[0].pairWidth = fromMm(0.15), board.rules.classes[0].pairGap = fromMm(0.13);
+        TuningProfile p50;
+        p50.name = "P50", p50.impedance = 50, p50.viaDelay = 6, p50.bridgeDelay = 1, p50.layers = {{0, fromMm(0.3), 0, 6.1}}, p50.vias = {{0, 1, 9.5}};
+        board.rules.tuningProfiles = {p50};
+        BoardSetup setup(board);
+        setup.resize(1000, 700);
+        setup.show();
+        QString problem;
+        // What the board says comes back as it was, the widths of pairs too.
+        Rules now = setup.rules(&problem);
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        QVERIFY(now.tuningProfiles == board.rules.tuningProfiles);
+        QCOMPARE(now.classes[0].tuningProfile, std::string("P50"));
+        QCOMPARE(now.classes[0].pairWidth, fromMm(0.15));
+        QCOMPARE(now.classes[0].pairGap, fromMm(0.13));
+        // A second profile, filled in from the build.
+        setup.findChild<QPushButton*>("addProfile")->click();
+        setup.findChild<QDoubleSpinBox*>("profileImpedance")->setValue(60);
+        setup.findChild<QPushButton*>("countProfile")->click();
+        now = setup.rules(&problem);
+        QCOMPARE(now.tuningProfiles.size(), std::size_t{2});
+        QVERIFY(now.tuningProfiles[0] == p50);
+        QCOMPARE(now.tuningProfiles[1].layers.size(), std::size_t{2});
+        QVERIFY(now.tuningProfiles[1].layers[0].width > 0 && now.tuningProfiles[1].layers[0].delay > 4 && now.tuningProfiles[1].layers[0].delay < 8);
+        auto* tabs = setup.findChild<QTabWidget*>();
+        for (QWidget* page = setup.findChild<QTableWidget*>("profileLayers"); page; page = page->parentWidget()) if (tabs->indexOf(page) >= 0) tabs->setCurrentIndex(tabs->indexOf(page));
+        if (qEnvironmentVariableIsSet("CTRLEDA_SHOTS")) QApplication::processEvents(), setup.grab().save(qEnvironmentVariable("CTRLEDA_SHOTS") + "/tuning-profiles.png");
+        // The signal through R1 is offered as a chain, and measured.
+        auto* chains = setup.findChild<QTableWidget*>("netChains");
+        QCOMPARE(chains->rowCount(), 0);
+        setup.findChild<QPushButton*>("findChains")->click();
+        QCOMPARE(chains->rowCount(), 1);
+        chains->item(0, 0)->setText("SIG");
+        for (QWidget* page = chains; page; page = page->parentWidget()) if (tabs->indexOf(page) >= 0) tabs->setCurrentIndex(tabs->indexOf(page));
+        if (qEnvironmentVariableIsSet("CTRLEDA_SHOTS")) QApplication::processEvents(), setup.grab().save(qEnvironmentVariable("CTRLEDA_SHOTS") + "/net-chains.png");
+        QVERIFY2(chains->item(0, 6)->text().contains("3"), qPrintable(chains->item(0, 6)->text()));
+        setup.findChild<QPushButton*>("findChains")->click();   // it is there already
+        QCOMPARE(chains->rowCount(), 1);
+        now = setup.rules(&problem);
+        QCOMPARE(now.netChains.size(), std::size_t{1});
+        QCOMPARE(now.netChains[0].name, std::string("SIG"));
+        QCOMPARE(now.netChains[0].nets.size(), std::size_t{2});
+    }
+
     void classesOfPartsAreATableInTheBoardSetup() {
         Board board;
         board.rules.partClasses = {{"POWER", "Q*", {}, "back", {}, {}, {}, {}}};
@@ -13378,6 +13445,25 @@ private slots:
         QVERIFY2(page->problem().isEmpty(), qPrintable(page->problem()));
         QVERIFY2(page->text().contains("(rule wide") || page->text().contains("(rule \"wide\""), qPrintable(page->text()));
         QVERIFY(page->text().contains("A.NetName == 'A'"));
+        // Copper under a chain: the layer and the net have fields of their own.
+        QTimer::singleShot(0, page, [&] {
+            auto* dialog = page->findChild<QDialog*>("ruleDialog");
+            QVERIFY(dialog);
+            dialog->findChild<QLineEdit*>("name")->setText("under");
+            auto* type = dialog->findChild<QComboBox*>("type");
+            int at = -1;
+            for (int i = 0; i < type->count(); ++i) if (type->itemData(i).toString() == "return_path" || type->itemText(i).contains("return_path")) at = i;
+            QVERIFY(at >= 0);
+            type->setCurrentIndex(at);
+            emit type->activated(at);
+            dialog->findChild<QLineEdit*>("under")->setText("B.Cu");
+            dialog->findChild<QLineEdit*>("underNet")->setText("GND");
+            picture(dialog, "return-path.png");
+            dialog->accept();
+        });
+        page->findChild<QPushButton*>("add_rule")->click();
+        QVERIFY2(page->problem().isEmpty(), qPrintable(page->problem()));
+        QVERIFY2(page->text().contains("return_path (layer \"B.Cu\") (net \"GND\")") || page->text().contains("return_path (layer B.Cu) (net GND)"), qPrintable(page->text()));
         page->append("(rule broken (constraint nonsense (min 1mm)))");
         QVERIFY(!page->problem().isEmpty());
         picture(page, "new-rules.png");

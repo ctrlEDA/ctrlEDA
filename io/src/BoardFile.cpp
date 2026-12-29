@@ -261,6 +261,8 @@ json footprintJson(const Footprint& footprint, const Board* board, ModelTable* t
         if (pad.maskExpansion) entry["mask_expansion"] = *pad.maskExpansion;
         if (pad.pasteShrink) entry["paste_shrink"] = *pad.pasteShrink;
         if (pad.noPaste) entry["no_paste"] = true;
+        if (pad.dieLength > 0) entry["die_length"] = pad.dieLength;
+        if (pad.dieDelay > 0) entry["die_delay"] = pad.dieDelay;
         if (pad.use != core::PadUse::Usual) entry["use"] = core::padUseName(pad.use);
         if (pad.innerWhereUsed) entry["inner_where_used"] = true;
         if (pad.clearance) entry["clearance"] = *pad.clearance;
@@ -434,6 +436,7 @@ Footprint footprintFrom(const json& j, Board* board, const ModelTable* table = n
         if (entry.contains("mask_expansion")) pad.maskExpansion = entry["mask_expansion"].get<Coord>();
         if (entry.contains("paste_shrink")) pad.pasteShrink = entry["paste_shrink"].get<Coord>();
         pad.noPaste = entry.value("no_paste", false);
+        pad.dieLength = std::max<Coord>(0, entry.value("die_length", Coord{0})), pad.dieDelay = std::max(0.0, entry.value("die_delay", 0.0));
         pad.use = core::padUseFromName(entry.value("use", std::string()));
         pad.innerWhereUsed = entry.value("inner_where_used", false);
         if (entry.contains("clearance")) pad.clearance = std::max<Coord>(0, entry["clearance"].get<Coord>());
@@ -1196,6 +1199,7 @@ std::string writeBoard(const Board& board) {
             if (netClass.coplanarGap > 0) entry["coplanar_gap"] = netClass.coplanarGap;
             if (netClass.pairWidth > 0) entry["pair_width"] = netClass.pairWidth;
             if (netClass.pairGap > 0) entry["pair_gap"] = netClass.pairGap;
+            if (!netClass.tuningProfile.empty()) entry["tuning_profile"] = netClass.tuningProfile;
             classes.push_back(entry);
         }
         j["rules"]["classes"] = classes;
@@ -1240,6 +1244,27 @@ std::string writeBoard(const Board& board) {
             if (!text->empty()) entry[key] = *text;
         }
         j["rules"]["part_classes"].push_back(entry);
+    }
+    for (const core::TuningProfile& one : board.rules.tuningProfiles) {
+        json entry = {{"name", one.name}, {"layers", json::array()}};
+        if (one.impedance > 0) entry["impedance"] = one.impedance;
+        if (one.pair) entry["pair"] = true;
+        if (one.viaDelay > 0) entry["via_ps_per_mm"] = one.viaDelay;
+        if (one.bridgeDelay > 0) entry["bridge_ps_per_mm"] = one.bridgeDelay;
+        for (const auto& layer : one.layers) {
+            json there = {{"layer", board.layerName(layer.layer)}};
+            if (layer.width > 0) there["width"] = layer.width;
+            if (layer.gap > 0) there["gap"] = layer.gap;
+            if (layer.delay > 0) there["ps_per_mm"] = layer.delay;
+            entry["layers"].push_back(there);
+        }
+        for (const auto& via : one.vias) entry["vias"].push_back({{"from", board.layerName(via.from)}, {"to", board.layerName(via.to)}, {"ps", via.delay}});
+        j["rules"]["tuning_profiles"].push_back(entry);
+    }
+    for (const core::NetChain& one : board.rules.netChains) {
+        json entry = {{"name", one.name}, {"nets", one.nets}};
+        for (const auto& [key, text] : {std::pair<const char*, const std::string*>{"kind", &one.kind}, {"net_class", &one.netClass}, {"from", &one.from}, {"to", &one.to}}) if (!text->empty()) entry[key] = *text;
+        j["rules"]["net_chains"].push_back(entry);
     }
     if (board.rules.sheetsAreClasses) j["rules"]["sheets_are_part_classes"] = true;
     j["nets"] = json::array();
@@ -1581,6 +1606,7 @@ Board readBoard(const std::string& text) {
                 netClass.coplanarGap = entry.value("coplanar_gap", json(0)).is_number_integer() ? std::max<Coord>(0, entry.value("coplanar_gap", Coord{0})) : 0;
                 netClass.pairWidth = std::max<Coord>(0, entry.value("pair_width", Coord{0}));
                 netClass.pairGap = std::max<Coord>(0, entry.value("pair_gap", Coord{0}));
+                netClass.tuningProfile = entry.value("tuning_profile", std::string());
                 rules.classes.push_back(netClass);
             }
             rules.maskExpansion = r.value("mask_expansion", rules.maskExpansion);
@@ -1611,6 +1637,27 @@ Board readBoard(const std::string& text) {
                 if (!entry.is_object()) continue;
                 const auto of = [&](const char* key) { return entry.value(key, std::string()); };
                 rules.partClasses.push_back({of("name"), of("references"), of("footprint"), of("side"), of("rotation"), of("sheet"), of("field"), of("condition")});
+            }
+            for (const json& entry : r.value("tuning_profiles", json::array())) {
+                if (!entry.is_object()) continue;
+                core::TuningProfile one;
+                const auto positive = [](const json& from, const char* key) { return from.contains(key) && from[key].is_number() ? std::max(0.0, from[key].get<double>()) : 0.0; };
+                one.name = entry.value("name", std::string()), one.impedance = positive(entry, "impedance"), one.pair = entry.value("pair", false);
+                one.viaDelay = positive(entry, "via_ps_per_mm"), one.bridgeDelay = positive(entry, "bridge_ps_per_mm");
+                for (const json& layer : entry.value("layers", json::array())) {
+                    const int index = board.findLayer(layer.value("layer", std::string()));
+                    if (index >= 0) one.layers.push_back({index, std::max<Coord>(0, layer.value("width", Coord{0})), std::max<Coord>(0, layer.value("gap", Coord{0})), positive(layer, "ps_per_mm")});
+                }
+                for (const json& via : entry.value("vias", json::array())) {
+                    const int from = board.findLayer(via.value("from", std::string())), to = board.findLayer(via.value("to", std::string()));
+                    if (from >= 0 && to >= 0) one.vias.push_back({from, to, positive(via, "ps")});
+                }
+                rules.tuningProfiles.push_back(std::move(one));
+            }
+            for (const json& entry : r.value("net_chains", json::array())) {
+                if (!entry.is_object()) continue;
+                const auto of = [&](const char* key) { return entry.value(key, std::string()); };
+                rules.netChains.push_back({of("name"), of("kind"), of("net_class"), entry.value("nets", std::vector<std::string>{}), of("from"), of("to")});
             }
             rules.sheetsAreClasses = r.value("sheets_are_part_classes", false);
             for (const json& pair : r.value("pin_pairs", json::array())) {
