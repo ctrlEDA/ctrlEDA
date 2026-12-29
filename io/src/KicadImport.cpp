@@ -5,6 +5,7 @@
 #include "ctrleda/core/Directives.h"
 
 #include "ctrleda/core/Ellipse.h"
+#include "ctrleda/core/BoardShape.h"
 #include "ctrleda/core/PinSwap.h"
 #include "ctrleda/core/Teardrops.h"
 #include "ctrleda/core/Checked.h"
@@ -724,7 +725,9 @@ KicadModel kicadFootprintModel(const std::string& text) {
 }
 
 namespace {
-Footprint footprintFromNode(const Node& root, bool onBack = false, double placedAt = 0);
+// Parts of a pad that do not hang together with it, by the index of the pad.
+using FurtherParts = std::vector<std::pair<std::size_t, std::vector<Point>>>;
+Footprint footprintFromNode(const Node& root, bool onBack = false, double placedAt = 0, FurtherParts* further = nullptr);
 // (remove_unused_layers yes) of a pad or a via; before KiCad 8 the bare words.
 bool onlyUsedInner(const Node& item) {
     if (const Node* said = item.child("remove_unused_layers")) return said->value(0) != "no";
@@ -895,9 +898,92 @@ Point shiftedPlace(const Node& pad, Point at, double placedAt) {
             at.y + toCoord(static_cast<double>(shift.x) * std::sin(turn) + static_cast<double>(shift.y) * std::cos(turn))};
 }
 
+// What is drawn for a pad of its own shape: (primitives (gr_poly ...) (gr_line ...) ...), around its middle, Y up.
+std::vector<CopperPiece> primitivesOf(const Node& item) {
+    std::vector<CopperPiece> pieces;
+    const Node* primitives = item.child("primitives");
+    if (!primitives) return pieces;
+    const auto at = [](const Node& node) { return Point{fromMm(node.number(0)), -fromMm(node.number(1))}; };
+    const auto arc = [&](const Node& from, std::vector<Point>& into) {
+        const Node *start = from.child("start"), *mid = from.child("mid"), *end = from.child("end");
+        if (!start || !mid || !end) return;
+        for (const auto& [a, b] : arcChords(at(*start), at(*mid), at(*end))) {
+            if (into.empty() || !(into.back() == a)) into.push_back(a);
+            into.push_back(b);
+        }
+    };
+    for (const Node& drawing : primitives->items) {
+        if (!drawing.isList) continue;
+        const std::string& kind = drawing.head();
+        CopperPiece piece;
+        const Node* width = drawing.child("width");
+        if (const Node* stroke = drawing.child("stroke"); !width && stroke) width = stroke->child("width");
+        piece.width = width ? std::max<Coord>(0, fromMm(width->number(0))) : 0;
+        const Node *start = drawing.child("start"), *end = drawing.child("end"), *pts = drawing.child("pts");
+        const Node* fill = drawing.child("fill");
+        const bool filled = fill && fill->value(0) != "no" && fill->value(0) != "none";
+        if (kind == "gr_poly" && pts) {
+            for (const Node& point : pts->items) {
+                if (point.head() == "xy") piece.points.push_back(at(point));
+                else if (point.head() == "arc") arc(point, piece.points);
+            }
+            piece.filled = !fill || filled;   // before KiCad 6 it was not said: a polygon of a pad was always full
+            if (piece.points.size() < 3) continue;
+        } else if (kind == "gr_line" && start && end) {
+            piece.closed = false, piece.points = {at(*start), at(*end)};
+        } else if (kind == "gr_arc") {
+            piece.closed = false;
+            arc(drawing, piece.points);
+            if (piece.points.empty() && start && end && drawing.child("angle")) {
+                // As KiCad 5 wrote it: the middle, the first point and the angle, clockwise as seen.
+                const Point middle = at(*start), first = at(*end);
+                const double sweep = -drawing.child("angle")->number(0) * 3.14159265358979323846 / 180, dx = static_cast<double>(first.x - middle.x), dy = static_cast<double>(first.y - middle.y);
+                const int steps = std::max(4, static_cast<int>(std::ceil(std::abs(sweep) / 0.1)));
+                for (int i = 0; i <= std::min(steps, 720); ++i) {
+                    const double a = sweep * i / std::min(steps, 720);
+                    piece.points.push_back({middle.x + toCoord(dx * std::cos(a) - dy * std::sin(a)), middle.y + toCoord(dx * std::sin(a) + dy * std::cos(a))});
+                }
+            }
+        } else if (kind == "gr_circle" && drawing.child("center") && end) {
+            const Point middle = at(*drawing.child("center")), rim = at(*end);
+            piece.points = circleOutline(middle, toCoord(std::hypot(static_cast<double>(rim.x - middle.x), static_cast<double>(rim.y - middle.y))));
+            piece.filled = filled || piece.width == 0;
+        } else if (kind == "gr_rect" && start && end) {
+            const Point a = at(*start), b = at(*end);
+            piece.points = {a, {b.x, a.y}, b, {a.x, b.y}};
+            piece.filled = filled || piece.width == 0;
+        } else if (kind == "gr_curve" && pts) {
+            std::vector<Vec2> control;
+            for (const Node& point : pts->items) if (point.head() == "xy") control.push_back(toVec(at(point)));
+            if (control.size() != 4) continue;
+            for (int i = 0; i <= 32; ++i) {
+                const double t = i / 32.0, u = 1 - t, a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
+                piece.points.push_back({toCoord(a * control[0].x + b * control[1].x + c * control[2].x + d * control[3].x), toCoord(a * control[0].y + b * control[1].y + c * control[2].y + d * control[3].y)});
+            }
+            piece.closed = false;
+        } else {
+            continue;   // gr_bbox, gr_vector: help for KiCad, no copper
+        }
+        if (!piece.points.empty() && (piece.width > 0 || (piece.closed && piece.filled))) pieces.push_back(std::move(piece));
+    }
+    return pieces;
+}
+bool sameArea(const std::vector<Point>& a, const std::vector<Point>& b) {
+    const auto area = [](const std::vector<Point>& ring) {
+        double twice = 0;
+        for (std::size_t i = 0; i < ring.size(); ++i) {
+            const Vec2 p = toVec(ring[i]), q = toVec(ring[(i + 1) % ring.size()]);
+            twice += p.x * q.y - q.x * p.y;
+        }
+        return std::abs(twice);
+    };
+    return std::abs(area(a) - area(b)) <= 1e-9 * area(b);
+}
+
 // The copper of a pad from what a pad, or one layer of its padstack, says of its shape: size, corners, chamfers, primitives.
+// `further`: parts of a shape of its own that do not hang together with the first, the largest.
 // `pad` has the width and the height; its hole decides how a shape beside it is kept.
-void shapeFromNode(const Node& item, const std::string& shape, Pad& pad, double placedAt, bool moves) {
+void shapeFromNode(const Node& item, const std::string& shape, Pad& pad, double placedAt, bool moves, std::vector<std::vector<Point>>* further = nullptr) {
     pad.shape = shape == "circle" ? PadShape::Circle : shape == "oval" ? PadShape::Oval : shape == "roundrect" ? PadShape::RoundRect : PadShape::Rect;
     pad.outline.clear();
     if (const Node* ratio = item.child("roundrect_rratio")) pad.cornerRatio = std::clamp(ratio->number(0), 0.0, 0.5);
@@ -939,37 +1025,28 @@ void shapeFromNode(const Node& item, const std::string& shape, Pad& pad, double 
             corner(topLeft, {-halfW, halfH}, {1, 0}, {0, -1});
         }
     } else if (shape == "custom") {
-        // The largest polygon among its primitives is the pad; without one the anchor stays.
-        const Node* primitives = item.child("primitives");
-        double largest = 0;
-        for (std::size_t i = 0; primitives && i < primitives->items.size(); ++i) {
-            const Node& primitive = primitives->items[i];
-            const Node* pts = primitive.isList && primitive.head() == "gr_poly" ? primitive.child("pts") : nullptr;
-            if (!pts) continue;
-            std::vector<Point> corners;
-            for (const Node& point : pts->items) {
-                if (point.isList && point.head() == "xy") corners.push_back({fromMm(point.number(0)), -fromMm(point.number(1))});
+        // Its anchor and everything drawn over it, as one shape.
+        const std::vector<CopperPiece> drawn = primitivesOf(item);
+        const Node* options = item.child("options");
+        const Node* anchor = options ? options->child("anchor") : nullptr;
+        const bool round = anchor && anchor->value(0) == "circle";
+        pad.shape = round ? PadShape::Circle : PadShape::Rect;
+        if (!drawn.empty()) {
+            std::vector<CopperPiece> all = drawn;
+            // One of a hundredth of a millimetre is there because KiCad wants an anchor, and is no copper anybody makes.
+            if (std::max(pad.width, pad.height) > 10'000) all.push_back({round ? circleOutline({0, 0}, halfW) : std::vector<Point>{{-halfW, -halfH}, {halfW, -halfH}, {halfW, halfH}, {-halfW, halfH}}});
+            std::vector<std::vector<Point>> outlines = unitedOutlines(all);
+            // One polygon with the anchor in it stays as it is written, corner by corner.
+            if (drawn.size() == 1 && drawn[0].closed && drawn[0].filled && drawn[0].width == 0 && outlines.size() == 1 && sameArea(outlines[0], drawn[0].points)) outlines[0] = drawn[0].points;
+            if (!outlines.empty()) {
+                pad.outline = std::move(outlines.front());
+                pad.shape = PadShape::Polygon;
+                Coord left = 0, right = 0, low = 0, high = 0;
+                for (Point p : pad.outline) left = std::min(left, p.x), right = std::max(right, p.x), low = std::min(low, p.y), high = std::max(high, p.y);
+                pad.width = right - left;
+                pad.height = high - low;
+                if (further) further->assign(std::make_move_iterator(outlines.begin() + 1), std::make_move_iterator(outlines.end()));
             }
-            double area = 0;
-            for (std::size_t c = 0; c < corners.size(); ++c) {
-                const Point a = corners[c], b = corners[(c + 1) % corners.size()];
-                area += static_cast<double>(a.x) * static_cast<double>(b.y) - static_cast<double>(b.x) * static_cast<double>(a.y);
-            }
-            if (corners.size() >= 3 && std::abs(area) > largest) {
-                largest = std::abs(area);
-                pad.outline = corners;
-            }
-        }
-        if (pad.outline.size() >= 3) {
-            pad.shape = PadShape::Polygon;
-            Coord left = 0, right = 0, low = 0, high = 0;
-            for (Point p : pad.outline) left = std::min(left, p.x), right = std::max(right, p.x), low = std::min(low, p.y), high = std::max(high, p.y);
-            pad.width = right - left;
-            pad.height = high - low;
-        } else {
-            const Node* options = item.child("options");
-            const Node* anchor = options ? options->child("anchor") : nullptr;
-            pad.shape = anchor && anchor->value(0) == "circle" ? PadShape::Circle : PadShape::Rect;
         }
     }
     // (drill 1 (offset 0.5 0)): the copper stands beside the hole, measured along the sides of the pad. Without a
@@ -987,6 +1064,7 @@ void shapeFromNode(const Node& item, const std::string& shape, Pad& pad, double 
                 for (Point p : pad.outline) left = std::min(left, p.x), right = std::max(right, p.x), low = std::min(low, p.y), high = std::max(high, p.y);
                 pad.width = right - left, pad.height = high - low;
             }
+            if (further) for (std::vector<Point>& part : *further) for (Point& p : part) p = {p.x + shift.x, p.y + shift.y};
         } else if (moves) {
             pad.offset = shiftedPlace(item, pad.offset, placedAt);
         }
@@ -995,8 +1073,28 @@ void shapeFromNode(const Node& item, const std::string& shape, Pad& pad, double 
 
 // `onBack`: a footprint placed on the back of a board; its own side is then the B layers.
 // `placedAt`: in a board file, the angle of the footprint there (its pads' angles are those on the board).
-Footprint footprintFromNode(const Node& root, bool onBack, double placedAt) {
+// The parts of a pad that do not hang together with it become pads of the same name and net beside it, on each side of the board the pad is on.
+void addFurtherParts(Footprint& footprint, const FurtherParts& parts, bool mirrored) {
+    for (const auto& [index, outline] : parts) {
+        if (index >= footprint.pads.size()) continue;
+        Pad part = footprint.pads[index];
+        part.outline = outline;
+        if (mirrored) for (Point& p : part.outline) p.x = -p.x;
+        part.shape = PadShape::Polygon, part.drill = part.drillHeight = 0, part.forms.clear(), part.innerWhereUsed = false;
+        Coord left = 0, right = 0, low = 0, high = 0;
+        for (Point p : part.outline) left = std::min(left, p.x), right = std::max(right, p.x), low = std::min(low, p.y), high = std::max(high, p.y);
+        part.width = right - left, part.height = high - low;
+        const bool through = std::exchange(part.type, PadType::Smd) != PadType::Smd;
+        if (through) part.noPaste = true;
+        footprint.pads.push_back(part);
+        if (!through) continue;
+        part.opposite = !part.opposite;
+        footprint.pads.push_back(part);
+    }
+}
+Footprint footprintFromNode(const Node& root, bool onBack, double placedAt, FurtherParts* further) {
     Footprint footprint;
+    FurtherParts own;
     footprint.name = root.value(0);
 
     for (const Node& item : root.items) {
@@ -1069,7 +1167,10 @@ Footprint footprintFromNode(const Node& root, bool onBack, double placedAt) {
             if (!mask) pad.maskExpansion = -std::max(pad.width, pad.height);
             if (!paste && pad.type == PadType::Smd) pad.noPaste = true;
         }
-        shapeFromNode(item, shape, pad, placedAt, true);
+        const bool shutMask = pad.maskExpansion && *pad.maskExpansion == -std::max(pad.width, pad.height);
+        std::vector<std::vector<Point>> parts;
+        shapeFromNode(item, shape, pad, placedAt, true, &parts);
+        if (shutMask) pad.maskExpansion = -std::max(pad.width, pad.height);   // its shape may be larger than its anchor
         // Its shape on the inner layers and on the far side, where it has another: (padstack (mode front_inner_back)
         // (layer "Inner" (shape circle) (size 1 1)) (layer "B.Cu" ...)), or (mode custom) with a layer each.
         if (const Node* stack = item.child("padstack"); stack && pad.type == PadType::ThroughHole) {
@@ -1146,6 +1247,7 @@ Footprint footprintFromNode(const Node& root, bool onBack, double placedAt) {
                 continue;
             }
         }
+        for (std::vector<Point>& part : parts) own.emplace_back(footprint.pads.size(), std::move(part));
         footprint.pads.push_back(pad);
     }
     readFootprintGraphics(root, footprint);
@@ -1190,9 +1292,11 @@ Footprint footprintFromNode(const Node& root, bool onBack, double placedAt) {
         }
         const Node* ratio = item.child("solder_paste_margin_ratio") ? item.child("solder_paste_margin_ratio") : everyRatio;
         if (!ratio || ratio->number(0) == 0 || pad.noPaste) continue;
-        const Coord own = pad.pasteShrink ? *pad.pasteShrink : footprint.pasteShrink.value_or(0);
-        pad.pasteShrink = own - toCoord(ratio->number(0) * static_cast<double>(std::min(pad.width, pad.height)));
+        const Coord shrink = pad.pasteShrink ? *pad.pasteShrink : footprint.pasteShrink.value_or(0);
+        pad.pasteShrink = shrink - toCoord(ratio->number(0) * static_cast<double>(std::min(pad.width, pad.height)));
     }
+    if (further) *further = std::move(own);
+    else addFurtherParts(footprint, own, false);
     return footprint;
 }
 
@@ -3308,7 +3412,8 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
         number(), last = &item;
         if ((kind == "footprint" || kind == "module") && item.child("at")) {
             const bool back = item.child("layer") && item.child("layer")->value(0) == "B.Cu";
-            Footprint part = footprintFromNode(item, back, item.child("at")->number(2));
+            FurtherParts furtherParts;
+            Footprint part = footprintFromNode(item, back, item.child("at")->number(2), &furtherParts);
             if (back) {
                 for (Pad& pad : part.pads) {
                     std::map<int, PadForm> turned;
@@ -3359,6 +3464,7 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
                 if (back) for (Point& p : pad.outline) p.x = -p.x;
                 if (back) pad.offset.x = -pad.offset.x;  // the file has it as it lies on the board; here a part on the back is mirrored left to right when placed
             }
+            addFurtherParts(part, furtherParts, back);
             if (back) {
                 for (FootprintGraphic& graphic : part.graphics) {
                     graphic.back = !graphic.back;

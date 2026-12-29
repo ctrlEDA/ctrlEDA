@@ -68,6 +68,8 @@ std::uint32_t scaled(std::uint32_t colour, double k) {
 }
 
 // Builds the triangles of a scene.
+std::vector<int> triangulate(const std::vector<Vec2>& p);
+
 struct Builder {
     Scene& scene;
     Surface surface = Surface::Other;   // of what is being built
@@ -109,7 +111,12 @@ struct Builder {
         if (shape.kind == Shape::Kind::Polygon) {
             std::vector<Vec2> corners;
             for (Vec2 p : shape.points) corners.push_back({toMm(p.x), toMm(p.y)});
-            fan(corners, z, colour, id);
+            // Any shape, with dents and with a cut to a hole in it.
+            const std::vector<int> cut = triangulate(corners);
+            for (std::size_t i = 0; i + 2 < cut.size(); i += 3) {
+                const Vec2 a = corners[static_cast<std::size_t>(cut[i])], b = corners[static_cast<std::size_t>(cut[i + 1])], c = corners[static_cast<std::size_t>(cut[i + 2])];
+                triangle({a.x, a.y, z}, {b.x, b.y, z}, {c.x, c.y, z}, colour, id);
+            }
             return;
         }
         const Vec2 a = {toMm(shape.a.x), toMm(shape.a.y)}, b = {toMm(shape.b.x), toMm(shape.b.y)};

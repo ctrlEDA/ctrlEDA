@@ -5,10 +5,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <numbers>
 #include <set>
 #include <sstream>
 
+#include "clipper2/clipper.h"
 #include "ctrleda/core/Geometry.h"
 
 namespace ctrleda::core {
@@ -1059,6 +1061,80 @@ bool putAtEdge(Board& board, int index, Coord over) {
     const double move = static_cast<double>(over) - furthest;
     footprint.position = {footprint.position.x + toCoord(out.x * move), footprint.position.y + toCoord(out.y * move)};
     return true;
+}
+
+std::vector<std::vector<Point>> unitedOutlines(const std::vector<CopperPiece>& pieces) {
+    using namespace Clipper2Lib;
+    Paths64 all;
+    for (const CopperPiece& piece : pieces) {
+        Path64 path;
+        for (const Point p : piece.points) if (path.empty() || path.back() != Point64(p.x, p.y)) path.emplace_back(p.x, p.y);
+        const bool closed = piece.closed && path.size() >= 3;
+        if (path.empty()) continue;
+        if (closed && piece.filled) {
+            // One that crosses itself is filled everywhere it goes round.
+            const Paths64 whole = Union(Paths64{path}, FillRule::NonZero);
+            all.insert(all.end(), whole.begin(), whole.end());
+        }
+        if (piece.width <= 0) continue;
+        ClipperOffset pen(2.0, kChord);
+        pen.AddPath(path, JoinType::Round, closed ? EndType::Joined : EndType::Round);
+        Paths64 line;
+        pen.Execute(static_cast<double>(piece.width) / 2, line);
+        all.insert(all.end(), line.begin(), line.end());
+    }
+    PolyTree64 tree;
+    Clipper64 clipper;
+    clipper.AddSubject(all);
+    clipper.Execute(ClipType::Union, FillRule::NonZero, tree);
+    std::vector<std::pair<double, std::vector<Point>>> found;
+    const auto ringOf = [](const Path64& path) {
+        std::vector<Point> ring;
+        for (const Point64& p : path) ring.push_back({p.x, p.y});
+        return ring;
+    };
+    const std::function<void(const PolyPath64&)> walk = [&](const PolyPath64& node) {
+        for (std::size_t i = 0; i < node.Count(); ++i) {
+            const PolyPath64& part = *node.Child(i);
+            std::vector<Point> outline = ringOf(part.Polygon());
+            double size = std::abs(Area(part.Polygon()));
+            std::vector<std::vector<Point>> holes;
+            for (std::size_t h = 0; h < part.Count(); ++h) {
+                const PolyPath64& hole = *part.Child(h);
+                size -= std::abs(Area(hole.Polygon()));
+                holes.push_back(ringOf(hole.Polygon()));
+                walk(hole);   // what lies in the hole is a part of its own
+            }
+            // From the hole furthest to the right on: straight to the right lies the outside or a hole already joined to it.
+            const auto rightmost = [](const std::vector<Point>& ring) { return std::max_element(ring.begin(), ring.end(), [](Point a, Point b) { return a.x < b.x; }); };
+            std::sort(holes.begin(), holes.end(), [&](const auto& a, const auto& b) { return rightmost(a)->x > rightmost(b)->x; });
+            for (std::vector<Point>& hole : holes) {
+                std::rotate(hole.begin(), hole.begin() + (rightmost(hole) - hole.begin()), hole.end());
+                const Point from = hole.front();
+                std::size_t at = outline.size();
+                double nearest = 1e300;
+                for (std::size_t k = 0; k < outline.size(); ++k) {
+                    const Point a = outline[k], b = outline[(k + 1) % outline.size()];
+                    if ((a.y > from.y) == (b.y > from.y)) continue;
+                    const double x = static_cast<double>(a.x) + static_cast<double>(b.x - a.x) * static_cast<double>(from.y - a.y) / static_cast<double>(b.y - a.y);
+                    if (x < static_cast<double>(from.x) || x >= nearest) continue;
+                    nearest = x, at = k;
+                }
+                if (at == outline.size()) continue;
+                std::vector<Point> way{{toCoord(nearest), from.y}};
+                way.insert(way.end(), hole.begin(), hole.end());
+                way.push_back(from);
+                way.push_back(way.front());
+                outline.insert(outline.begin() + static_cast<std::ptrdiff_t>(at) + 1, way.begin(), way.end());
+            }
+            if (outline.size() >= 3) found.emplace_back(size, std::move(outline));
+        }
+    };
+    walk(tree);
+    std::stable_sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<std::vector<Point>> outlines;
+    for (auto& [size, outline] : found) outlines.push_back(std::move(outline));
+    return outlines;
 }
 
 }  // namespace ctrleda::core

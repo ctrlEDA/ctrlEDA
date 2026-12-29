@@ -10,6 +10,7 @@ if(NOT Catch2_FOUND)
 endif()
 
 add_executable(ctrleda_tests
+  main.cpp
   test_geometry.cpp
   test_board.cpp
   test_shape.cpp
@@ -50,7 +51,7 @@ add_executable(ctrleda_tests
   test_consistency.cpp
 )
 target_link_libraries(ctrleda_tests PRIVATE ctrleda::core ctrleda::io ctrleda::drc ctrleda::jobs ctrleda::step ctrleda::route
-  ctrleda::mcp nlohmann_json::nlohmann_json Catch2::Catch2WithMain)
+  ctrleda::mcp nlohmann_json::nlohmann_json Catch2::Catch2)
 
 ctrleda_utf8_paths(ctrleda_tests)
 target_compile_definitions(ctrleda_tests PRIVATE CTRLEDA_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")

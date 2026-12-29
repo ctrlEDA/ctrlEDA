@@ -27,7 +27,6 @@ One list of what is missing, limited or unverified in ctrlEDA. Every item has a 
 
 | Mark | Size | What |
 | --- | --- | --- |
-| D-01 | S | A custom KiCad pad of several items becomes its largest polygon; a concave pad is filled inexactly in 3D. |
 | D-16 | M | Automatic placement: better results on dense boards. |
 | R-01 | M | Push and shove without copying the whole board for every check. |
 | R-06 | L | Controlled impedance: check against a field solver and a manufacturer's calculator. |
