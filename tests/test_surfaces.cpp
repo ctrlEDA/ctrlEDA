@@ -182,6 +182,7 @@ TEST_CASE("The board as STEP has components with round surfaces and solids", "[3
     CHECK(step::writeBoardStep(board, path, true).parts == 1);
     std::ifstream in(path);
     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();   // Windows does not remove an open file
     for (const char* named : {"CYLINDRICAL_SURFACE", "CONICAL_SURFACE", "SPHERICAL_SURFACE", "TOROIDAL_SURFACE"}) CHECK(text.find(named) != std::string::npos);
     CHECK(text.find("POLY_LOOP") == std::string::npos);
     // Read back, the pin fills the room its shape has: less than the triangles left out by a smoother reading.
