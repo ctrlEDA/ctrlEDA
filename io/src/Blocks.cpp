@@ -208,7 +208,7 @@ DesignBlock loadBlock(const std::string& path) {
     return readBlock(text.str());
 }
 
-BlockReport insertBlock(Board& target, const DesignBlock& block, const BlockPlace& place, const std::map<std::string, Footprint>& library) {
+BlockReport insertBlock(Board& target, const DesignBlock& block, const BlockPlace& place, const Footprints& library) {
     Board board = target;   // worked on aside: when something is wrong the board is as it was
     BlockReport report;
     Schematic piece = block.board.schematic;
@@ -294,7 +294,7 @@ BlockReport insertBlock(Board& target, const DesignBlock& block, const BlockPlac
     std::erase_if(netlist.components, [&](const NetlistComponent& component) { return !made.count(component.reference); });
     for (NetlistNet& net : netlist.nets) std::erase_if(net.pins, [&](const auto& pin) { return !made.count(pin.first); });
     std::erase_if(netlist.nets, [](const NetlistNet& net) { return net.pins.empty(); });
-    std::map<std::string, Footprint> known = library;
+    Footprints known = library;
     for (const Footprint& footprint : block.board.footprints) {
         if (known.count(footprint.name)) continue;
         Footprint bare = footprint;

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "ctrleda/core/Board.h"
+#include "ctrleda/core/Shelf.h"
 
 namespace ctrleda::io {
 
@@ -97,7 +98,7 @@ struct SchematicUpdateReport {
     int changes() const { return static_cast<int>(values.size() + footprints.size() + references.size() + fields.size()); }
 };
 // `library` tells what a footprint brought along itself; that is not taken for a change of the part.
-SchematicUpdateReport updateSchematicFromBoard(core::Board& board, const std::map<std::string, core::Footprint>& library = {});
+SchematicUpdateReport updateSchematicFromBoard(core::Board& board, const core::Footprints& library = {});
 
 // Brings the board in line with the netlist. New parts are placed from the
 // library in a row below the board, ready to be moved into place. Parts that
@@ -105,7 +106,7 @@ SchematicUpdateReport updateSchematicFromBoard(core::Board& board, const std::ma
 // updated, and a part with another footprint in the netlist gets it in the same place. Tracks, vias and pours
 // follow their pads when a net is called otherwise. Nothing is removed.
 NetlistReport applyNetlist(core::Board& board, const Netlist& netlist,
-                           const std::map<std::string, core::Footprint>& library);
+                           const core::Footprints& library);
 
 // What an import of a KiCad project brought over, and what it left behind.
 struct KicadProjectReport {

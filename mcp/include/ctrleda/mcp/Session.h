@@ -10,6 +10,7 @@
 #include "ctrleda/core/BasicLibrary.h"
 #include "ctrleda/core/Board.h"
 #include "ctrleda/core/BoardShape.h"
+#include "ctrleda/io/BoardFile.h"
 #include "ctrleda/io/ModelFile.h"
 
 namespace ctrleda::mcp {
@@ -21,8 +22,8 @@ struct Session {
     core::Board board;
     // Footprints and schematic symbols by name. ctrlEDA's own basic
     // library is there from the start.
-    std::map<std::string, core::Footprint> library = core::basicFootprints();
-    std::map<std::string, core::SymbolDef> symbols = core::basicSymbols();
+    core::Footprints library = core::basicFootprints();
+    core::Symbols symbols = core::basicSymbols();
     // The user's own parts: the footprints and symbols made or changed in
     // the library editor or by an agent. Only these go into the user's
     // library file; the libraries that come with the program stay as they are.
@@ -54,8 +55,7 @@ struct Session {
     // many cores as the computer has. Touches no session, so it may run beside the window.
     struct LibraryFile {
         std::string name;   // the file's name without its ending: the library's name
-        std::vector<core::Footprint> footprints;
-        std::vector<core::SymbolDef> symbols;
+        io::LibraryIndex parts;
         std::shared_ptr<io::ModelFile> models;   // the .ctrlmodels file beside it, if there is one
     };
     static std::vector<LibraryFile> readLibraryFolder(const std::string& folder);

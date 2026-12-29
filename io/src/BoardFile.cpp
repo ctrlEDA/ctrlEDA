@@ -6,7 +6,9 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <optional>
 #include <stdexcept>
+#include <string_view>
 
 #include <nlohmann/json.hpp>
 
@@ -2047,6 +2049,176 @@ void readLibraryParts(const std::string& text, std::vector<Footprint>& footprint
     } catch (const json::exception& error) {
         throw std::runtime_error(std::string("The library file is damaged: ") + error.what());
     }
+}
+
+namespace {
+
+// A part on a line of a library file without its pads, pins and drawings, and how many pads or pins it has. nullopt when
+// the line is not one object from its first letter to its last.
+struct PartHead {
+    std::string text;
+    std::size_t pieces = 0;
+};
+std::optional<PartHead> headOf(std::string_view line) {
+    PartHead head;
+    head.text = "{";
+    std::size_t at = 0;
+    const auto string = [&]() -> bool {   // from a quote to behind the quote that ends it
+        if (at >= line.size() || line[at] != '"') return false;
+        for (++at; at < line.size(); ++at) {
+            if (line[at] == '\\') ++at;
+            else if (line[at] == '"') return ++at, true;
+        }
+        return false;
+    };
+    // Over one value; how many values lie in it when it is a list.
+    const auto value = [&](std::size_t& inside) -> bool {
+        inside = 0;
+        if (at < line.size() && line[at] == '"') return string();
+        std::string open;
+        bool some = false;
+        for (; at < line.size(); ++at) {
+            const char c = line[at];
+            if (c == '"') {
+                some = true;
+                if (!string()) return false;
+                --at;
+            } else if (c == '[' || c == '{') {
+                if (open.size() == 1) some = true;
+                open += c;
+                if (open.size() > 1000) return false;
+            } else if (c == ']' || c == '}') {
+                if (open.empty()) return true;   // of what the value is in
+                if (open.back() != (c == ']' ? '[' : '{')) return false;
+                open.pop_back();
+                if (open.empty()) return inside += some, ++at, true;
+            } else if (c == ',') {
+                if (open.empty()) return true;
+                if (open.size() == 1) ++inside;
+            } else if (c != ' ' && open.size() == 1) {
+                some = true;
+            }
+        }
+        return open.empty();
+    };
+    if (line.empty() || line[0] != '{') return std::nullopt;
+    ++at;
+    if (at < line.size() && line[at] == '}') return at + 1 == line.size() ? std::optional(PartHead{"{}", 0}) : std::nullopt;
+    for (;;) {
+        const std::size_t from = at;
+        if (!string()) return std::nullopt;
+        const std::string_view key = line.substr(from + 1, at - from - 2);
+        if (at >= line.size() || line[at] != ':') return std::nullopt;
+        ++at;
+        std::size_t inside = 0;
+        const std::size_t start = at;
+        if (!value(inside) || at == start || at >= line.size()) return std::nullopt;
+        if (key == "pads" || key == "pins") head.pieces = inside;
+        if (key == "pads") {
+            head.text += (head.text.size() > 1 ? ",\"pads\":[]" : "\"pads\":[]");
+        } else if (key != "pins" && key != "graphics") {
+            if (head.text.size() > 1) head.text += ',';
+            head.text += line.substr(from, at - from);
+        }
+        if (line[at] == '}') break;
+        if (line[at] != ',') return std::nullopt;
+        ++at;
+    }
+    if (at + 1 != line.size()) return std::nullopt;
+    head.text += '}';
+    return head;
+}
+
+// A part whose line turns out damaged when it is wanted: its name and a word of what happened, nothing to place.
+template <typename T, typename Read>
+T readWhole(const std::string& line, const std::string& name, Read read) {
+    try {
+        return read(parsed(line));
+    } catch (const std::exception& error) {
+        T part;
+        part.name = name;
+        part.fields["damaged"] = error.what();
+        return part;
+    }
+}
+
+// The index of a file written as writeLibrary() writes it, a part to a line; nullopt for any other.
+std::optional<LibraryIndex> indexLines(const std::shared_ptr<const std::string>& text) {
+    LibraryIndex index;
+    const std::string_view all = *text;
+    std::size_t at = 0;
+    const auto line = [&] {
+        const std::size_t end = std::min(all.find('\n', at), all.size());
+        std::string_view one = all.substr(at, end - at);
+        at = std::min(end + 1, all.size());
+        while (!one.empty() && (one.back() == '\r' || one.back() == ' ')) one.remove_suffix(1);
+        while (!one.empty() && one.front() == ' ') one.remove_prefix(1);
+        return one;
+    };
+    if (line() != "{" || line() != "\"format\": \"ctrlboard-library\",") return std::nullopt;
+    int lists = 0;
+    for (;;) {
+        const std::string_view head = line();
+        if (head.rfind("\"version\": ", 0) == 0 || head.rfind("\"units\": \"nm\"", 0) == 0) continue;
+        const bool footprints = head.rfind("\"footprints\": [", 0) == 0;
+        if (!footprints && head.rfind("\"symbols\": [", 0) != 0) return std::nullopt;
+        ++lists;
+        std::string_view end = head.substr(head.find('[') + 1);
+        while (end.empty()) {
+            if (at >= all.size()) return std::nullopt;
+            std::string_view one = line();
+            if (one == "]" || one == "],") {
+                end = one;
+                break;
+            }
+            if (one.empty()) continue;   // between the brackets of a list without parts
+            if (one.back() == ',') one.remove_suffix(1);
+            const std::optional<PartHead> found = headOf(one);
+            if (!found) return std::nullopt;
+            const std::size_t from = static_cast<std::size_t>(one.data() - all.data()), length = one.size();
+            if (footprints) {
+                Footprint part = footprintFrom(parsed(found->text), nullptr);
+                const std::string name = part.name;
+                index.footprints.push_back(std::make_shared<core::ShelfPart<Footprint>>(name, std::move(part), found->pieces, [text, from, length, name] {
+                    return readWhole<Footprint>(text->substr(from, length), name, [](const json& j) { return footprintFrom(j, nullptr); });
+                }));
+            } else {
+                SymbolDef part = symbolDefFrom(parsed(found->text));
+                const std::string name = part.name;
+                index.symbols.push_back(std::make_shared<core::ShelfPart<SymbolDef>>(name, std::move(part), found->pieces, [text, from, length, name] {
+                    return readWhole<SymbolDef>(text->substr(from, length), name, symbolDefFrom);
+                }));
+            }
+        }
+        if (end == "],") continue;
+        if (end != "]" || line() != "}" || lists > 2) return std::nullopt;
+        while (at < all.size()) if (!line().empty()) return std::nullopt;
+        return index;
+    }
+}
+
+}  // namespace
+
+LibraryIndex indexLibrary(std::string text) {
+    const auto kept = std::make_shared<const std::string>(std::move(text));
+    try {
+        if (std::optional<LibraryIndex> index = indexLines(kept)) return std::move(*index);
+    } catch (const std::exception&) {
+        // Read as any other file: that says what is wrong with it.
+    }
+    std::vector<Footprint> footprints;
+    std::vector<SymbolDef> symbols;
+    readLibraryParts(*kept, footprints, symbols);
+    LibraryIndex index;
+    for (Footprint& part : footprints) {
+        const std::string name = part.name;
+        index.footprints.push_back(std::make_shared<core::ShelfPart<Footprint>>(name, std::move(part)));
+    }
+    for (SymbolDef& part : symbols) {
+        const std::string name = part.name;
+        index.symbols.push_back(std::make_shared<core::ShelfPart<SymbolDef>>(name, std::move(part)));
+    }
+    return index;
 }
 
 std::vector<SymbolDef> readLibrarySymbols(const std::string& text) {

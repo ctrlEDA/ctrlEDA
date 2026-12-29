@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "ctrleda/core/Schematic.h"
+#include "ctrleda/core/Shelf.h"
 
 namespace ctrleda::io {
 
@@ -73,6 +74,6 @@ std::string sourceAddress(const PartSource& source, const std::string& what = {}
 // `symbols`: what there is to take from, by name; "Device:R" is found as R. Parts whose symbol is not there are left
 // out and told in `notes`, one line for each symbol. A name that is taken - by two parts of the source, or by a part of
 // another library in `symbols` - gets its table before it.
-std::vector<core::SymbolDef> partsForLibrary(const std::vector<SourcePart>& parts, const std::map<std::string, core::SymbolDef>& symbols, std::vector<std::string>* notes = nullptr);
+std::vector<core::SymbolDef> partsForLibrary(const std::vector<SourcePart>& parts, const core::Symbols& symbols, std::vector<std::string>* notes = nullptr);
 
 }  // namespace ctrleda::io

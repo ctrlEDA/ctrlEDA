@@ -10,6 +10,7 @@
 
 #include "ctrleda/core/Board.h"
 #include "ctrleda/core/Schematic.h"
+#include "ctrleda/core/Shelf.h"
 
 namespace ctrleda::core {
 
@@ -76,7 +77,7 @@ struct FittingsReport {
     std::vector<std::string> removed;   // references
     std::vector<std::string> missing;   // names of footprints the library does not have
 };
-FittingsReport putFittings(Board& board, int footprint, const std::map<std::string, Footprint>& library);
+FittingsReport putFittings(Board& board, int footprint, const Footprints& library);
 // The enclosure as a footprint for a library, `name`, with these parts of the board as the fittings of the place the
 // board takes. An enclosure without places gets one, with the shape the board has now.
 Footprint enclosureWithFittings(const Board& board, int footprint, const std::vector<int>& parts, const std::string& name);

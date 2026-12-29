@@ -43,9 +43,9 @@ QStringList columnsOf(const ctrleda::io::PartSource& source, const QString& fold
 // The library file the parts of a source are kept in.
 QString libraryFile(const QString& sourceFile);
 // The symbols the parts of a source may be made of: all but those that came from it before.
-std::map<std::string, ctrleda::core::SymbolDef> symbolsFor(const ctrleda::mcp::Session& session, const QString& sourceFile);
+ctrleda::core::Symbols symbolsFor(const ctrleda::mcp::Session& session, const QString& sourceFile);
 // Fetches the parts and writes the library file. Returns what came of it, in words; `good` when the file was written.
-QStringList refresh(const QString& sourceFile, const std::map<std::string, ctrleda::core::SymbolDef>& symbols, bool* good, const std::function<void(const QString&)>& progress = {}, const std::atomic<bool>* stop = nullptr);
+QStringList refresh(const QString& sourceFile, const ctrleda::core::Symbols& symbols, bool* good, const std::function<void(const QString&)>& progress = {}, const std::atomic<bool>* stop = nullptr);
 
 }  // namespace sources
 

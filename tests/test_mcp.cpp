@@ -1417,8 +1417,8 @@ TEST_CASE("Parts carry their parameters from the library to the bill of material
 TEST_CASE("An agent builds the board into an enclosure with dimensions") {
     // The parts of the library have 3D models: only such parts are solid things.
     ctrleda::mcp::Session session;
-    session.library.at("R_0603").model = test::blockModel(1.6, 0.8, 0.45);
-    session.library.at("PinHeader_1x04_P2.54mm").model = test::blockModel(2.5, 10.2, 8.5);
+    session.library["R_0603"].model = test::blockModel(1.6, 0.8, 0.45);
+    session.library["PinHeader_1x04_P2.54mm"].model = test::blockModel(2.5, 10.2, 8.5);
     Server server(session);
     call(server, "board_new", {{"width", 40}, {"height", 30}, {"thickness", 1.0}});
     call(server, "footprint_place", {{"footprint", "R_0603"}, {"reference", "R1"}, {"x", 10}, {"y", 10}});
@@ -2329,4 +2329,22 @@ TEST_CASE("A board gEDA saved as text comes over through the server") {
     CHECK(callExpectingToolError(server, "text_board_import", {{"path", path}}).find("PADS") != std::string::npos);
     CHECK(session.board.vias.size() == 1);
     std::filesystem::remove(path);
+}
+
+TEST_CASE("Looking through the libraries reads no parts, using one reads that one", "[library]") {
+    ctrleda::mcp::Session session;
+    session.loadLibraries(CTRLEDA_TEST_DATA "/../../libraries");
+    REQUIRE(session.symbols.size() > 5000);
+    const std::size_t footprints = session.library.read(), symbols = session.symbols.read();   // the program's own
+    CHECK(footprints + symbols < 400);
+    Server server(session);
+    CHECK(call(server, "library_categories")["parts"].size() > 10);
+    CHECK(call(server, "library_list", {{"filter", "nothing is called so"}})["total"] == 0);
+    CHECK(call(server, "symbol_list", {{"filter", "stm32f407"}, {"limit", 1}})["symbols"].size() == 1);
+    CHECK(session.library.read() == footprints);
+    CHECK(session.symbols.read() <= symbols + 1);
+    ctrleda::core::Footprint like;
+    like.name = "LQFP-100_14x14mm_P0.5mm";
+    (void)session.symbolFor(like);
+    CHECK(session.symbols.read() <= symbols + 2);
 }

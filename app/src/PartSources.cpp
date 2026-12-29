@@ -231,14 +231,14 @@ QString libraryFile(const QString& sourceFile) {
     return QFileInfo(LibraryEditor::ownLibraryPath()).absolutePath() + QStringLiteral("/sources/") + QFileInfo(sourceFile).completeBaseName() + QStringLiteral(".ctrllib");
 }
 
-std::map<std::string, core::SymbolDef> symbolsFor(const mcp::Session& session, const QString& sourceFile) {
+core::Symbols symbolsFor(const mcp::Session& session, const QString& sourceFile) {
     const std::string own = QFileInfo(libraryFile(sourceFile)).completeBaseName().toStdString();
-    std::map<std::string, core::SymbolDef> symbols = session.symbols;
+    core::Symbols symbols = session.symbols;
     for (const auto& [name, library] : session.symbolLibrary) if (library == own) symbols.erase(name);
     return symbols;
 }
 
-QStringList refresh(const QString& sourceFile, const std::map<std::string, core::SymbolDef>& symbols, bool* good, const std::function<void(const QString&)>& progress, const std::atomic<bool>* stop) {
+QStringList refresh(const QString& sourceFile, const core::Symbols& symbols, bool* good, const std::function<void(const QString&)>& progress, const std::atomic<bool>* stop) {
     if (good) *good = false;
     const QString name = QFileInfo(sourceFile).completeBaseName();
     try {
@@ -650,7 +650,7 @@ void PartSourcesDialog::refreshAll(const QStringList& files) {
     m_stop = false;
     m_refresh->setText(tr("Stop"));
     // The thread works on copies: the session may be worked on meanwhile.
-    std::vector<std::pair<QString, std::map<std::string, core::SymbolDef>>> work;
+    std::vector<std::pair<QString, core::Symbols>> work;
     for (const QString& file : files) work.emplace_back(file, sources::symbolsFor(m_session, file));
     m_thread = QThread::create([this, work = std::move(work)] {
         const auto say = [this](const QString& line) { QMetaObject::invokeMethod(this, [this, line] { m_log->appendPlainText(line); }, Qt::QueuedConnection); };

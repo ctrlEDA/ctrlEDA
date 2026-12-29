@@ -3200,7 +3200,7 @@ TEST_CASE("The check of a schematic tells what KiCad's tells: units, names, pins
         gate.pins.push_back({std::to_string(unit * 2), "Y", {fromMm(10.16), 0}, 180, kSchematicGrid, false, unit == 1 ? PinType::Output : PinType::TriState, unit});
     }
     gate.pins.push_back({"14", "VCC", {0, 0}, 0, kSchematicGrid, false, PinType::PowerIn, 3});
-    std::map<std::string, SymbolDef> symbols{{"GATE", gate}};
+    Symbols symbols{{"GATE", gate}};
     Schematic sheet;
     const auto place = [&](int unit, const std::string& reference, double y) {
         SchSymbol symbol = makeSchSymbol(sheet, gate, unit);
@@ -3217,7 +3217,7 @@ TEST_CASE("The check of a schematic tells what KiCad's tells: units, names, pins
     sheet.texts.push_back({"made ${WHEN}", {fromMm(50.8), 0}});
     Board board;
     board.schematic = sheet;
-    std::map<std::string, Footprint> footprints;
+    Footprints footprints;
     Footprint dip;
     dip.name = "DIP";
     for (const char* name : {"1", "2", "3", "4"}) { Pad pad; pad.name = name; dip.pads.push_back(pad); }

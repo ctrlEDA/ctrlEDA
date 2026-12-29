@@ -202,7 +202,7 @@ bool choose(QWidget* parent, const mcp::Session& session, bool outline, Choice& 
         const QStringList words = filter->text().toLower().split(QLatin1Char(' '), Qt::SkipEmptyParts);
         list->clear();
         std::map<QString, QTreeWidgetItem*> groups;
-        for (const auto& [name, footprint] : session.library) {
+        for (const auto& [name, footprint, pads] : session.library.heads()) {
             if (!core::isEnclosure(footprint)) continue;
             QString text = QString::fromStdString(name);
             for (const auto& [key, content] : footprint.fields) text += QLatin1Char(' ') + QString::fromStdString(content);

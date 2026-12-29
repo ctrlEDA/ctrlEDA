@@ -222,12 +222,13 @@ bool editSymbol(QWidget* parent, ctrleda::mcp::Session& session, Schematic& shee
         std::set<std::string> pinNumbers;
         for (const ctrleda::core::SymbolPin& pin : part.symbol.pins) pinNumbers.insert(pin.number);
         std::vector<std::string> fitting, others;
-        for (const auto& [name, entry] : session.library) {
-            std::set<std::string> padNumbers;
-            for (const ctrleda::core::Pad& pad : entry.pads) {
-                if (!pad.name.empty()) padNumbers.insert(pad.name);
-            }
+        for (const auto& [name, entry, padCount] : session.library.heads()) {
             const bool kind = !prefix.empty() && name.rfind(prefix + "_", 0) == 0;
+            // The pads are looked at only where the name and their number may fit.
+            std::set<std::string> padNumbers;
+            if (kind && !pinNumbers.empty() && padCount >= pinNumbers.size()) {
+                for (const ctrleda::core::Pad& pad : session.library.at(name).pads) if (!pad.name.empty()) padNumbers.insert(pad.name);
+            }
             const bool pins = !pinNumbers.empty() && padNumbers.size() == pinNumbers.size();
             (kind && pins ? fitting : others).push_back(name);
         }

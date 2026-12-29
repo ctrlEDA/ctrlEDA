@@ -1391,7 +1391,7 @@ Netlist readKicadNetlist(const std::string& text) {
     return netlist;
 }
 
-SchematicUpdateReport updateSchematicFromBoard(Board& board, const std::map<std::string, Footprint>& library) {
+SchematicUpdateReport updateSchematicFromBoard(Board& board, const Footprints& library) {
     SchematicUpdateReport report;
     // Every part of the schematic, on whatever sheet; the units of one part share a reference.
     std::map<std::string, std::vector<SchSymbol*>> parts;
@@ -1614,7 +1614,7 @@ private:
 
 }  // namespace
 
-NetlistReport applyNetlist(Board& board, const Netlist& netlist, const std::map<std::string, Footprint>& library) {
+NetlistReport applyNetlist(Board& board, const Netlist& netlist, const Footprints& library) {
     NetlistReport report;
     const CopperFollows copper(board, netlist);
 

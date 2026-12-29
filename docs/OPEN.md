@@ -12,7 +12,6 @@ One list of what is missing, limited or unverified in ctrlEDA. Every item has a 
 | K-11 | M | Libraries of enclosures of manufacturers for everybody: needs the consent of the manufacturers for their 3D models. |
 | K-02 | M | Build the Würth Elektronik pack again: drawings of footprints, rounded pads, pin types, units. |
 | K-05 | M | Verify the pad sizes of the basic library against datasheets; they are typical values. |
-| K-07 | M | Libraries are read whole and kept in memory; reading a part only when it is used needs an index. |
 | K-09 | S | NXP MCX: footprint HVQFN32 (SOT617-29), packages WLCSP123 and HDQFP172, further series – they wait for NXP drawings. |
 
 ## Schematic

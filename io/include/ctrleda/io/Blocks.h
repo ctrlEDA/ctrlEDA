@@ -44,6 +44,6 @@ struct BlockReport {
 };
 // Puts a block into the board: its parts get free references. The rest of the board is brought in line with the schematic
 // only as far as the parts of the block go. Throws std::runtime_error.
-BlockReport insertBlock(core::Board& board, const DesignBlock& block, const BlockPlace& place, const std::map<std::string, core::Footprint>& library);
+BlockReport insertBlock(core::Board& board, const DesignBlock& block, const BlockPlace& place, const core::Footprints& library);
 
 }  // namespace ctrleda::io
