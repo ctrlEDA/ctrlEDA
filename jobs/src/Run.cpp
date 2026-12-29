@@ -74,7 +74,7 @@ std::string inside(std::string name) {
     std::replace(name.begin(), name.end(), '\\', '/');
     const fs::path path = fs::path(utf8(name)).lexically_normal();
     const std::string plain = text(path);
-    if (plain.empty() || plain == "." || path.is_absolute() || path.has_root_name() || plain.substr(0, 2) == "..") throw std::runtime_error("'" + name + "' leads out of the folder of the output");
+    if (plain.empty() || plain == "." || path.is_absolute() || path.has_root_name() || path.has_root_directory() || plain.substr(0, 2) == "..") throw std::runtime_error("'" + name + "' leads out of the folder of the output");
     return plain;
 }
 
