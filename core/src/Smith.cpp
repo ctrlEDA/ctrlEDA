@@ -57,9 +57,8 @@ Complex through(const Part& part, Complex load, double frequency, double share) 
     // What a line of this length turns a load into. The share of a line is its length, that of a part its effect.
     const auto line = [&](Complex end) {
         const Complex turn{part.loss * part.value * share / 1000 * std::log(10.0) / 20, w * part.delay * 1e-12 * part.value * share};
-        const Complex t = std::tanh(turn);
-        if (std::abs(end) >= kHuge) return over(Complex{part.ohms, 0}, t);
-        return part.ohms * over(end + part.ohms * t, part.ohms + end * t);
+        // By the reflection, which only turns and shrinks: the tangent of a quarter of a wave has no end.
+        return impedanceOf(gammaOf(end, part.ohms) * std::exp(-2.0 * turn), part.ohms);
     };
     const auto shunt = [&](Complex admittance) { return std::abs(admittance) < 1e-300 ? load : beside(load, 1.0 / (admittance * share)); };
     switch (part.kind) {

@@ -131,6 +131,16 @@ TEST_CASE("Reflections and impedances on a Smith chart", "[smith]") {
     // A quarter of a wave of 70.7 ohm turns 100 ohm into 50: 6 ps/mm at 1 GHz is a wave of 166.67 mm.
     const sm::Part quarter{Kind::Line, 1000.0 / 6 / 4, std::sqrt(5000.0), 6, 0};
     CHECK(std::abs(sm::through(quarter, 100, 1e9) - Complex{50, 0}) < 1e-6);
+    // Whatever the length and the load, there is a number: quarters of a wave, open and shorted ends among them.
+    for (int eighths = 0; eighths <= 16; ++eighths) {
+        for (const Complex end : {Complex{0, 0}, Complex{50, 0}, Complex{100, -20}, Complex{0, 50}, Complex{1e13, 0}}) {
+            for (const Kind kind : {Kind::Line, Kind::OpenStub, Kind::ShortStub}) {
+                const Complex seen = sm::gammaOf(sm::through({kind, 1000.0 / 6 / 8 * eighths, 50, 6, 0}, end, 1e9), 50);
+                CHECK(std::isfinite(std::abs(seen)));
+                CHECK(std::abs(seen) <= 1 + 1e-6);
+            }
+        }
+    }
     // An eighth of a wave: an open stub is a capacitor of its impedance, a shorted one a coil.
     const sm::Part open{Kind::OpenStub, 1000.0 / 6 / 8, 50, 6, 0}, shorted{Kind::ShortStub, 1000.0 / 6 / 8, 50, 6, 0};
     CHECK(std::abs(sm::through(open, {1e13, 0}, 1e9) - Complex{0, -50}) < 1e-6);
