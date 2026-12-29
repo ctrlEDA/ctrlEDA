@@ -1563,6 +1563,10 @@ void BoardView::mousePressEvent(QMouseEvent* event) {
     }
     if (m_tool == Tool::Bundle) {
         bundlePress(point, event->modifiers().testFlag(Qt::ShiftModifier));
+        // Held and moved on, the way of all of them is drawn freely from here.
+        m_scribblePressed = m_bundling;
+        m_scribbling = false;
+        m_scribble = {point};
         return;
     }
     if (m_tool == Tool::Tune) {
@@ -1951,7 +1955,13 @@ void BoardView::mouseMoveEvent(QMouseEvent* event) {
         m_bandTo = event->pos();
         update();
     }
-    if (m_bundling) bundleMove();
+    if (m_bundling) {
+        if (m_scribblePressed && (event->buttons() & Qt::LeftButton)) {
+            m_scribble.push_back(m_cursor);
+            if (!m_scribbling && std::hypot(static_cast<double>(m_cursor.x - m_scribble.front().x), static_cast<double>(m_cursor.y - m_scribble.front().y)) > pixelsToNm(25)) m_scribbling = true;
+        }
+        bundleMove();
+    }
 }
 
 void BoardView::mouseReleaseEvent(QMouseEvent* event) {
@@ -1978,7 +1988,8 @@ void BoardView::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton && m_scribblePressed) {
         m_scribblePressed = false;
         if (m_scribbling) {
-            scribbleDone();
+            if (m_bundling) bundleScribbleDone();
+            else scribbleDone();
             return;
         }
     }
@@ -2697,6 +2708,9 @@ void BoardView::keyPressEvent(QKeyEvent* event) {
             tuneFinish(false);
         } else if (m_pairing) {
             pairFinish();
+        } else if (m_bundling && m_scribbling) {
+            m_scribbling = m_scribblePressed = false;   // only the line drawn by hand is given up
+            bundleMove();
         } else if (m_tool == Tool::Bundle && !m_bundleLanes.empty()) {
             bundleFinish();
         } else if (m_routing && m_scribbling) {

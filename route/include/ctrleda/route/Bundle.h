@@ -33,6 +33,10 @@ struct BundleOptions {
     bool shove = false, walk = false;
     // Along the track of another net or the edge of the board near `to`, no further from it than this (nm); 0: not.
     double hug = 0;
+    // A line drawn by hand: the tracks run along it, within `tolerance` (nm) or as near as so many can turn.
+    std::vector<core::Point> drawn;
+    double tolerance = 500'000;
+    core::Coord arcRadius = 0;      // the corners become arcs around one middle, the innermost with this radius; 0: sharp
 };
 
 struct BundleWay {
@@ -40,7 +44,10 @@ struct BundleWay {
     bool clear = false;             // it keeps the rules of the board
     std::string reason;             // "short": no room for a turn there; "crossed": the pads stand in another order
     std::vector<std::vector<core::Point>> ways;   // of each lane, in the order given
+    // The same as tracks, one after the other, with the arcs where the corners are to be round.
+    std::vector<std::vector<core::Track>> laid;
     core::Vec2 last{0, 0};          // the direction they run in at the end
+    bool part = false;              // along the line drawn by hand only as far as the rules let it
     bool pushed = false;            // with the other tracks and vias of the board as below
     std::vector<core::Track> tracks;
     std::vector<core::Via> vias;
@@ -50,6 +57,11 @@ struct BundleWay {
 // those before them) to `to`; when the lanes have ends, to those (`to` then only says from which
 // side the hand comes).
 BundleWay bundleWay(const core::Board& board, int layer, const std::vector<BundleLane>& lanes, core::Point to, const BundleOptions& options = {});
+
+// The ways as tracks. Corners the lanes turn together get arcs around one middle, so that the tracks keep their distance;
+// `radius` is that of the innermost, less where a piece is too short for it. A corner stays sharp where its arc would come
+// too near to something.
+std::vector<std::vector<core::Track>> bundleTracks(const core::Board& board, int layer, const std::vector<BundleLane>& lanes, const std::vector<std::vector<core::Point>>& ways, core::Coord radius);
 
 // Where the vias of the lanes go for a change of layer around `at`: in a row across `direction`, as close as the
 // rules let vias and tracks stand, in the order the lanes have there: their starts are where they arrive (the

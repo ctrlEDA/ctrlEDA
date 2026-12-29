@@ -2698,6 +2698,52 @@ private slots:
         QTest::keyClick(&view, Qt::Key_Escape);
         QVERIFY(!view.layingBundle());
         rules();
+        board = bare;
+        view.boardChanged();
+        view.setActiveLayer(0);
+
+        // With the button held the way of all is drawn freely, here with round corners; Esc gives up only that line.
+        view.setTool(BoardView::Tool::Select);
+        view.setArcCorners(true);
+        frame();
+        QVERIFY(view.layingBundle());
+        const auto drag = [&](double x, double y) {
+            QMouseEvent move(QEvent::MouseMove, QPointF(at(view, x, y)), view.mapToGlobal(QPointF(at(view, x, y))), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(&view, &move);
+        };
+        QTest::mouseMove(&view, at(view, 13, 12));
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, at(view, 13, 12));
+        const std::size_t begun = board.tracks.size();
+        drag(16, 20);
+        drag(18, 26);
+        QVERIFY(view.isScribbling());
+        QTest::keyClick(&view, Qt::Key_Escape);
+        QVERIFY(!view.isScribbling());
+        QVERIFY(view.layingBundle());
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, at(view, 18, 26));
+        QCOMPARE(board.tracks.size(), begun);
+        QTest::keyClick(&view, Qt::Key_Backspace);
+        QTest::mouseMove(&view, at(view, 13, 12));
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, at(view, 13, 12));
+        for (int i = 1; i <= 40; ++i) {
+            const double t = i / 40.0;
+            drag(13 + 27 * t, 12 + 6.2 * t + 9 * std::sin(3.14159 * t));
+        }
+        QVERIFY(view.isScribbling());
+        QVERIFY(!view.routeFacts().isEmpty());
+        picture(&view, "bundle-by-hand.png");
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, at(view, 40, 18.2));
+        QVERIFY(!view.isScribbling());
+        QVERIFY(!view.layingBundle());
+        picture(&view, "bundle-arcs.png");
+        QVERIFY(findAirwires(board).empty());
+        QVERIFY(std::count_if(board.tracks.begin(), board.tracks.end(), [](const Track& t) { return t.bow != 0; }) >= 12);
+        Coord highest = 0;
+        for (const Track& track : board.tracks) highest = std::max(highest, std::max(track.a.y, track.b.y));
+        QVERIFY(highest > fromMm(22));   // where the hand went
+        rules();
+        QVERIFY(session.undo());
+        QVERIFY(board.tracks.empty());
     }
 
     void aTrackIsDrawnFreelyWithTheButtonHeldAndBesideAnotherOne() {

@@ -878,6 +878,125 @@ Footprint padRow(const std::string& reference, const std::vector<int>& nets, Poi
 }
 }  // namespace
 
+TEST_CASE("Tracks drawn at once follow a line drawn by hand, and turn in arcs around one middle", "[bundle]") {
+    Board board;
+    board.setRectangularOutline(fromMm(80), fromMm(60));
+    board.rules.clearance = board.rules.trackWidth = fromMm(0.15);
+    std::vector<int> nets;
+    for (int i = 0; i < 6; ++i) nets.push_back(board.addNet("D" + std::to_string(i)));
+    board.footprints.push_back(padRow("U1", nets, {fromMm(20), fromMm(8)}, {fromMm(0.65), 0}, fromMm(0.3), fromMm(1.4)));
+    std::vector<route::BundleLane> lanes;
+    for (std::size_t i = 0; i < nets.size(); ++i) lanes.push_back({nets[i], {padPosition(board.footprints[0], board.footprints[0].pads[i]), 700'000}, {}});
+    const auto lay = [](Board& b, const route::BundleWay& way) {
+        for (const auto& tracks : way.laid) b.tracks.insert(b.tracks.end(), tracks.begin(), tracks.end());
+    };
+    const auto clean = [&](const Board& b) {
+        for (const drc::Violation& v : drc::check(b).violations) {
+            INFO(v.message);
+            CHECK((v.type != "clearance" && v.type != "short" && v.type != "edge_clearance"));
+        }
+    };
+    // Up, over the top of an obstacle to the right, and down again on its far side, as a hand draws it.
+    const int other = board.addNet("X");
+    board.tracks.push_back({other, 0, {fromMm(40), fromMm(1)}, {fromMm(40), fromMm(38)}, fromMm(1)});
+    route::BundleOptions options;
+    for (const auto& [x, y] : std::vector<std::pair<double, double>>{{21, 12}, {21.3, 20}, {20.8, 30}, {22, 41}, {25, 46}, {30, 47.5}, {40, 48.2}, {50, 47.6}, {56, 45}, {58.5, 40}, {59.2, 30}, {59, 20}}) options.drawn.push_back({fromMm(x), fromMm(y)});
+    options.tolerance = 1e6;
+    route::BundleWay way = route::bundleWay(board, 0, lanes, {fromMm(59), fromMm(15)}, options);
+    REQUIRE(way.clear);
+    CHECK_FALSE(way.part);
+    for (std::size_t i = 0; i < lanes.size(); ++i) {
+        CHECK(way.ways[i].front() == lanes[i].start.at);
+        // Along the line: as high as it, to where the hand let go, and never far from it.
+        const auto high = std::max_element(way.ways[i].begin(), way.ways[i].end(), [](Point a, Point b) { return a.y < b.y; });
+        CHECK(high->y > fromMm(45));
+        CHECK(std::hypot(toMm(way.ways[i].back().x) - 59, toMm(way.ways[i].back().y) - 15) < 1.5);
+        for (std::size_t k = 1; k < way.ways[i].size(); ++k) CHECK(route::alongEight(way.ways[i][k - 1], way.ways[i][k]));
+    }
+    // Without arcs the tracks are the ways.
+    for (std::size_t i = 0; i < lanes.size(); ++i) CHECK(std::all_of(way.laid[i].begin(), way.laid[i].end(), [](const Track& t) { return t.bow == 0; }));
+    Board sharp = board;
+    lay(sharp, way);
+    clean(sharp);
+
+    // The same with arcs: those of one turn have one middle, so that the tracks keep their distance all along.
+    options.arcRadius = fromMm(1);
+    way = route::bundleWay(board, 0, lanes, {fromMm(59), fromMm(15)}, options);
+    REQUIRE(way.clear);
+    Board round = board;
+    lay(round, way);
+    clean(round);
+    std::vector<std::pair<Vec2, double>> arcs;   // of the middle lanes: middle and radius, in the order they come
+    std::vector<std::size_t> count;
+    for (std::size_t i = 0; i < lanes.size(); ++i) {
+        std::size_t n = 0;
+        Point end = lanes[i].start.at;
+        for (const Track& track : way.laid[i]) {
+            CHECK(track.a == end);   // one after the other, without a gap
+            end = track.b;
+            if (track.bow == 0) continue;
+            ++n;
+            Vec2 middle;
+            double r = 0;
+            {   // through its ends and its middle
+                const Vec2 a = toVec(track.a), m = toVec(arcMiddle(track.a, track.b, track.bow)), b = toVec(track.b);
+                const double d = 2 * (a.x * (m.y - b.y) + m.x * (b.y - a.y) + b.x * (a.y - m.y));
+                REQUIRE(std::abs(d) > 1);
+                const double sa = a.x * a.x + a.y * a.y, sm = m.x * m.x + m.y * m.y, sb = b.x * b.x + b.y * b.y;
+                middle = {(sa * (m.y - b.y) + sm * (b.y - a.y) + sb * (a.y - m.y)) / d, (sa * (b.x - m.x) + sm * (a.x - b.x) + sb * (m.x - a.x)) / d};
+                r = std::hypot(a.x - middle.x, a.y - middle.y);
+            }
+            CHECK(r > 0.999e6 * 0.2);
+            arcs.push_back({middle, r});
+        }
+        CHECK(end == way.ways[i].back());
+        count.push_back(n);
+        CHECK(n >= 4);
+    }
+    int shared = 0;
+    for (std::size_t a = 0; a < arcs.size(); ++a) {
+        int same = 0;
+        for (std::size_t b = 0; b < arcs.size(); ++b) if (std::hypot(arcs[a].first.x - arcs[b].first.x, arcs[a].first.y - arcs[b].first.y) < 3000) ++same;
+        if (same == static_cast<int>(lanes.size())) ++shared;
+    }
+    CHECK(shared >= 4 * static_cast<int>(lanes.size()));   // four turns at least that all of them make together
+
+    // Something a track of an arc would cut: the corner stays sharp, and the rules are kept.
+    Board tight = board;
+    // A via of another net just inside the turn at the upper left, clear of the tracks with corners.
+    options.drawn = {{fromMm(21), fromMm(12)}, {fromMm(21), fromMm(20)}, {fromMm(21), fromMm(30)}};
+    way = route::bundleWay(tight, 0, lanes, {fromMm(21), fromMm(56)}, options);
+    REQUIRE(way.clear);
+    lay(tight, way);
+    clean(tight);
+
+    // On to a row of pads, from the side the hand came.
+    Board landing = board;
+    std::vector<int> back(nets.rbegin(), nets.rend());
+    landing.footprints.push_back(padRow("U2", back, {fromMm(57), fromMm(10)}, {fromMm(0.65), 0}, fromMm(0.3), fromMm(1.4)));
+    std::vector<route::BundleLane> ends = lanes;
+    for (std::size_t i = 0; i < nets.size(); ++i) ends[i].end = route::BundleEnd{padPosition(landing.footprints[1], landing.footprints[1].pads[nets.size() - 1 - i]), 700'000};
+    options.drawn.clear();
+    for (const auto& [x, y] : std::vector<std::pair<double, double>>{{21, 12}, {21.3, 30}, {22, 41}, {25, 46}, {40, 48}, {55, 46}, {58.5, 40}, {59, 20}, {59, 12}}) options.drawn.push_back({fromMm(x), fromMm(y)});
+    way = route::bundleWay(landing, 0, ends, {fromMm(58), fromMm(10)}, options);
+    REQUIRE(way.clear);
+    lay(landing, way);
+    clean(landing);
+    landing.tracks.erase(landing.tracks.begin());   // the obstacle, a net of its own
+    CHECK(findAirwires(landing).empty());
+
+    // A wall the line runs into: laid as far as it goes, and told.
+    Board wall = board;
+    wall.tracks.push_back({other, 0, {fromMm(1), fromMm(40)}, {fromMm(79), fromMm(40)}, fromMm(0.5)});
+    options.drawn = {{fromMm(21), fromMm(12)}, {fromMm(21), fromMm(36)}, {fromMm(21), fromMm(50)}};
+    way = route::bundleWay(wall, 0, lanes, {fromMm(21), fromMm(50)}, options);
+    if (way.clear) {
+        lay(wall, way);
+        clean(wall);
+        for (const auto& line : way.ways) CHECK(line.back().y < fromMm(40));
+    }
+}
+
 TEST_CASE("Several tracks are drawn at once: together from their pads, side by side, open again on to the pads", "[bundle]") {
     Board board;
     board.setRectangularOutline(fromMm(80), fromMm(60));

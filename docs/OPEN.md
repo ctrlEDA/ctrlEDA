@@ -31,7 +31,6 @@ One list of what is missing, limited or unverified in ctrlEDA. Every item has a 
 | R-01 | M | Push and shove without copying the whole board for every check. |
 | R-06 | L | Controlled impedance: check against a field solver and a manufacturer's calculator. |
 | R-07 | M | Autorouter on very dense boards (example ctrl32 eval S3: 43 × 23 mm, 96 parts). |
-| R-10 | S | A bundle of tracks drawn freehand; arcs inside a bundle. |
 | R-14 | S | Try the external router with FreeRouting itself; so far tested with a stand-in script. |
 | C-04 | S | Manufacturer profiles: Elecrow and Eurocircuits give no copper-to-edge distance, the values are careful guesses; thicker copper of the other manufacturers. |
 
