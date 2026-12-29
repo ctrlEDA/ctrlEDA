@@ -22,12 +22,24 @@ bool trackIsClear(const core::Board& board, int net, int layer, core::Point a, c
 class ClearanceCheck {
 public:
     explicit ClearanceCheck(const core::Board& board);
+    // From now on the board has these tracks and vias instead of its own: what a push tries is checked without a copy
+    // of the board. `more`: tracks beside them.
+    void lay(const std::vector<core::Track>& tracks, const std::vector<core::Via>& vias, const std::vector<core::Track>& more = {});
     bool track(int net, int layer, core::Point a, core::Point b, core::Coord width) const;
 
 private:
     const core::Board& m_board;
-    std::vector<core::CopperItem> m_copper;
+    // A piece of copper with the box around it.
+    struct Item {
+        core::CopperItem copper;
+        core::Vec2 low, high;
+    };
+    void keep(const std::vector<core::CopperItem>& copper);
+    std::vector<Item> m_copper;   // first that of the pads
+    std::size_t m_pads = 0;
+    bool m_padsFollow = false;    // what of the pads is bare hangs on the tracks
     std::vector<core::Shape> m_holes;
+    double m_widest = 0;          // no clearance of the board is wider
 };
 
 // A straight track from `a` to `b` that has no room at its full width where it leaves a pad at `a`

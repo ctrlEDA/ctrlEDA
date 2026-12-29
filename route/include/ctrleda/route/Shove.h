@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "ctrleda/core/Board.h"
+#include "ctrleda/route/Walk.h"
 
 namespace ctrleda::route {
 
@@ -43,6 +44,10 @@ Drag dragCorner(const core::Board& board, int track, bool atB, core::Point to, b
 // After a push, corners the pushes left for nothing (a track that comes back up between two pushes and
 // goes down again) are taken out where a shorter way keeps the rules.
 Shove shoveTracks(const core::Board& board, int net, int layer, core::Point a, core::Point b, core::Coord width = 0);
+// The same with these tracks and vias on the board instead of its own, for pushes one after another. `check` is one
+// of that board; afterwards it stands as the last trial left it: lay() it anew.
+Shove shoveTracks(const core::Board& board, ClearanceCheck& check, const std::vector<core::Track>& tracks, const std::vector<core::Via>& vias, int net, int layer,
+                  core::Point a, core::Point b, core::Coord width = 0);
 // Several new tracks at once, of one or more nets (the two tracks of a differential pair): each in turn
 // pushes what is in its way. The new tracks, and every track and via of their nets, are never pushed.
 // `tracks` in the result holds the board's tracks without the new ones.

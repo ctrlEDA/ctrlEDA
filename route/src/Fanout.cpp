@@ -59,7 +59,7 @@ const Coord kTolerance = core::fromMm(0.01);
 
 bool lay(const core::Board& board, int footprint, Layout& out, std::vector<std::string>& notes) {
     const core::Footprint& part = board.footprints[static_cast<std::size_t>(footprint)];
-    for (const core::CopperItem& item : core::collectCopper(board)) {
+    for (const core::CopperItem& item : core::collectCopper(board, false)) {
         if (item.kind != core::CopperItem::Kind::Pad || item.wall || item.more || item.index != footprint) continue;
         const core::Pad& pad = part.pads[static_cast<std::size_t>(item.padIndex)];
         if (pad.type == core::PadType::Mechanical) continue;

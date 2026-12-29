@@ -161,10 +161,10 @@ bool pieceIsClear(const ClearanceCheck& check, const core::Track& piece) {
 
 // Whether a piece of a meander keeps away from the other tracks of its own net: a bump that touched one would be a way
 // round the meander, and the net no longer than before. Tracks that meet it end to end are its neighbours.
-bool clearOfItsNet(const core::Board& board, const core::Track& piece) {
+bool clearOfItsNet(const core::Board& board, const std::vector<core::Track>& tracks, const core::Track& piece) {
     const double own = static_cast<double>(board.clearanceOf(piece.net));
     const std::vector<Point> way = core::trackPoints(piece);
-    for (const core::Track& other : board.tracks) {
+    for (const core::Track& other : tracks) {
         if (other.net != piece.net || other.layer != piece.layer) continue;
         if (other.a == piece.a || other.a == piece.b || other.b == piece.a || other.b == piece.b) continue;
         const std::vector<Point> along = core::trackPoints(other);
@@ -178,18 +178,19 @@ bool clearOfItsNet(const core::Board& board, const core::Track& piece) {
     return true;
 }
 
-// Makes room for the bumps of a meander on a board without its track: a line across all of them rises from the
+// Makes room for the bumps of a meander on a board with these tracks and vias, without its own: a line across all of them rises from the
 // track to their tops in steps smaller than the distance it keeps, and takes what lies in its way along before
 // it - a bump cannot be driven through a track, but the track can be lifted over it. `line` gives the line at a
 // height. False when something in the way cannot be pushed, or the new pieces have no room even then.
 template <typename Line>
-bool pushAside(core::Board& board, const std::vector<core::Track>& pieces, double top, Line line, int& pushed) {
+bool pushAside(const core::Board& board, ClearanceCheck& check, std::vector<core::Track>& tracks, std::vector<core::Via>& vias, const std::vector<core::Track>& pieces, double top, Line line, int& pushed) {
     if (pieces.empty()) return false;
     core::Track like = pieces.front();
     like.id = 0;
     like.bow = 0;
     const double step = 0.8 * static_cast<double>(like.width + board.clearanceOf(like.net));
-    core::Board after = board;
+    std::vector<core::Track> after = tracks;
+    std::vector<core::Via> viasAfter = vias;
     int moved = 0;
     const auto [left, right] = line(0);
     std::vector<core::Track> frame;   // the line where it was, with its way up at both ends: what was lifted must not slip back under it
@@ -201,14 +202,15 @@ bool pushAside(core::Board& board, const std::vector<core::Track>& pieces, doubl
     };
     for (double up = 0;; up = std::min(top, up + step)) {
         const auto [from, to] = line(up);
-        if (!trackIsClear(after, like.net, like.layer, from, to, like.width)) {
-            core::Board with = after;
-            with.tracks.insert(with.tracks.end(), frame.begin(), frame.end());
-            Shove shove = shoveTracks(with, like.net, like.layer, from, to, like.width);
+        check.lay(after, viasAfter);
+        if (!check.track(like.net, like.layer, from, to, like.width)) {
+            std::vector<core::Track> with = after;
+            with.insert(with.end(), frame.begin(), frame.end());
+            Shove shove = shoveTracks(board, check, with, viasAfter, like.net, like.layer, from, to, like.width);
             if (!shove.ok) return false;
             std::erase_if(shove.tracks, isFrame);
-            after.tracks = shove.tracks;
-            after.vias = shove.vias;
+            after = std::move(shove.tracks);
+            viasAfter = std::move(shove.vias);
             moved += shove.moved;
         }
         frame.clear();
@@ -220,13 +222,12 @@ bool pushAside(core::Board& board, const std::vector<core::Track>& pieces, doubl
         }
         if (up >= top) break;
     }
-    {
-        const ClearanceCheck check(after);
-        for (const core::Track& piece : pieces) {
-            if (!pieceIsClear(check, piece)) return false;
-        }
+    check.lay(after, viasAfter);
+    for (const core::Track& piece : pieces) {
+        if (!pieceIsClear(check, piece)) return false;
     }
-    board = std::move(after);
+    tracks = std::move(after);
+    vias = std::move(viasAfter);
     pushed = moved;
     return true;
 }
@@ -291,19 +292,21 @@ TuneResult tuneLengthAt(core::Board& board, int index, Coord target, Coord ampli
         return piecesOf(track, path);
     };
     // The side that has room; the track itself is taken out while its replacement is looked at.
-    core::Board without = board;
-    without.tracks.erase(without.tracks.begin() + index);
-    const ClearanceCheck check(without);
+    std::vector<core::Track> without = board.tracks;
+    without.erase(without.begin() + index);
+    ClearanceCheck check(board);
     // First a side with room as it is; then, when asked, one where the others can be pushed aside.
     for (const auto& [side, push] : {std::pair{1.0, false}, std::pair{-1.0, false}, std::pair{1.0, true}, std::pair{-1.0, true}}) {
         if ((onSide != 0 && side != static_cast<double>(onSide)) || (push && !shove)) continue;
         const std::vector<core::Track> pieces = build(side);
-        core::Board around = without;
+        std::vector<core::Track> around = without;
+        std::vector<core::Via> vias = board.vias;
+        check.lay(without, vias);
         bool clear = std::all_of(pieces.begin(), pieces.end(), [&](const core::Track& piece) { return pieceIsClear(check, piece); });
         int pushed = 0;
         if (!clear && push) {
             const double middle = around0 >= 0 ? std::clamp(around0, needed / 2, length - needed / 2) : length / 2;
-            clear = pushAside(around, pieces, height, [&](double up) {
+            clear = pushAside(board, check, around, vias, pieces, height, [&](double up) {
                 const auto at = [&](double along) {
                     return Point{track.a.x + static_cast<Coord>(std::llround(ux * along - uy * side * up)), track.a.y + static_cast<Coord>(std::llround(uy * along + ux * side * up))};
                 };
@@ -311,9 +314,9 @@ TuneResult tuneLengthAt(core::Board& board, int index, Coord target, Coord ampli
             }, pushed);
         }
         // Clear of the other copper of its own net as well.
-        if (!clear || !std::all_of(pieces.begin(), pieces.end(), [&](const core::Track& piece) { return clearOfItsNet(without, piece); })) continue;
-        board.tracks = around.tracks;
-        board.vias = around.vias;
+        if (!clear || !std::all_of(pieces.begin(), pieces.end(), [&](const core::Track& piece) { return clearOfItsNet(board, without, piece); })) continue;
+        board.tracks = std::move(around);
+        board.vias = std::move(vias);
         board.tracks.insert(board.tracks.end(), pieces.begin(), pieces.end());
         result.pushed = pushed;
         result.done = true;
@@ -500,8 +503,9 @@ TuneResult tunePairLengthAt(core::Board& board, int index, Coord target, Coord a
         path.push_back(centre(to, 0, side));
         return path;
     };
-    core::Board without = board;
-    for (const int gone : {std::max(index, partner), std::min(index, partner)}) without.tracks.erase(without.tracks.begin() + gone);
+    std::vector<core::Track> without = board.tracks;
+    for (const int gone : {std::max(index, partner), std::min(index, partner)}) without.erase(without.begin() + gone);
+    ClearanceCheck check(board);
     std::string trouble = onSide != 0 ? "there is no room for the meander of the pair on this side" : "there is no room for the meander of the pair on either side";
     for (const auto& [side, push] : {std::pair{1.0, false}, std::pair{-1.0, false}, std::pair{1.0, true}, std::pair{-1.0, true}}) {
         if ((onSide != 0 && side != static_cast<double>(onSide)) || (push && !shove)) continue;
@@ -531,7 +535,8 @@ TuneResult tunePairLengthAt(core::Board& board, int index, Coord target, Coord a
         };
         const std::vector<core::Track> newFirst = laid(first, mine, -across / 2 * side), newSecond = laid(second, theirs, across / 2 * side);
         bool clear = true;
-        core::Board room = without;
+        std::vector<core::Track> room = without;
+        std::vector<core::Via> vias = board.vias;
         int pushed = 0;
         if (push) {
             std::vector<core::Track> all = newFirst;
@@ -543,18 +548,18 @@ TuneResult tunePairLengthAt(core::Board& board, int index, Coord target, Coord a
                 const double up = (static_cast<double>(piece.b.x - first.a.x) - mx) * nx + (static_cast<double>(piece.b.y - first.a.y) - my) * ny;
                 top = std::max(top, up * side);
             }
-            clear = pushAside(room, all, top, [&](double up) {
+            clear = pushAside(board, check, room, vias, all, top, [&](double up) {
                 return std::pair{centre(middle - needed / 2 + gap - half - cut, up, side), centre(middle + needed / 2 - gap + half + cut, up, side)};
             }, pushed);
         }
-        const ClearanceCheck check(room);
+        check.lay(room, vias);
         for (const std::vector<core::Track>* pieces : {&newFirst, &newSecond}) {
             // Against everything but the pair's own new copper, which is laid at its gap.
-            clear = clear && std::all_of(pieces->begin(), pieces->end(), [&](const core::Track& piece) { return pieceIsClear(check, piece) && clearOfItsNet(without, piece); });
+            clear = clear && std::all_of(pieces->begin(), pieces->end(), [&](const core::Track& piece) { return pieceIsClear(check, piece) && clearOfItsNet(board, without, piece); });
         }
         if (!clear) continue;
-        board.tracks = room.tracks;
-        board.vias = room.vias;
+        board.tracks = std::move(room);
+        board.vias = std::move(vias);
         result.pushed = pushed;
         board.tracks.insert(board.tracks.end(), newFirst.begin(), newFirst.end());
         board.tracks.insert(board.tracks.end(), newSecond.begin(), newSecond.end());
@@ -606,10 +611,8 @@ int foldSeveral(core::Board& board, int net, double wanted, Coord tolerance, Coo
         for (const auto& [room, index] : tracks) {
             // As much of what is missing as this track holds; a hair less than its room, so that rounding does not ask for one bump more.
             const double share = std::min(wanted - now, room * 0.98);
-            core::Board next = tried;
-            const TuneResult tuned = tuneLength(next, index, static_cast<Coord>(std::llround(now + share)), amplitude, 0, corners);
+            const TuneResult tuned = tuneLength(tried, index, static_cast<Coord>(std::llround(now + share)), amplitude, 0, corners);
             if (tuned.done) {
-                tried = std::move(next);
                 bumps += tuned.bumps;
                 folded = true;
                 break;
@@ -649,10 +652,9 @@ MatchResult matchLengths(core::Board& board, const std::vector<int>& nets, Coord
             if (tracks.size() > 6) tracks.resize(6);
             entry.reason = "the net has no track that may be folded";
             for (const auto& [length, index] : tracks) {
-                core::Board tried = board;
-                const TuneResult tuned = tuneLength(tried, index, static_cast<Coord>(std::llround(longest)), amplitude, 0, corners);
+                const TuneResult tuned = tuneLength(board, index,   // changes the board only when it is done
+                                                    static_cast<Coord>(std::llround(longest)), amplitude, 0, corners);
                 if (tuned.done) {
-                    board = std::move(tried);
                     entry.done = true;
                     entry.lengthMm = tuned.lengthMm;
                     entry.bumps = tuned.bumps;

@@ -19,17 +19,60 @@ using namespace detail;
 
 
 bool trackIsClear(const core::Board& board, int net, int layer, Point a, Point b) {
-    return segmentFree(fieldOf(board, net, layer, 0), core::toVec(a), core::toVec(b));
+    return ClearanceCheck(board).track(net, layer, a, b, 0);
 }
 
 bool trackIsClear(const core::Board& board, int net, int layer, Point a, Point b, core::Coord width) {
-    return segmentFree(fieldOf(board, net, layer, 0, width), core::toVec(a), core::toVec(b));
+    return ClearanceCheck(board).track(net, layer, a, b, width);
 }
 
-ClearanceCheck::ClearanceCheck(const core::Board& board) : m_board(board), m_copper(core::collectCopper(board)), m_holes(core::mechanicalHoles(board)) {}
+ClearanceCheck::ClearanceCheck(const core::Board& board) : m_board(board), m_holes(core::mechanicalHoles(board)), m_widest(static_cast<double>(board.widestClearance())) {
+    m_padsFollow = std::any_of(board.footprints.begin(), board.footprints.end(), [](const core::Footprint& part) {
+        return std::any_of(part.pads.begin(), part.pads.end(), [](const core::Pad& pad) { return pad.innerWhereUsed; });
+    });
+    std::vector<core::CopperItem> pads;
+    core::addPadCopper(pads, board, core::BareLayers(board));
+    keep(pads);
+    m_pads = m_copper.size();
+    lay(board.tracks, board.vias);
+}
+
+void ClearanceCheck::keep(const std::vector<core::CopperItem>& copper) {
+    m_copper.reserve(m_copper.size() + copper.size());
+    for (const core::CopperItem& item : copper) m_copper.push_back({item, item.shape.min(), item.shape.max()});
+}
+
+void ClearanceCheck::lay(const std::vector<core::Track>& laid, const std::vector<core::Via>& vias, const std::vector<core::Track>& more) {
+    std::vector<core::Track> both;
+    if (!more.empty()) both = laid, both.insert(both.end(), more.begin(), more.end());
+    const std::vector<core::Track>& tracks = more.empty() ? laid : both;
+    const core::BareLayers bare(m_board, tracks, vias);
+    std::vector<core::CopperItem> copper;
+    copper.reserve(tracks.size() + vias.size());
+    if (m_padsFollow) {
+        m_copper.clear();
+        core::addPadCopper(copper, m_board, bare);
+    } else {
+        m_copper.erase(m_copper.begin() + static_cast<std::ptrdiff_t>(m_pads), m_copper.end());
+    }
+    core::addTrackCopper(copper, tracks);
+    core::addViaCopper(copper, m_board, vias, bare);
+    keep(copper);
+}
 
 bool ClearanceCheck::track(int net, int layer, Point a, Point b, core::Coord width) const {
-    return segmentFree(fieldFrom(m_board, m_copper, m_holes, net, layer, 0, width), core::toVec(a), core::toVec(b));
+    // As segmentFree() on the field of fieldFrom(), but only what lies near is looked at.
+    const double half = static_cast<double>(width > 0 ? width : m_board.trackWidthOn(net, layer)) / 2, far = half + m_widest;
+    const Vec2 from = core::toVec(a), to = core::toVec(b);
+    const Vec2 low{std::min(from.x, to.x) - far, std::min(from.y, to.y) - far}, high{std::max(from.x, to.x) + far, std::max(from.y, to.y) + far};
+    const Shape line = Shape::capsule(from, to, 0);
+    for (const Item& item : m_copper) {
+        if (item.high.x < low.x || item.low.x > high.x || item.high.y < low.y || item.low.y > high.y || !item.copper.onLayer(layer)) continue;
+        if (item.copper.net == net && net > 0) continue;
+        const double gap = core::distance(line, item.copper.shape);
+        if (gap < far && gap < half + static_cast<double>(m_board.clearanceAround(net, item.copper.net, item.copper.shape, layer))) return false;
+    }
+    return segmentFree(fieldFrom(m_board, {}, m_holes, net, layer, 0, width), from, to);
 }
 
 Neck neckDown(const core::Board& board, int net, int layer, Point a, Point b, bool padAtA, bool padAtB, core::Coord reach) {

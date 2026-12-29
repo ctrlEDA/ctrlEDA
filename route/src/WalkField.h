@@ -73,7 +73,7 @@ inline Field fieldFrom(const core::Board& board, const std::vector<core::CopperI
 }
 
 inline Field fieldOf(const core::Board& board, int net, int layer, double extra, core::Coord width = 0) {
-    return fieldFrom(board, core::collectCopper(board), core::mechanicalHoles(board), net, layer, extra, width);
+    return fieldFrom(board, core::collectCopper(board, false), core::mechanicalHoles(board), net, layer, extra, width);
 }
 
 inline bool pointFree(const Field& field, Vec2 p) {

@@ -76,6 +76,8 @@ namespace {
 bool pushOne(const Board& board, std::vector<Track>& tracks, std::vector<Via>& vias, std::vector<std::size_t>& bent, std::vector<std::size_t>& shifted, int& moved,
              int net, int layer, Point a, Point b, Coord width, const std::set<int>& fixed) {
     const Vec2 va = toVec(a), vb = toVec(b);
+    const Vec2 low{std::min(va.x, vb.x), std::min(va.y, vb.y)}, high{std::max(va.x, vb.x), std::max(va.y, vb.y)};
+    const double widest = static_cast<double>(board.widestClearance());
     // A via of another net in the way steps aside, straight away from the pushing track, and the tracks that
     // end on it follow it. Not a locked one, and not one that sits in a pad of its net.
     for (std::size_t v = 0; v < vias.size(); ++v) {
@@ -115,6 +117,10 @@ bool pushOne(const Board& board, std::vector<Track>& tracks, std::vector<Via>& v
     for (std::size_t first = 0; first < tracks.size(); ++first) {
         const Track start = tracks[first];
         if (start.layer != layer || start.net == net || start.net == 0) continue;
+        // Far away, whatever the clearance: most tracks are.
+        const double most = width / 2.0 + start.width / 2.0 + widest + std::abs(static_cast<double>(start.bow));
+        if (std::max(start.a.x, start.b.x) + most < low.x || std::min(start.a.x, start.b.x) - most > high.x ||
+            std::max(start.a.y, start.b.y) + most < low.y || std::min(start.a.y, start.b.y) - most > high.y) continue;
         const double reach = width / 2.0 + start.width / 2.0 + static_cast<double>(board.clearanceBetween(net, start.net));
         // An arc by its row of points: how near it comes, and the run goes along it.
         const std::vector<Point> startWay = trackPoints(start);
@@ -340,7 +346,7 @@ constexpr double kTidyReach = 1e6;
 // pushes and goes down again - are taken out: each run of bent pieces (corners of two tracks only, no via
 // or pad) is laid again from corner to corner where a shorter way along the eight directions keeps the
 // rules. A run is never made longer and nothing outside the bent pieces moves.
-void tidy(const Board& board, std::vector<Track>& tracks, const std::vector<Via>& vias, std::vector<std::size_t>& bent, const Track& pushing) {
+void tidy(const Board& board, ClearanceCheck& check, std::vector<Track>& tracks, const std::vector<Via>& vias, std::vector<std::size_t>& bent, const Track& pushing) {
     std::set<std::size_t> pieces;
     for (std::size_t place : bent) {
         if (place < tracks.size()) pieces.insert(place);
@@ -399,17 +405,15 @@ void tidy(const Board& board, std::vector<Track>& tracks, const std::vector<Via>
         }
         if (points.size() < 4) continue;
         // The rest of the board with the pushing track, without this run.
-        Board rest = board;
-        rest.vias = vias;
-        rest.tracks.clear();
+        std::vector<Track> rest;
         for (std::size_t i = 0; i < tracks.size(); ++i) {
-            if (std::find(run.begin(), run.end(), i) == run.end()) rest.tracks.push_back(tracks[i]);
+            if (std::find(run.begin(), run.end(), i) == run.end()) rest.push_back(tracks[i]);
         }
-        rest.tracks.push_back(pushing);
-        const ClearanceCheck restCheck(rest);
+        rest.push_back(pushing);
+        check.lay(rest, vias);
         const auto clear = [&](const std::vector<Point>& way) {
             for (std::size_t k = 1; k < way.size(); ++k) {
-                if (!restCheck.track(start.net, start.layer, way[k - 1], way[k], start.width)) return false;
+                if (!check.track(start.net, start.layer, way[k - 1], way[k], start.width)) return false;
             }
             return true;
         };
@@ -469,11 +473,12 @@ void tidy(const Board& board, std::vector<Track>& tracks, const std::vector<Via>
     bent = nowBent;
 }
 
-Shove shoveFixed(const Board& board, int net, int layer, Point a, Point b, Coord width, const std::set<int>& fixed) {
+// `tracks` and `vias` are those on the board just now; `check` belongs to the same board and is laid anew here.
+Shove shoveFixed(const Board& board, ClearanceCheck& check, std::vector<Track> tracks, std::vector<Via> vias, int net, int layer, Point a, Point b, Coord width,
+                 const std::set<int>& fixed) {
     Shove result;
     if (width <= 0) width = board.trackWidthOn(net, layer);
-    std::vector<Track> tracks = board.tracks;
-    std::vector<Via> vias = board.vias;
+    const Track pushing{net, layer, a, b, width};
     std::vector<std::size_t> bent, shifted;
     int moved = 0;
     // The new track pushes; then each bent piece pushes in turn, so a push goes on into the next track. Bent
@@ -482,18 +487,14 @@ Shove shoveFixed(const Board& board, int net, int layer, Point a, Point b, Coord
     for (int round = 0; round < 6; ++round) {
         bool more = false;
         const std::vector<std::size_t> pieces = bent;
-        Board around = board;   // the board as it is in this round, with the new track
-        around.tracks = tracks;
-        around.vias = vias;
-        around.tracks.push_back({net, layer, a, b, width});
-        const ClearanceCheck aroundCheck(around);
+        check.lay(tracks, vias, {pushing});   // the board as it is in this round, with the new track
         for (std::size_t place : pieces) {
             if (place >= tracks.size()) continue;
             const Track piece = tracks[place];
             // An arc is looked at, and pushes on, by the first of its short pieces that is in the way of something.
             const std::vector<Point> way = trackPoints(piece);
             std::size_t blocked = 1;
-            while (blocked < way.size() && aroundCheck.track(piece.net, piece.layer, way[blocked - 1], way[blocked], piece.width)) ++blocked;
+            while (blocked < way.size() && check.track(piece.net, piece.layer, way[blocked - 1], way[blocked], piece.width)) ++blocked;
             if (blocked >= way.size()) continue;
             // The pushed piece pushes on; the new track itself is not a thing it may push.
             const int before = moved;
@@ -513,13 +514,11 @@ Shove shoveFixed(const Board& board, int net, int layer, Point a, Point b, Coord
             const Coord dx = t.b.x - t.a.x, dy = t.b.y - t.a.y;
             if (dx == 0 || dy == 0 || std::abs(std::abs(dx) - std::abs(dy)) < 10) continue;
             const Coord m = std::min(std::abs(dx), std::abs(dy)), sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1;
-            Board around = board;
-            around.tracks = tracks;
-            around.tracks.erase(around.tracks.begin() + static_cast<std::ptrdiff_t>(i));
-            around.vias = vias;
-            around.tracks.push_back({net, layer, a, b, width});
+            std::vector<Track> around = tracks;
+            around.erase(around.begin() + static_cast<std::ptrdiff_t>(i));
+            check.lay(around, vias, {pushing});
             for (const Point corner : {Point{t.a.x + sx * m, t.a.y + sy * m}, Point{t.b.x - sx * m, t.b.y - sy * m}}) {
-                if (!trackIsClear(around, t.net, t.layer, t.a, corner, t.width) || !trackIsClear(around, t.net, t.layer, corner, t.b, t.width)) continue;
+                if (!check.track(t.net, t.layer, t.a, corner, t.width) || !check.track(t.net, t.layer, corner, t.b, t.width)) continue;
                 Track first = t, second = t;
                 first.b = corner;
                 second.a = corner;
@@ -531,34 +530,31 @@ Shove shoveFixed(const Board& board, int net, int layer, Point a, Point b, Coord
             }
         }
     }
-    tidy(board, tracks, vias, bent, {net, layer, a, b, width});
+    tidy(board, check, tracks, vias, bent, pushing);
     // Everything must keep the rules now: the new track, every piece that was bent and every via moved.
-    Board after = board;
-    after.tracks = tracks;
-    after.vias = vias;
-    if (!trackIsClear(after, net, layer, a, b, width)) return result;
-    after.tracks.push_back({net, layer, a, b, width});
-    const ClearanceCheck afterCheck(after);
+    check.lay(tracks, vias);
+    if (!check.track(net, layer, a, b, width)) return result;
+    check.lay(tracks, vias, {pushing});
     for (std::size_t place : bent) {
         if (place >= tracks.size()) continue;
         const Track& t = tracks[place];
         // An arc all along its way, not along the line between its ends.
         const std::vector<Point> way = trackPoints(t);
         for (std::size_t k = 1; k < way.size(); ++k) {
-            if (!afterCheck.track(t.net, t.layer, way[k - 1], way[k], t.width)) return result;
+            if (!check.track(t.net, t.layer, way[k - 1], way[k], t.width)) return result;
         }
     }
     for (std::size_t v : shifted) {
         const Via& via = vias[v];
         for (int l = 0; l < board.copperLayers; ++l) {
-            if (viaOnLayer(board, via, l) && !afterCheck.track(via.net, l, via.position, via.position, via.diameter > 0 ? std::max(viaDiameterOn(board, via, l), via.drill) : board.viaDiameterOf(via.net))) return result;
+            if (viaOnLayer(board, via, l) && !check.track(via.net, l, via.position, via.position, via.diameter > 0 ? std::max(viaDiameterOn(board, via, l), via.drill) : board.viaDiameterOf(via.net))) return result;
         }
     }
     result.ok = true;
     result.moved = moved;
     result.viasMoved = static_cast<int>(shifted.size());
-    result.tracks = tracks;
-    result.vias = vias;
+    result.tracks = std::move(tracks);
+    result.vias = std::move(vias);
     return result;
 }
 
@@ -566,37 +562,45 @@ Shove shoveFixed(const Board& board, int net, int layer, Point a, Point b, Coord
 
 Shove shoveTracks(const Board& board, int net, int layer, Point a, Point b, Coord width) {
     if (width <= 0) width = board.trackWidthOn(net, layer);
-    return shoveFixed(board, net, layer, a, b, width, {});
+    ClearanceCheck check(board);
+    return shoveFixed(board, check, board.tracks, board.vias, net, layer, a, b, width, {});
+}
+
+Shove shoveTracks(const Board& board, ClearanceCheck& check, const std::vector<Track>& tracks, const std::vector<Via>& vias, int net, int layer, Point a, Point b, Coord width) {
+    return shoveFixed(board, check, tracks, vias, net, layer, a, b, width, {});
 }
 
 Shove shoveMany(const Board& board, const std::vector<Track>& laid) {
     Shove result;
     std::set<int> fixed;
     for (const Track& t : laid) fixed.insert(t.net);
-    Board work = board;
+    ClearanceCheck check(board);
+    std::vector<Track> tracks = board.tracks;
+    std::vector<Via> vias = board.vias;
     std::vector<Track> placed;   // the new tracks laid so far: in the way of the next, never pushed
     for (const Track& t : laid) {
-        Board with = work;
-        with.tracks.insert(with.tracks.end(), placed.begin(), placed.end());
-        if (!trackIsClear(with, t.net, t.layer, t.a, t.b, t.width)) {
-            const Shove pushed = shoveFixed(with, t.net, t.layer, t.a, t.b, t.width > 0 ? t.width : board.trackWidthOn(t.net, t.layer), fixed);
+        check.lay(tracks, vias, placed);
+        if (!check.track(t.net, t.layer, t.a, t.b, t.width)) {
+            std::vector<Track> with = tracks;
+            with.insert(with.end(), placed.begin(), placed.end());
+            Shove pushed = shoveFixed(board, check, std::move(with), vias, t.net, t.layer, t.a, t.b, t.width > 0 ? t.width : board.trackWidthOn(t.net, t.layer), fixed);
             if (!pushed.ok) return result;
             // The new tracks so far are taken out again: they were never moved, only renumbered.
-            std::vector<Track> rest = pushed.tracks;
+            std::vector<Track> rest = std::move(pushed.tracks);
             for (const Track& mine : placed) {
                 const auto found = findTrack(rest, mine);
                 if (found != rest.end()) rest.erase(found);
             }
-            work.tracks = rest;
-            work.vias = pushed.vias;
+            tracks = std::move(rest);
+            vias = std::move(pushed.vias);
             result.moved += pushed.moved;
             result.viasMoved += pushed.viasMoved;
         }
         placed.push_back(t);
     }
     result.ok = true;
-    result.tracks = work.tracks;
-    result.vias = work.vias;
+    result.tracks = std::move(tracks);
+    result.vias = std::move(vias);
     return result;
 }
 
@@ -701,15 +705,12 @@ namespace {
 
 // The pieces that changed in a drag, taken out of `tracks`: the rest of the board makes room for them one
 // by one, or without pushing they must fit as they are. The pieces come back at the end, in their order.
-Drag settle(const Board& board, const std::vector<Track>& tracks, const std::vector<Track>& pieces, bool shove) {
+Drag settle(const Board& board, const std::vector<Track>& start, const std::vector<Track>& pieces, bool shove) {
     Drag result;
-    Board work = board;
-    work.tracks = tracks;
-    const auto withPieces = [&](const Board& base) {
-        Board all = base;
-        all.tracks.insert(all.tracks.end(), pieces.begin(), pieces.end());
-        return all;
-    };
+    ClearanceCheck check(board);
+    std::vector<Track> tracks = start;
+    std::vector<Via> vias = board.vias;
+    check.lay(tracks, vias, pieces);
     // An arc pushes and is checked by the short straight pieces along it.
     const auto ways = [](const Track& piece) {
         std::vector<std::pair<Point, Point>> out;
@@ -719,24 +720,25 @@ Drag settle(const Board& board, const std::vector<Track>& tracks, const std::vec
     };
     for (const Track& piece : pieces) {
         for (const auto& [from, to] : ways(piece)) {
-            if (trackIsClear(withPieces(work), piece.net, piece.layer, from, to, piece.width)) continue;
+            if (check.track(piece.net, piece.layer, from, to, piece.width)) continue;
             if (!shove) return result;
-            const Shove pushed = shoveTracks(work, piece.net, piece.layer, from, to, piece.width);
+            Shove pushed = shoveFixed(board, check, tracks, vias, piece.net, piece.layer, from, to, piece.width, {});
             if (!pushed.ok) return result;
-            work.tracks = pushed.tracks;
-            work.vias = pushed.vias;
+            tracks = std::move(pushed.tracks);
+            vias = std::move(pushed.vias);
             result.moved += pushed.moved;
+            check.lay(tracks, vias, pieces);
         }
     }
-    const Board after = withPieces(work);
     for (const Track& piece : pieces) {
         for (const auto& [from, to] : ways(piece)) {
-            if (!trackIsClear(after, piece.net, piece.layer, from, to, piece.width)) return result;
+            if (!check.track(piece.net, piece.layer, from, to, piece.width)) return result;
         }
     }
     result.ok = true;
-    result.tracks = after.tracks;
-    result.vias = after.vias;
+    tracks.insert(tracks.end(), pieces.begin(), pieces.end());
+    result.tracks = std::move(tracks);
+    result.vias = std::move(vias);
     return result;
 }
 

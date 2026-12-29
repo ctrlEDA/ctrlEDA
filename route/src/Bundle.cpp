@@ -551,12 +551,6 @@ BundleWay attempt(const Board& board, int layer, const std::vector<BundleLane>& 
     }
     if (shapes.empty()) return result;
     if (options.shove) {
-        // The poured copper does not count here and is much to copy: without it.
-        core::Board light = board;
-        for (core::Zone& zone : light.zones) {
-            zone.fill.clear();
-            zone.filled.clear();
-        }
         for (std::size_t i = 0; i < shapes.size() && i < 2; ++i) {
             if (!lay(shapes[i].axis, *shapes[i].close, ways)) continue;
             std::vector<Track> laid;
@@ -565,7 +559,7 @@ BundleWay attempt(const Board& board, int layer, const std::vector<BundleLane>& 
                     if (!(ways[k][j - 1] == ways[k][j])) laid.push_back({lanes[k].net, layer, ways[k][j - 1], ways[k][j], board.trackWidthOn(lanes[k].net, layer)});
                 }
             }
-            Shove pushed = shoveMany(light, laid);
+            Shove pushed = shoveMany(board, laid);
             if (!pushed.ok) continue;
             const std::vector<Vec2>& axis = shapes[i].axis;
             take(ways, between(axis[axis.size() - 2], axis.back()), true);
@@ -615,7 +609,7 @@ BundleWay bundleWay(const Board& board, int layer, const std::vector<BundleLane>
     BundleWay best;
     best.reason = "short";
     if (lanes.size() < 2) return best;
-    const std::vector<core::CopperItem> copper = core::collectCopper(board);
+    const std::vector<core::CopperItem> copper = core::collectCopper(board, false);
     const std::vector<Shape> holes = core::mechanicalHoles(board);
     std::vector<Field> fields;
     std::vector<std::vector<double>> gaps(lanes.size(), std::vector<double>(lanes.size(), 0));   // between the middles of two tracks
@@ -735,7 +729,7 @@ std::vector<std::vector<Track>> bundleTracks(const Board& board, int layer, cons
 
     // An arc cuts its corner: against the copper of the board, and against the other lanes where they do not turn with it.
     std::vector<Field> fields;
-    const std::vector<core::CopperItem> copper = core::collectCopper(board);
+    const std::vector<core::CopperItem> copper = core::collectCopper(board, false);
     const std::vector<Shape> holes = core::mechanicalHoles(board);
     for (const BundleLane& lane : lanes) fields.push_back(fieldFrom(board, copper, holes, lane.net, layer, 0));
     const auto lineOf = [](const std::vector<Track>& tracks) {

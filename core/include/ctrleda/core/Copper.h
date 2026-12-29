@@ -54,6 +54,8 @@ struct CopperItem {
 class BareLayers {
 public:
     explicit BareLayers(const Board& board);
+    // With other tracks and vias on it than its own; they must outlive this.
+    BareLayers(const Board& board, const std::vector<Track>& tracks, const std::vector<Via>& vias);
     std::uint64_t of(const Footprint& footprint, const Pad& pad) const;
     std::uint64_t of(const Via& via) const;
     // Whether the pad or the via has its copper on that layer (which it goes through).
@@ -73,6 +75,11 @@ Shape padShape(const Board& board, const Footprint& footprint, const Pad& pad, i
 
 // Without `pours`: without the strokes of the poured copper, which are most of it on a large board.
 std::vector<CopperItem> collectCopper(const Board& board, bool pours = true);
+// The same piece by piece, added to `items`: of the pads, of tracks and of vias, those of the board or others tried
+// on it (which decide what of the pads is bare, see BareLayers).
+void addPadCopper(std::vector<CopperItem>& items, const Board& board, const BareLayers& bare);
+void addTrackCopper(std::vector<CopperItem>& items, const std::vector<Track>& tracks);
+void addViaCopper(std::vector<CopperItem>& items, const Board& board, const std::vector<Via>& vias, const BareLayers& bare);
 
 // Holes without copper (mounting holes), as circles. Copper keeps the edge
 // clearance from them.
