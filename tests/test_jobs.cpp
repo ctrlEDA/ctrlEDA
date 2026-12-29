@@ -12,6 +12,7 @@
 #include "ctrleda/io/KicadImport.h"
 #include "ctrleda/io/Outputs.h"
 #include "ctrleda/jobs/Run.h"
+#include "ctrleda/step/Step.h"
 
 using namespace ctrleda;
 using namespace ctrleda::core;
@@ -161,7 +162,7 @@ TEST_CASE("Every kind of job that needs no window writes something for a board",
     around.boardFile = place.path / "b.ctrlboard";
     for (const JobKind& kind : jobKinds()) {
         const std::string name = kind.kind;
-        if (kind.painted || name == "command" || name == "copy") continue;
+        if (kind.painted || name == "command" || name == "copy" || (name == "step" && !step::available())) continue;
         INFO(name);
         jobs::Files files;
         const jobs::JobResult result = jobs::runJob(board, {"1", name, {}, {{"fail", "no"}}}, around, files);

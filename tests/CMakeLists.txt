@@ -45,7 +45,7 @@ add_executable(ctrleda_tests
   test_mcp.cpp
   test_consistency.cpp
 )
-target_link_libraries(ctrleda_tests PRIVATE ctrleda::core ctrleda::io ctrleda::drc ctrleda::jobs ctrleda::route
+target_link_libraries(ctrleda_tests PRIVATE ctrleda::core ctrleda::io ctrleda::drc ctrleda::jobs ctrleda::step ctrleda::route
   ctrleda::mcp nlohmann_json::nlohmann_json Catch2::Catch2WithMain)
 
 ctrleda_utf8_paths(ctrleda_tests)
