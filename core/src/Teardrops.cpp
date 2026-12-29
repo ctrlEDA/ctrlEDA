@@ -49,10 +49,11 @@ int addTeardrops(Board& board) {
                 }
                 double size = 0;
                 if (item.kind == CopperItem::Kind::Via) {
-                    size = static_cast<double>(board.vias[item.index].diameter) / 2;
+                    size = (item.shape.max().x - item.shape.min().x) / 2;
                 } else {
                     const Pad& pad = board.footprints[item.index].pads[item.padIndex];
                     size = static_cast<double>(std::min(pad.width, pad.height)) / 2;
+                    if (const PadForm* form = padFormOn(board.copperLayers, board.footprints[item.index], pad, track.layer); form && !item.wall) size = static_cast<double>(std::min(form->width, form->height)) / 2;
                 }
                 if (size > half) {
                     half = size;

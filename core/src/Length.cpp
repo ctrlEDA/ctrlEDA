@@ -58,7 +58,7 @@ double netDelay(const Board& board, int net) {
         int high = -1, low = -1;
         for (const Track& track : board.tracks) {
             if (track.net != net || track.teardrop || !viaOnLayer(board, via, track.layer)) continue;
-            const double reach = static_cast<double>(via.diameter) / 2;
+            const double reach = static_cast<double>(std::max(viaDiameterOn(board, via, track.layer), via.drill)) / 2;
             const auto near = [&](Point p) { return std::hypot(static_cast<double>(p.x - via.position.x), static_cast<double>(p.y - via.position.y)) <= reach; };
             if (!near(track.a) && !near(track.b)) continue;
             high = high < 0 ? track.layer : std::min(high, track.layer);

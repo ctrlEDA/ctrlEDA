@@ -2,6 +2,7 @@
 #include "Folders.h"
 #include "Properties.h"
 
+#include "LayerForms.h"
 #include "LengthBox.h"
 
 #include <set>
@@ -1195,6 +1196,16 @@ bool editVia(QWidget* parent, ctrleda::mcp::Session& session, int index) {
     bare->setChecked(via.innerWhereUsed);
     if (board.copperLayers > 2) general->addRow(bare);
     else bare->hide();
+    // Another size on some layers.
+    std::map<int, ctrleda::core::Coord> sizes = via.sizes;
+    auto* forms = new QPushButton(tr("Size on Other Layers..."), &window.dialog);
+    forms->setObjectName(QStringLiteral("layerForms"));
+    general->addRow(forms);
+    QObject::connect(forms, &QPushButton::clicked, &window.dialog, [&] {
+        Via shown = via;
+        shown.sizes = sizes, shown.diameter = fromMm(diameter->value());
+        if (editLayerForms(&window.dialog, shown, board.copperLayers)) sizes = shown.sizes;
+    });
     // Micro vias one on another instead of one deeper via, and the second drilling that takes a stub away.
     auto* stacked = new QCheckBox(tr("A stack of micro vias, one for each pair of neighbouring layers"), &window.dialog);
     stacked->setObjectName(QStringLiteral("stacked"));
@@ -1231,6 +1242,7 @@ bool editVia(QWidget* parent, ctrleda::mcp::Session& session, int index) {
     changed.position = {fromMm(x->value()), fromMm(y->value())};
     changed.locked = locked->isChecked();
     changed.innerWhereUsed = bare->isChecked();
+    changed.sizes = sizes;
     changed.backDrill = fromMm(backDrill->value());
     changed.backDrillFromBack = backSide->currentIndex() == 0;
     changed.backDrillTo = backTo->currentIndex();

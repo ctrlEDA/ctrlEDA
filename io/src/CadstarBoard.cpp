@@ -276,7 +276,6 @@ private:
         const auto within = [&](const char* name) -> Coord { return drill && drill->has(name) ? drill->lengthOf(name) : code.lengthOf(name); };
         const Node* use = on(own);
         if (through && use->length() <= 0) use = on(last)->length() > 0 ? on(last) : base;
-        if (through) for (int i = 0; i <= last; ++i) if (on(i)->length() > 0 && (on(i)->name != use->name || on(i)->words != use->words)) m_to.note("Pads with another shape on some layers have that of the outer layers everywhere.");
         Pad pad;
         Coord aside = 0;
         const bool any = shaped(*use, pad, aside);
@@ -312,6 +311,30 @@ private:
                     const Coord rim = std::min<Coord>(fromMm(0.05), std::min(wide, high) / 4);
                     pad.width += 2 * rim, pad.height += 2 * rim, m_board.rules.minAnnularRing = std::min(m_board.rules.minAnnularRing, rim);
                 }
+            }
+            // Its copper on the layers where it is another one, round the same hole.
+            for (int i = 1; through && any && ring && pad.type == PadType::ThroughHole && i <= last; ++i) {
+                const Node* here = on(i);
+                if (here->name == use->name && here->words == use->words) continue;
+                Pad there;
+                Coord beside = 0;
+                if (!shaped(*here, there, beside)) {
+                    there.width = there.height = 0;
+                    if (i < last) continue;   // bare inner layers are told below
+                } else {
+                    // As the hole stands and is turned: `pad` has its middle in the hole and the turn of the slot in it.
+                    const double turnedBy = here->angle() + orient - pad.rotation;
+                    std::vector<Point> corners = cornersOf(there);
+                    const bool plain = std::abs(std::remainder(turnedBy, 180)) < 0.01 && beside == 0 && off.x == 0 && off.y == 0;
+                    if (!plain && !(there.shape == PadShape::Circle && beside == 0 && off.x == 0 && off.y == 0)) {
+                        for (Point& p : corners) {
+                            const Point own = turned({p.x + beside, p.y}, here->angle() + orient), hole = turned({aside + off.x, off.y}, orient + use->angle());
+                            p = turned({own.x - hole.x, own.y - hole.y}, -pad.rotation);
+                        }
+                        asPolygon(there, std::move(corners));
+                    }
+                }
+                pad.forms[i == last ? kFarForm : i] = formOf(there);
             }
             bool bareInside = last > 1;
             for (int i = 1; i < last; ++i) bareInside = bareInside && on(i)->length() <= 0;
@@ -597,6 +620,7 @@ private:
         if (made.drill <= 0) made.drill = made.diameter / 2;
         if (made.diameter <= made.drill) made.diameter = made.drill + fromMm(0.1);
         if (made.drill <= 0) return 0;
+        for (const auto& [layer, size] : other) if (layer > 0 && size != made.diameter && !(bare && layer < last)) made.sizes[layer == last ? kFarForm : layer] = std::max<Coord>(size, 0);
         if (const auto pair = m_pairs.find(from.word(2)); pair != m_pairs.end()) {
             const auto of = [&](std::size_t i, int otherwise) { const auto found = m_physical.find(static_cast<int>(pair->second->number(i))); return found == m_physical.end() ? otherwise : found->second; };
             const int a = of(2, 0), b = of(3, last), first = std::min(a, b), end = std::max(a, b);

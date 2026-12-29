@@ -4,6 +4,7 @@
 #include "FarModels.h"
 
 #include <optional>
+#include "LayerForms.h"
 #include "LengthBox.h"
 #include "PartPreview.h"
 
@@ -338,6 +339,10 @@ LibraryEditor::LibraryEditor(ctrleda::mcp::Session& session, QWidget* parent) : 
     m_ipc->setObjectName(QStringLiteral("ipcButton"));
     m_ipc->setToolTip(tr("The whole footprint from the dimensions in the drawing of the package: the pads are worked out by IPC-7351B"));
     rowButtons->addWidget(m_ipc, 1, 1);
+    m_layerForms = new QPushButton(tr("Other Layers..."), right);
+    m_layerForms->setObjectName(QStringLiteral("layerFormsButton"));
+    m_layerForms->setToolTip(tr("The copper of a pad with a hole on the inner layers and on the far side, where it is not as on the near one"));
+    rowButtons->addWidget(m_layerForms, 2, 0, 1, 2);
     m_graphicsLabel = new QLabel(tr("Drawing"), right);
     m_graphics = new QTableWidget(right);
     m_graphics->setObjectName(QStringLiteral("graphicsTable"));
@@ -640,6 +645,7 @@ LibraryEditor::LibraryEditor(ctrleda::mcp::Session& session, QWidget* parent) : 
     connect(drop, &QPushButton::clicked, this, &LibraryEditor::removeSelectedRow);
     connect(m_pattern, &QPushButton::clicked, this, [this] { m_kind == Kind::Footprint ? askPattern() : askBox(); });
     connect(m_ipc, &QPushButton::clicked, this, &LibraryEditor::askIpc);
+    connect(m_layerForms, &QPushButton::clicked, this, &LibraryEditor::askLayerForms);
     connect(dropGraphic, &QPushButton::clicked, this, [this] {
         const int row = m_graphics->currentRow();
         if (m_kind == Kind::Symbol && row >= 0 && row < static_cast<int>(m_symbol.graphics.size())) {
@@ -867,6 +873,7 @@ void LibraryEditor::setKind(Kind kind) {
     m_graphicsLabel->setText(symbol ? tr("Drawing") : tr("Drawing on the layers: silkscreen, fabrication, courtyard..."));
     m_pattern->setText(symbol ? tr("Box from a pin list...") : tr("Pads in a pattern..."));
     m_ipc->setVisible(!symbol);
+    m_layerForms->setVisible(!symbol);
     for (QAction* action : m_footprintTools) action->setVisible(!symbol);
     m_drawLayerLabel->setVisible(!symbol);
     m_drawLayerBox->setVisible(!symbol);
@@ -1249,6 +1256,20 @@ void LibraryEditor::refreshPreview() {
     const auto found = m_session.library.find(m_symbol.footprint);
     const Footprint* footprint = found == m_session.library.end() ? nullptr : &found->second;
     m_preview->show(m_symbol.pins.empty() && m_symbol.graphics.empty() ? nullptr : &m_symbol, footprint, footprint ? modelOf(*footprint) : nullptr);
+}
+
+void LibraryEditor::askLayerForms() {
+    const int row = m_rows->currentRow();
+    if (m_kind != Kind::Footprint || row < 0 || row >= static_cast<int>(m_footprint.pads.size())) {
+        m_state->setText(tr("Choose a pad in the table first."));
+        return;
+    }
+    Pad& pad = m_footprint.pads[static_cast<std::size_t>(row)];
+    if (pad.type != PadType::ThroughHole) {
+        m_state->setText(tr("Only a pad with a plated hole has copper on other layers."));
+        return;
+    }
+    if (editLayerForms(this, pad, 0)) markChanged();
 }
 
 void LibraryEditor::fillRows() {
@@ -1939,6 +1960,10 @@ bool LibraryEditor::turnSelected(Turn turn) {
             if (mirrored) {
                 for (Point& p : pad.outline) p = along(p);
                 std::reverse(pad.outline.begin(), pad.outline.end());
+                for (auto& [layer, form] : pad.forms) {
+                    for (Point& p : form.outline) p = along(p);
+                    std::reverse(form.outline.begin(), form.outline.end());
+                }
             }
         }
     }

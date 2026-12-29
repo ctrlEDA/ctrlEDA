@@ -31,6 +31,7 @@ add_executable(ctrleda_tests
   test_diptrace.cpp
   test_cadstar.cpp
   test_easypc.cpp
+  test_layer_forms.cpp
   test_pads_binary.cpp
   test_fabrication.cpp
   test_router.cpp

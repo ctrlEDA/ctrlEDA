@@ -280,7 +280,7 @@ Board::Route Board::routeOf(std::size_t start) const {
     const auto inPad = [&](Point p) {
         for (const Footprint& footprint : footprints) {
             for (const Pad& pad : footprint.pads) {
-                if (pad.net == net && distance(toVec(p), padShape(footprint, pad)) <= 0.0) return true;
+                if (pad.net == net && distance(toVec(p), padShape(*this, footprint, pad, tracks[start].layer)) <= 0.0) return true;
             }
         }
         return false;
@@ -2170,6 +2170,40 @@ bool hasSilkReference(const Footprint& footprint) {
         }
     }
     return false;
+}
+
+const PadForm* padFormOn(int copperLayers, const Footprint& footprint, const Pad& pad, int layer) {
+    if (pad.forms.empty() || pad.type != PadType::ThroughHole || layer < 0) return nullptr;
+    const int own = footprint.side == Side::Front ? layer : copperLayers - 1 - layer;
+    if (own <= 0) return nullptr;
+    auto found = pad.forms.find(own);
+    if (own == copperLayers - 1) found = pad.forms.find(kFarForm);
+    else if (found == pad.forms.end()) found = pad.forms.find(kInnerForms);
+    return found == pad.forms.end() ? nullptr : &found->second;
+}
+
+void setForm(Pad& pad, const PadForm& form) {
+    pad.shape = form.shape, pad.width = form.width, pad.height = form.height, pad.cornerRatio = form.cornerRatio, pad.outline = form.outline;
+}
+
+PadForm formOf(const Pad& pad) { return {pad.shape, pad.width, pad.height, pad.cornerRatio, pad.outline}; }
+
+Pad padOnLayer(int copperLayers, const Footprint& footprint, const Pad& pad, int layer) {
+    Pad made = pad;
+    if (const PadForm* form = padFormOn(copperLayers, footprint, pad, layer)) setForm(made, *form);
+    return made;
+}
+
+Pad padInMask(int copperLayers, const Footprint& footprint, const Pad& pad, int layer, Coord grow) {
+    return grow <= -std::max(pad.width, pad.height) ? pad : padOnLayer(copperLayers, footprint, pad, layer);
+}
+
+Coord viaDiameterOn(const Board& board, const Via& via, int layer) {
+    if (via.sizes.empty() || layer <= 0) return via.diameter;
+    auto found = via.sizes.find(layer);
+    if (layer == board.copperLayers - 1) found = via.sizes.find(kFarForm);
+    else if (found == via.sizes.end()) found = via.sizes.find(kInnerForms);
+    return found == via.sizes.end() ? via.diameter : found->second;
 }
 
 std::vector<Point> padCorners(const Footprint& footprint, const Pad& pad, Coord grow) {

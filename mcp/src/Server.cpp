@@ -313,6 +313,33 @@ Coord length(const json& args, const char* key) {
     return fromMm(mm);
 }
 
+// [{"layer": "inner" | "far" | 2, "shape": "oval", "width": 1, "height": 0.6}, {"layer": "far", "diameter": 0}] as the
+// copper a pad or a via has on those layers. What is not said is as on the near side.
+std::map<int, PadForm> layerForms(const json& list, const Pad& near) {
+    if (!list.is_array()) throw ParamError("'other_layers' must be a list");
+    std::map<int, PadForm> made;
+    for (const json& entry : list) {
+        if (!entry.is_object() || !entry.contains("layer")) throw ParamError("Every entry of 'other_layers' needs a 'layer': inner, far or the number of an inner layer");
+        const json& on = entry["layer"];
+        const int layer = on == "inner" ? kInnerForms : on == "far" ? kFarForm : on.is_number_integer() ? on.get<int>() : 0;
+        if (layer == 0 || layer > 62 || (on.is_number() && layer < 1)) throw ParamError("'layer' is inner, far or the number of an inner layer from 1");
+        PadForm form = formOf(near);
+        if (entry.contains("shape")) {
+            const std::string shape = entry.value("shape", std::string());
+            if (shape != "circle" && shape != "rect" && shape != "oval" && shape != "roundrect") throw ParamError("'shape' on a layer is circle, rect, oval or roundrect");
+            form.shape = shape == "circle" ? PadShape::Circle : shape == "oval" ? PadShape::Oval : shape == "roundrect" ? PadShape::RoundRect : PadShape::Rect;
+            form.outline.clear();
+        }
+        form.cornerRatio = std::clamp(number(entry, "corner_ratio", form.cornerRatio), 0.0, 0.5);
+        if (entry.contains("diameter")) form.width = form.height = fromMm(std::max(0.0, number(entry, "diameter")));
+        if (entry.contains("width")) form.width = fromMm(std::max(0.0, number(entry, "width")));
+        if (entry.contains("height")) form.height = fromMm(std::max(0.0, number(entry, "height")));
+        if (form.shape == PadShape::Polygon && (entry.contains("diameter") || entry.contains("width") || entry.contains("height")) && form.width > 0) throw ParamError("Say the 'shape' too when a pad with an outline gets another size on a layer");
+        made[layer] = std::move(form);
+    }
+    return made;
+}
+
 std::string lowerCase(std::string value) {
     std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return value;
@@ -2450,6 +2477,7 @@ struct Server::Impl {
                                                   {"mask_expansion", num("mask opening larger than this pad by, mm (default: the rules of the board)")},
                                                   {"paste_shrink", num("paste opening smaller than this pad by, mm (default: the rules of the board)")},
                                                   {"no_paste", {{"type", "boolean"}, {"description", "no opening in the paste stencil: a test point, a pad soldered by hand"}}},
+                                                  {"other_layers", {{"type", "array"}, {"items", {{"type", "object"}}}, {"description", "for a through_hole pad: layers where its copper is another, [{\"layer\": \"inner\", \"shape\": \"circle\", \"diameter\": 1.2}, {\"layer\": \"far\", \"shape\": \"oval\", \"width\": 2, \"height\": 1.4}]; \"inner\" = all inner layers, \"far\" = the other side, a number = that inner layer; a size of 0 = no copper there"}}},
                                                   {"clearance", num("clearance around this pad alone, mm, in place of every other rule")},
                                                   {"pour", {{"type", "string"}, {"enum", {"solid", "thermal", "none"}}, {"description", "how a pour of its net meets this pad, whatever the pour says"}}},
                                                   {"x", num("mm")}, {"y", num("mm")},
@@ -2527,6 +2555,10 @@ struct Server::Impl {
                     if (pad.drillHeight == pad.drill) pad.drillHeight = 0;
                     if (pad.type != PadType::Smd && pad.drill <= 0) {
                         throw ToolError("Pad '" + pad.name + "' needs a 'drill'");
+                    }
+                    if (entry.contains("other_layers")) {
+                        if (pad.type != PadType::ThroughHole) throw ToolError("Only a through_hole pad has copper on other layers");
+                        pad.forms = layerForms(entry["other_layers"], pad);
                     }
                     footprint.pads.push_back(pad);
                 }
@@ -3556,6 +3588,7 @@ struct Server::Impl {
              {"back_drill", num("Diameter in mm of a second drilling that takes the stub away (back drill); wider than the hole")},
              {"back_drill_from", {{"type", "string"}, {"enum", {"back", "front"}}, {"description", "Side the second drill comes from. Default back."}}},
              {"back_drill_to", str("The last copper layer the back drill takes away, for example In3.Cu when the signal leaves on In2.Cu")},
+             {"other_layers", {{"type", "array"}, {"items", {{"type", "object"}}}, {"description", "Layers where its copper has another size: [{\"layer\": \"inner\", \"diameter\": 0.5}, {\"layer\": \"far\", \"diameter\": 0.8}]. \"inner\" = all inner layers, \"far\" = the back, a number = that inner layer; diameter 0 = no copper there"}}},
              {"locked", boolean("Lock it: it stays when the board is unrouted. Default false.")}},
             {"net", "x", "y"}, true, [this](const json& args) {
                 const int net = netOf(text(args, "net"));
@@ -3588,6 +3621,11 @@ struct Server::Impl {
                     via.backDrillFromBack = args.value("back_drill_from", std::string("back")) != "front";
                     via.backDrillTo = layerOf(text(args, "back_drill_to"));
                     if (via.backDrill <= via.drill) throw ToolError("A back drill is wider than the hole of the via");
+                }
+                if (args.contains("other_layers")) {
+                    Pad round;
+                    round.shape = PadShape::Circle, round.width = round.height = via.diameter;
+                    for (const auto& [layer, form] : layerForms(args["other_layers"], round)) via.sizes[layer] = form.width;
                 }
                 board.vias.push_back(via);
                 if (!viaIsThrough(board, via)) {

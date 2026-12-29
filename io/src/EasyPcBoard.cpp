@@ -293,7 +293,6 @@ private:
         const auto onLayer = [&](int index) { const auto found = copper.find(index); return found == copper.end() ? base : found->second; };
         Shape use = onLayer(back ? last() : 0);
         if (hole && use.size <= 0) use = onLayer(last()).size > 0 ? onLayer(last()) : base;
-        if (hole) for (const auto& [index, shape] : copper) if (shape.size > 0 && !same(shape, use)) m_to.note("Pads with another shape on some layers have that of the outer layers everywhere.");
 
         Pad pad;
         const bool any = shaped(use, pad);
@@ -321,6 +320,15 @@ private:
             pad.innerWhereUsed = bare && pad.type == PadType::ThroughHole;
         }
         if (pad.type == PadType::Mechanical) return pad;
+        if (any && hole) {
+            for (int i = 1; i <= last(); ++i) {
+                const Shape there = onLayer(i);
+                if (same(there, use) || (there.size <= 0 && i < last() && pad.innerWhereUsed)) continue;
+                Pad other;
+                if (!shaped(there, other)) other.width = other.height = 0;
+                pad.forms[i == last() ? kFarForm : i] = formOf(other);
+            }
+        }
         if (pad.type == PadType::ThroughHole) m_board.rules.minAnnularRing = std::min(m_board.rules.minAnnularRing, std::max<Coord>(std::min(pad.width - pad.drill, pad.height - (pad.drillHeight > 0 ? pad.drillHeight : pad.drill)) / 2, 0));
         // The openings of the mask and of the paste: a shape of their own, or the pad and what the kind of the layer adds.
         const auto margin = [&](DrawLayer kind, bool& open) -> Coord {

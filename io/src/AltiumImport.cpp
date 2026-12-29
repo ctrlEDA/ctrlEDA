@@ -462,17 +462,36 @@ static void readAltiumBoard(const std::string& bytes, Board& board, KicadProject
         pad.height = height;
         pad.drill = hole;
         pad.type = hole > 0 ? (plated ? PadType::ThroughHole : PadType::Mechanical) : PadType::Smd;
-        if (shape == 1) {
-            pad.shape = width == height ? PadShape::Circle : PadShape::Oval;
-        } else if (shape == 3) {
-            pad.shape = PadShape::Polygon;
-            const double cut = std::min(width, height) * 0.25;
-            const double w = width / 2.0, h = height / 2.0;
-            for (const auto& [x, y] : std::vector<std::pair<double, double>>{{w - cut, h}, {-w + cut, h}, {-w, h - cut}, {-w, -h + cut}, {-w + cut, -h}, {w - cut, -h}, {w, -h + cut}, {w, h - cut}}) {
-                pad.outline.push_back({toCoord(x), toCoord(y)});
+        const auto shaped = [](int shape, Coord width, Coord height) {
+            Pad made;
+            made.width = width, made.height = height;
+            if (shape == 1) {
+                made.shape = width == height ? PadShape::Circle : PadShape::Oval;
+            } else if (shape == 3) {
+                made.shape = PadShape::Polygon;
+                const double cut = std::min(width, height) * 0.25;
+                const double w = width / 2.0, h = height / 2.0;
+                for (const auto& [x, y] : std::vector<std::pair<double, double>>{{w - cut, h}, {-w + cut, h}, {-w, h - cut}, {-w, -h + cut}, {-w + cut, -h}, {w - cut, -h}, {w, -h + cut}, {w, h - cut}}) {
+                    made.outline.push_back({toCoord(x), toCoord(y)});
+                }
+            } else {
+                made.shape = PadShape::Rect;
             }
-        } else {
-            pad.shape = PadShape::Rect;
+            return formOf(made);
+        };
+        setForm(pad, shaped(shape, width, height));
+        // Another shape in the middle and at the bottom (1), or on every layer (2).
+        if (const int mode = u8(d, 62); pad.type == PadType::ThroughHole && (mode == 1 || mode == 2)) {
+            const PadForm near = formOf(pad), middle = shaped(u8(d, 50), unit(i32(d, 29)), unit(i32(d, 33))), bottom = shaped(u8(d, 51), unit(i32(d, 37)), unit(i32(d, 41)));
+            if (!(bottom == near)) pad.forms[kFarForm] = bottom;
+            if (mode == 1 && board.copperLayers > 2 && !(middle == near)) pad.forms[kInnerForms] = middle;
+            const std::string& each = r.parts.size() > 5 ? r.parts[5] : r.parts[4];
+            for (int l = kTop + 1; mode == 2 && r.parts.size() > 5 && each.size() >= 29 * 9 && l < kTop + 30; ++l) {
+                const int on = copperIndex(l), k = l - kTop - 1;
+                if (on <= 0 || on >= board.copperLayers - 1) continue;
+                const PadForm there = shaped(u8(each, static_cast<std::size_t>(29 * 8 + k)), unit(i32(each, static_cast<std::size_t>(4 * k))), unit(i32(each, static_cast<std::size_t>(29 * 4 + 4 * k))));
+                if (!(there == near)) pad.forms[on] = there;
+            }
         }
         if (pad.type == PadType::Mechanical) pad.shape = PadShape::Circle, pad.width = pad.height = hole;
         Footprint* part = componentOf(component);
@@ -489,6 +508,13 @@ static void readAltiumBoard(const std::string& bytes, Board& board, KicadProject
             pad.offset = {};
             part->pads.push_back(pad);
             continue;
+        }
+        if (part->side == Side::Back && !pad.forms.empty()) {   // here the layers are counted from the side of the part
+            const PadForm front = formOf(pad);
+            std::map<int, PadForm> turned{{kInnerForms, front}, {kFarForm, front}};
+            for (const auto& [on, form] : pad.forms) if (on != kFarForm) turned[on > 0 ? board.copperLayers - 1 - on : on] = form;
+            if (const auto far = pad.forms.find(kFarForm); far != pad.forms.end()) setForm(pad, far->second);
+            pad.forms = std::move(turned);
         }
         pad.offset = local(*part, at);
         pad.rotation = part->side == Side::Back ? std::fmod(part->rotation - direction + 720, 360) : std::fmod(direction - part->rotation + 720, 360);

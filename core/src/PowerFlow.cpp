@@ -389,7 +389,7 @@ NetFlow solveNet(const Board& board, const std::string& net, const std::vector<F
             const int node = sets.make(), only = padLayer(board, footprint, pad);
             nodeOfPad[{static_cast<int>(f), static_cast<int>(p)}] = node;
             // The solder and the pin fill the hole: one node on all layers.
-            for (int layer = 0; layer < layers; ++layer) if (only < 0 || only == layer) spots.push_back({padShape(footprint, pad), layer, node});
+            for (int layer = 0; layer < layers; ++layer) if (only < 0 || only == layer) spots.push_back({padShape(board, footprint, pad, layer), layer, node});
         }
     }
     struct Barrel { int via, from, to; double ohms; Vec2 at; int layer; };

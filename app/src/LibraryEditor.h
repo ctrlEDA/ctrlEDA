@@ -146,6 +146,8 @@ private:
     void showHint();
     void askPattern();
     void askIpc();
+    void askLayerForms();   // the copper of the chosen pad on the other layers
+    class QPushButton* m_layerForms = nullptr;
     void askBox();
 
     ctrleda::mcp::Session& m_session;

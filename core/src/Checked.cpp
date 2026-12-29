@@ -149,6 +149,7 @@ void checkBoard(const Board& board) {
             check.point(pad.offset), check.points(pad.outline);
             check.coord(pad.width), check.coord(pad.height), check.coord(pad.drill), check.coord(pad.drillHeight);
             check.number(pad.rotation), check.number(pad.cornerRatio);
+            for (const auto& [on, form] : pad.forms) check.points(form.outline), check.coord(form.width), check.coord(form.height), check.number(form.cornerRatio);
         }
         graphics(footprint.graphics);
     }
@@ -163,6 +164,7 @@ void checkBoard(const Board& board) {
     for (const Via& via : board.vias) {
         net(via.net), layer(via.from, false), layer(via.to, true);
         check.point(via.position), check.coord(via.diameter), check.coord(via.drill);
+        for (const auto& [on, size] : via.sizes) check.coord(size);
     }
     check.what = "poured copper";
     for (const Zone& zone : board.zones) {

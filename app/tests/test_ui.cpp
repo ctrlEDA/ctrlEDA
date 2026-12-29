@@ -82,6 +82,7 @@
 #include "ctrleda/core/Length.h"
 #include "BoardSetup.h"
 #include "RulesPage.h"
+#include "LayerForms.h"
 #include "Stitchings.h"
 #include "../../tests/allegro_sample.h"
 #include "../../tests/orcad_sample.h"
@@ -7092,6 +7093,47 @@ private slots:
         QCOMPARE(window.session().board.copperLayers, 4);
         QCOMPARE(window.session().board.schematic.children.size(), std::size_t(1));
         QVERIFY(!window.openForeign(write(QStringLiteral("other.cpa"), "something else")));
+    }
+
+    void copperOnOtherLayersIsSetInAWindow() {
+        Pad pad;
+        pad.type = PadType::ThroughHole, pad.shape = PadShape::Circle, pad.width = pad.height = fromMm(1.6), pad.drill = fromMm(0.8);
+        QWidget parent;
+        const auto answer = [&](auto act) {
+            QTimer::singleShot(100, &parent, [&parent, act] {
+                auto* dialog = parent.findChild<QDialog*>("layerForms");
+                QVERIFY(dialog);
+                act(dialog, dialog->findChild<QTableWidget*>("layerFormTable"));
+            });
+        };
+        const auto combo = [](QTableWidget* table, int row, int column) { return qobject_cast<QComboBox*>(table->cellWidget(row, column)); };
+        answer([&](QDialog* dialog, QTableWidget* table) {
+            QCOMPARE(table->rowCount(), 2);   // a footprint does not know how many layers its board has
+            combo(table, 0, 1)->setCurrentIndex(2);
+            combo(table, 1, 1)->setCurrentIndex(1);
+            combo(table, 1, 2)->setCurrentIndex(1);
+            qobject_cast<QDoubleSpinBox*>(table->cellWidget(1, 3))->setValue(2);
+            picture(dialog, "layer-forms.png");
+            dialog->accept();
+        });
+        QVERIFY(editLayerForms(&parent, pad, 0));
+        QCOMPARE(pad.forms.size(), std::size_t(2));
+        QCOMPARE(pad.forms.at(kInnerForms).width, Coord(0));
+        QVERIFY(pad.forms.at(kFarForm).shape == PadShape::Rect);
+        QCOMPARE(pad.forms.at(kFarForm).width, fromMm(2));
+        QCOMPARE(pad.forms.at(kFarForm).height, fromMm(1.6));
+
+        Via via{1, {}, fromMm(0.6), fromMm(0.3)};
+        answer([&](QDialog* dialog, QTableWidget* table) {
+            QCOMPARE(table->rowCount(), 4);   // all inner layers, each of the two, the back
+            combo(table, 2, 1)->setCurrentIndex(1);
+            qobject_cast<QDoubleSpinBox*>(table->cellWidget(2, 2))->setValue(0.45);
+            dialog->accept();
+        });
+        QVERIFY(editLayerForms(&parent, via, 4));
+        QVERIFY(via.sizes == (std::map<int, Coord>{{2, fromMm(0.45)}}));
+        answer([](QDialog* dialog, QTableWidget*) { dialog->accept(); });
+        QVERIFY(!editLayerForms(&parent, via, 4));   // nothing changed
     }
 
     void projectsOfEasyPcOpenByAnyOfTheirFiles() {

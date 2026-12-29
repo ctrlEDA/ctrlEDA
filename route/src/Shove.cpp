@@ -81,7 +81,7 @@ bool pushOne(const Board& board, std::vector<Track>& tracks, std::vector<Via>& v
     for (std::size_t v = 0; v < vias.size(); ++v) {
         Via& via = vias[v];
         if (via.net == net || !viaOnLayer(board, via, layer)) continue;
-        const double need = width / 2.0 + via.diameter / 2.0 + static_cast<double>(board.clearanceBetween(net, via.net));
+        const double need = width / 2.0 + static_cast<double>(std::max(viaDiameterOn(board, via, layer), via.drill)) / 2.0 + static_cast<double>(board.clearanceBetween(net, via.net));
         const Vec2 at = toVec(via.position);
         if (pointSegmentDistance(at, va, vb) >= need - 1) continue;
         if (via.locked || fixed.count(via.net)) return false;
@@ -358,7 +358,7 @@ void tidy(const Board& board, std::vector<Track>& tracks, const std::vector<Via>
         }
         for (const Footprint& part : board.footprints) {
             for (const Pad& pad : part.pads) {
-                if (pad.net == t.net && distance(toVec(p), padShape(part, pad)) <= 0) return true;
+                if (pad.net == t.net && distance(toVec(p), padShape(board, part, pad, t.layer)) <= 0) return true;
             }
         }
         return false;
@@ -551,7 +551,7 @@ Shove shoveFixed(const Board& board, int net, int layer, Point a, Point b, Coord
     for (std::size_t v : shifted) {
         const Via& via = vias[v];
         for (int l = 0; l < board.copperLayers; ++l) {
-            if (viaOnLayer(board, via, l) && !afterCheck.track(via.net, l, via.position, via.position, via.diameter > 0 ? via.diameter : board.viaDiameterOf(via.net))) return result;
+            if (viaOnLayer(board, via, l) && !afterCheck.track(via.net, l, via.position, via.position, via.diameter > 0 ? std::max(viaDiameterOn(board, via, l), via.drill) : board.viaDiameterOf(via.net))) return result;
         }
     }
     result.ok = true;
@@ -779,7 +779,7 @@ Drag dragCorner(const Board& board, int index, bool atB, Point to, bool shove) {
     }
     for (const Footprint& part : board.footprints) {
         for (const Pad& pad : part.pads) {
-            if (pad.net == t.net && distance(toVec(corner), padShape(part, pad)) <= 0) return result;
+            if (pad.net == t.net && distance(toVec(corner), padShape(board, part, pad, t.layer)) <= 0) return result;
         }
     }
     // Each track from its far end to the new corner.

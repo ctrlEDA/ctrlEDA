@@ -77,6 +77,18 @@ Shape padShape(const Footprint& footprint, const Pad& pad) {
     return Shape::polygon(outline);
 }
 
+Shape padShape(const Board& board, const Footprint& footprint, const Pad& pad, int layer) {
+    const PadForm* form = padFormOn(board.copperLayers, footprint, pad, layer);
+    if (!form) return padShape(footprint, pad);
+    if (form->width <= 0 || form->height <= 0) {   // the wall of its hole
+        const PadHole hole = padHole(footprint, pad);
+        return Shape::capsule(toVec(hole.a), toVec(hole.b), static_cast<double>(hole.width) / 2);
+    }
+    Pad there = pad;
+    setForm(there, *form);
+    return padShape(footprint, there);
+}
+
 BareLayers::BareLayers(const Board& board) : m_board(board) {
     const bool any = board.copperLayers > 2 && (std::any_of(board.vias.begin(), board.vias.end(), [](const Via& via) { return via.innerWhereUsed; }) ||
         std::any_of(board.footprints.begin(), board.footprints.end(), [](const Footprint& part) { return std::any_of(part.pads.begin(), part.pads.end(), [](const Pad& pad) { return pad.innerWhereUsed; }); }));
@@ -136,11 +148,21 @@ int setInnerWhereUsed(Board& board, bool pads, bool vias, bool on) {
 std::vector<CopperItem> collectCopper(const Board& board, bool pours) {
     std::vector<CopperItem> items;
     const BareLayers bare(board);
-    // The wall of the hole on the layers without a pad.
-    const auto wall = [&](CopperItem item, const Shape& hole) {
+    // The wall of the hole on the layers without a pad. `others`: the shapes it has elsewhere, each with its layers.
+    const std::uint64_t every = board.copperLayers >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << std::max(board.copperLayers, 1)) - 1;
+    const auto wall = [&](CopperItem item, const Shape& hole, const std::vector<std::pair<Shape, std::uint64_t>>& others = {}) {
+        const std::uint64_t bare = item.without;
+        std::uint64_t elsewhere = 0;
+        for (const auto& [shape, layers] : others) elsewhere |= layers;
+        if (elsewhere != 0) item.without = bare | elsewhere | ~every;
         items.push_back(item);
-        if (item.without == 0) return;
-        item.without = ~item.without, item.wall = true, item.shape = hole;
+        for (const auto& [shape, layers] : others) {
+            if ((layers & ~bare) == 0) continue;
+            item.without = ~(layers & ~bare), item.more = true, item.shape = shape;
+            items.push_back(item);
+        }
+        if (bare == 0) return;
+        item.without = ~bare, item.more = false, item.wall = true, item.shape = hole;
         items.push_back(item);
     };
     for (std::size_t f = 0; f < board.footprints.size(); ++f) {
@@ -159,7 +181,25 @@ std::vector<CopperItem> collectCopper(const Board& board, bool pours) {
             item.padIndex = static_cast<int>(p);
             item.without = bare.of(footprint, pad);
             const PadHole hole = padHole(footprint, pad);
-            wall(item, hole.slot() ? Shape::capsule(toVec(hole.a), toVec(hole.b), static_cast<double>(hole.width) / 2) : Shape::circle(toVec(hole.a), static_cast<double>(hole.width) / 2));
+            std::vector<std::pair<Shape, std::uint64_t>> others;
+            if (!pad.forms.empty()) {
+                std::vector<std::pair<const PadForm*, std::uint64_t>> forms;
+                for (int layer = 0; layer < board.copperLayers && layer < 64; ++layer) {
+                    const PadForm* form = padFormOn(board.copperLayers, footprint, pad, layer);
+                    if (!form || *form == formOf(pad)) continue;
+                    const std::uint64_t bit = std::uint64_t{1} << layer;
+                    if (form->width <= 0 || form->height <= 0) { item.without |= bit; continue; }
+                    const auto known = std::find_if(forms.begin(), forms.end(), [&](const auto& one) { return *one.first == *form; });
+                    if (known == forms.end()) forms.push_back({form, bit});
+                    else known->second |= bit;
+                }
+                for (const auto& [form, on] : forms) {
+                    Pad there = pad;
+                    setForm(there, *form);
+                    others.push_back({padShape(footprint, there), on});
+                }
+            }
+            wall(item, hole.slot() ? Shape::capsule(toVec(hole.a), toVec(hole.b), static_cast<double>(hole.width) / 2) : Shape::circle(toVec(hole.a), static_cast<double>(hole.width) / 2), others);
         }
     }
     for (std::size_t t = 0; t < board.tracks.size(); ++t) {
@@ -195,7 +235,18 @@ std::vector<CopperItem> collectCopper(const Board& board, bool pours) {
         item.shape = Shape::circle(toVec(via.position), static_cast<double>(via.diameter) / 2);
         item.index = static_cast<int>(v);
         item.without = bare.of(via);
-        wall(item, Shape::circle(toVec(via.position), static_cast<double>(via.drill) / 2));
+        std::map<Coord, std::uint64_t> sizes;
+        if (!via.sizes.empty()) {
+            const auto [first, last] = viaCopperSpan(board, via);
+            for (int layer = first; layer <= last && layer < 64; ++layer) {
+                const Coord there = viaDiameterOn(board, via, layer);
+                if (there <= 0) item.without |= std::uint64_t{1} << layer;
+                else if (there != via.diameter) sizes[there] |= std::uint64_t{1} << layer;
+            }
+        }
+        std::vector<std::pair<Shape, std::uint64_t>> others;
+        for (const auto& [across, on] : sizes) others.push_back({Shape::circle(toVec(via.position), static_cast<double>(across) / 2), on});
+        wall(item, Shape::circle(toVec(via.position), static_cast<double>(via.drill) / 2), others);
     }
     for (std::size_t z = 0; pours && z < board.zones.size(); ++z) {
         const Zone& zone = board.zones[z];
@@ -301,8 +352,8 @@ Connectivity findConnectivity(const Board& board, int onlyNet) {
             }
         }
     }
-    // The wall of a hole stands right behind its pad, of which it is a part.
-    for (int i = 1; i < count; ++i) if (result.items[i].wall && result.items[i].net > 0) parent[findRoot(parent, i)] = findRoot(parent, i - 1);
+    // The wall of a hole and its other shapes stand right behind the pad they are a part of.
+    for (int i = 1; i < count; ++i) if ((result.items[i].wall || result.items[i].more) && result.items[i].net > 0) parent[findRoot(parent, i)] = findRoot(parent, i - 1);
     // Pads a part joins inside itself.
     std::map<std::pair<int, std::string>, int> firstOf;   // footprint and group -> an item of it
     for (int i = 0; i < count; ++i) {

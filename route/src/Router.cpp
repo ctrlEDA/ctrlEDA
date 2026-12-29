@@ -289,7 +289,7 @@ private:
             const core::Via& via = m_board.vias[v];
             if (!m_madeVia[v] || via.net != net) continue;
             for (int layer = core::viaFirstLayer(m_board, via); layer <= core::viaLastLayer(m_board, via); ++layer) {
-                if (!stubClear(net, layer, core::toVec(via.position), core::toVec(via.position), false, via.diameter)) return true;
+                if (!stubClear(net, layer, core::toVec(via.position), core::toVec(via.position), false, std::max(core::viaDiameterOn(m_board, via, layer), via.drill))) return true;
             }
         }
         return false;
@@ -1135,6 +1135,12 @@ private:
             if (item.kind == CopperItem::Kind::Pad) {
                 const core::Footprint& footprint = m_board.footprints[item.index];
                 const core::Pad& pad = footprint.pads[item.padIndex];
+                if (!pad.forms.empty() && item.layer < 0) {   // on each layer to the shape it has there
+                    for (int layer = 0; layer < m_layers; ++layer) {
+                        if (item.onLayer(layer)) points.push_back({core::padPosition(footprint, pad), layer, 0, 1 << 20, true, item.shape, footprint.reference + "." + pad.name});
+                    }
+                    continue;
+                }
                 points.push_back({core::padPosition(footprint, pad), item.layer, 0, 1 << 20, true, item.shape,
                                   footprint.reference + "." + pad.name});
             } else if (item.kind == CopperItem::Kind::Zone) {
@@ -2181,7 +2187,7 @@ private:
         const core::Coord diameter = via.diameter > 0 ? via.diameter : m_board.viaDiameterOf(via.net);
         const core::Coord drill = via.drill > 0 ? via.drill : m_board.viaDrillOf(via.net);
         for (int layer = 0; layer < m_layers; ++layer) {
-            if (core::viaOnLayer(m_board, via, layer) && !pieceClear(via.net, layer, core::toVec(at), core::toVec(at), diameter)) return false;
+            if (core::viaOnLayer(m_board, via, layer) && !pieceClear(via.net, layer, core::toVec(at), core::toVec(at), via.sizes.empty() ? diameter : std::max(core::viaDiameterOn(m_board, via, layer), drill))) return false;
         }
         const Shape ring = Shape::circle(core::toVec(at), static_cast<double>(diameter) / 2);
         for (const core::Keepout& keepout : m_board.keepouts) {
