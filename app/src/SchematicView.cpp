@@ -181,7 +181,26 @@ bool SchematicView::addSheet(Point at, const std::string& name, const std::strin
             }
         }
     }
+    std::vector<int> elsewhere;
+    if (!repeats.empty() && repeats.front() == '/') {
+        const Schematic& root = m_session.board.schematic;
+        for (const std::vector<int>& path : ctrleda::core::sharableSheets(root, m_path)) {
+            if ("/" + ctrleda::core::sheetPathName(root, path) != repeats) continue;
+            elsewhere = path;
+            const SchSheetBox& other = root.sheetAt(std::vector<int>(path.begin(), path.end() - 1))->boxes[static_cast<std::size_t>(path.back())];
+            box.width = other.width, box.height = other.height;
+            for (SheetPin pin : other.pins) {
+                pin.at = {pin.at.x - other.position.x + at.x, pin.at.y - other.position.y + at.y};
+                box.pins.push_back(pin);
+            }
+        }
+    }
     const int index = schematic.addSheet(box);
+    if (!elsewhere.empty()) {
+        std::vector<int> onto = m_path;
+        onto.push_back(index);
+        ctrleda::core::shareDrawing(m_session.board.schematic, elsewhere, onto);
+    }
     m_selected = {{Selection::Kind::Sheet, index}};
     emit selectionChanged();
     finishEdit();
@@ -1239,6 +1258,7 @@ Schematic SchematicView::selectedPiece() const {
                 if (index < std::min(from.boxes.size(), from.children.size())) {
                     piece.boxes.push_back(from.boxes[index]);
                     piece.boxes.back().copyOf.clear();
+                    piece.boxes.back().drawing.clear();
                     piece.children.push_back(from.children[index]);
                 }
                 break;
@@ -1352,9 +1372,12 @@ void SchematicView::paste() {
         box.position = moved(box.position);
         for (SheetPin& pin : box.pins) pin.at = moved(pin.at);
         box.copyOf.clear();
+        box.drawing.clear();
+        Schematic copied = m_clipboard.sheets[i];
+        ctrleda::core::ownDrawings(m_session.board.schematic, copied);
         const int index = schematic.addSheet(box);
         Schematic& made = schematic.children[static_cast<std::size_t>(index)];
-        made = m_clipboard.sheets[i];
+        made = std::move(copied);
         if (made.sheet.title == wanted) made.sheet.title = box.name;
         std::map<std::string, std::string> renamed;  // the units of one part keep one reference
         const std::function<void(Schematic&)> number = [&](Schematic& inner) {

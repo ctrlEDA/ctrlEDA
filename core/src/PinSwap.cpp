@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <map>
 #include <set>
 #include <stdexcept>
 
@@ -18,6 +19,15 @@ void collect(Schematic& sheet, const std::string& reference, std::vector<SchSymb
 // The references of the same part on the other uses of its sheet.
 std::set<std::string> twins(const Schematic& root, const std::string& reference) {
     std::set<std::string> all{reference};
+    // The boxes with the same `drawing`, on whatever sheets.
+    std::map<std::string, std::vector<const Schematic*>> shared;
+    const std::function<void(const Schematic&)> gather = [&](const Schematic& sheet) {
+        for (std::size_t i = 0; i < std::min(sheet.boxes.size(), sheet.children.size()); ++i) {
+            if (!sheet.boxes[i].drawing.empty()) shared[sheet.boxes[i].drawing].push_back(&sheet.children[i]);
+            gather(sheet.children[i]);
+        }
+    };
+    gather(root);
     const std::function<void(const Schematic&)> look = [&](const Schematic& sheet) {
         for (std::size_t i = 0; i < std::min(sheet.boxes.size(), sheet.children.size()); ++i) {
             // The boxes of one drawing: those that repeat it and the first one.
@@ -26,6 +36,7 @@ std::set<std::string> twins(const Schematic& root, const std::string& reference)
             for (std::size_t k = 0; k < std::min(sheet.boxes.size(), sheet.children.size()); ++k) {
                 if (sheet.boxes[k].name == head || sheet.boxes[k].copyOf == head) uses.push_back(&sheet.children[k]);
             }
+            if (!sheet.boxes[i].drawing.empty()) uses = shared[sheet.boxes[i].drawing];
             if (uses.size() > 1) {
                 const std::function<void(std::vector<const Schematic*>)> beside = [&](std::vector<const Schematic*> same) {
                     std::set<int> ids;

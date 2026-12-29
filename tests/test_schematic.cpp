@@ -521,6 +521,74 @@ TEST_CASE("One drawing used as two sheets stays the same on both") {
     REQUIRE(loaded.children[0].symbols.empty());
 }
 
+TEST_CASE("One drawing used on different sheets stays the same on all of them") {
+    // top: power { filter }, audio { }; the filter is used in audio too, and once more beside it.
+    Schematic top;
+    SchSheetBox box;
+    box.name = "power";
+    top.addSheet(box);
+    box.name = "audio", box.position = at(50.8, 0);
+    top.addSheet(box);
+    box.name = "filter", box.position = at(0, 0);
+    top.children[0].addSheet(box);
+    top.children[0].children[0].symbols = {part("R", "R1", 0, 0), part("C", "C1", 10.16, 0)};
+    CHECK(sharableSheets(top, {1}) == std::vector<std::vector<int>>{{0}, {0, 0}});
+    CHECK(sharableSheets(top, {0, 0}).size() == 1);      // audio: neither itself nor the one it is in
+    CHECK_FALSE(shareDrawing(top, {0}, {0, 0}));          // power would lie in itself
+
+    box.name = "input filter";
+    top.children[1].addSheet(box);
+    REQUIRE(shareDrawing(top, {0, 0}, {1, 0}));
+    CHECK(sharableSheets(top, {1}) == std::vector<std::vector<int>>{{0}});   // the filter has a box there now
+    box.name = "output filter", box.copyOf = "input filter", box.position = at(50.8, 0);
+    top.children[1].addSheet(box);
+    repeatSheets(top, {1});
+    const auto references = [&](const std::vector<int>& path) {
+        std::vector<std::string> all;
+        for (const SchSymbol& symbol : top.sheetAt(path)->symbols) all.push_back(symbol.reference);
+        return all;
+    };
+    CHECK(references({0, 0}) == std::vector<std::string>{"R1", "C1"});
+    CHECK(references({1, 0}) == std::vector<std::string>{"R2", "C2"});
+    CHECK(references({1, 1}) == std::vector<std::string>{"R3", "C3"});
+
+    // Drawn on any of them it is on all; the references stay. It holds over the file.
+    Board board;
+    board.schematic = top;
+    top = io::readBoard(io::writeBoard(board)).schematic;
+    top.sheetAt({1, 1})->symbols[0].value = "33k";
+    top.sheetAt({1, 1})->symbols.push_back(part("R", "R7", 20.32, 0));
+    repeatSheets(top, {1, 1});
+    CHECK(top.sheetAt({0, 0})->symbols[0].value == "33k");
+    CHECK(top.sheetAt({1, 0})->symbols[0].value == "33k");
+    CHECK(references({0, 0}) == std::vector<std::string>{"R1", "C1", "R8"});
+    CHECK(references({1, 0}) == std::vector<std::string>{"R2", "C2", "R9"});
+    top.sheetAt({0, 0})->symbols.pop_back();
+    repeatSheets(top, {0, 0});
+    CHECK(references({1, 1}) == std::vector<std::string>{"R3", "C3"});
+    CHECK(count(findSchematicNets(top), "duplicate_reference") == 0);
+
+    // Something copied from it is not tied to it.
+    Schematic piece = top;
+    ownDrawings(top, piece);
+    CHECK(piece.children[0].boxes[0].drawing != top.children[0].boxes[0].drawing);
+    CHECK(piece.children[0].boxes[0].drawing == piece.children[1].boxes[0].drawing);
+
+    // A box that would bring its own sheet into itself is cut off.
+    Schematic knot = top;
+    SchSheetBox inside;
+    inside.name = "again", inside.drawing = knot.children[0].boxes[0].drawing;
+    knot.children[0].children[0].addSheet(inside);
+    repeatSheets(knot, {0, 0});
+    CHECK(knot.children[0].children[0].boxes[0].drawing.empty());
+    CHECK(sheetPaths(knot).size() == sheetPaths(top).size() + 3);
+
+    // Used once only, it is a sheet of its own again.
+    top.removeSheet(1);
+    repeatSheets(top);
+    CHECK(top.children[0].boxes[0].drawing.empty());
+}
+
 TEST_CASE("Sheets in sheets are one circuit") {
     // Top sheet: R1 from +5V down to the pin IN of the sheet "filter"; its pin OUT goes to R3.
     Schematic top;

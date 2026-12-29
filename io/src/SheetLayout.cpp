@@ -478,7 +478,7 @@ SheetSplit moveOutsideToNewSheets(Schematic& root, const std::vector<int>& path,
     for (std::size_t depth = 1; depth <= path.size(); ++depth) {
         const Schematic* above = root.sheetAt(std::vector<int>(path.begin(), path.begin() + static_cast<std::ptrdiff_t>(depth) - 1));
         const SchSheetBox& box = above->boxes[static_cast<std::size_t>(path[depth - 1])];
-        const bool repeated = !box.copyOf.empty() || std::any_of(above->boxes.begin(), above->boxes.end(), [&](const SchSheetBox& other) { return other.copyOf == box.name; });
+        const bool repeated = !box.copyOf.empty() || !box.drawing.empty() || std::any_of(above->boxes.begin(), above->boxes.end(), [&](const SchSheetBox& other) { return other.copyOf == box.name; });
         if (repeated) {
             result.trouble = "the sheet is used more than once";
             return result;
