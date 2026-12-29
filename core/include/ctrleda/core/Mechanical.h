@@ -115,6 +115,9 @@ struct Dimension {
     DimAnchor from;
     DimAnchor to;
     char axis = 'x';  // 'x', 'y' or 'z'
+    // Kept at `value` (mm) when anything it hangs on moves: holdDimensions().
+    bool held = false;
+    double value = 0;
 };
 
 }  // namespace ctrleda::core

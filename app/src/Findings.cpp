@@ -578,6 +578,7 @@ const char* const kSentences[] = {
     QT_TRANSLATE_NOOP("Findings", "Paste opening larger than the pad by"),
     QT_TRANSLATE_NOOP("Findings", "Paste opening larger than the pad by, as a part of its size"),
     QT_TRANSLATE_NOOP("Findings", "Mask openings may run into each other"),
+    QT_TRANSLATE_NOOP("Findings", "This dimension contradicts others that are held, or things that cannot move"),
     QT_TRANSLATE_NOOP("Findings", "Only whole matrices are read from Touchstone files"),
     QT_TRANSLATE_NOOP("Findings", "Touchstone files with G or H parameters are not read"),
     QT_TRANSLATE_NOOP("Findings", "The reference impedance of the file is no number"),

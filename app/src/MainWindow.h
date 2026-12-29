@@ -340,6 +340,7 @@ private:
     void addDimension();
     void editDimension(int index);
     void checkCollisions();
+    std::vector<std::string> m_brokenDimensions;   // told already
     void editThickness();
     void about();
     void showProblems(const QStringList& lines, const std::vector<ctrleda::core::Point>& places);

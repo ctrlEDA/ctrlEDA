@@ -186,7 +186,8 @@ public:
     ctrleda::core::Bounds3 sceneBounds();
     // Gives a dimension a value: the thing at its end moves. False with a
     // message in `error` when nothing can move.
-    bool setDimensionValue(int index, double mm, QString* error = nullptr);
+    // `hold`: kept at that value from now on, or no more; without it as it was.
+    bool setDimensionValue(int index, double mm, QString* error = nullptr, std::optional<bool> hold = {});
     // What is at a point of the widget in the 3D view.
     Selection pick3d(QPoint point);
     ctrleda::io::Camera camera() const;

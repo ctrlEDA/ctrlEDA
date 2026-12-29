@@ -550,6 +550,21 @@ TEST_CASE("The build of the board is read and set through the MCP tools") {
     CHECK(std::filesystem::file_size(chart) > 1000);
     std::filesystem::remove(chart);
     callExpectingToolError(server, "smith_chart", json::object());
+
+    // A dimension that is held: what hangs on it follows when an agent moves the other thing.
+    call(server, "board_new", {{"name", "held"}, {"width", 50}, {"height", 40}});
+    std::vector<std::string> names;
+    for (const auto& [name, footprint] : ctrleda::core::basicFootprints()) if (footprint.pads.size() == 2) names.push_back(name);
+    REQUIRE_FALSE(names.empty());
+    call(server, "footprint_place", {{"footprint", names.front()}, {"reference", "R1"}, {"x", 10}, {"y", 10}});
+    call(server, "footprint_place", {{"footprint", names.front()}, {"reference", "R2"}, {"x", 20}, {"y", 10}});
+    CHECK(call(server, "dimension_add", {{"from", "R1"}, {"to", "R2"}, {"axis", "x"}, {"value", 8}, {"hold", true}})["held_at"] == 8);
+    call(server, "footprint_update", {{"reference", "R1"}, {"x", 15}});
+    CHECK(call(server, "dimension_list")["dimensions"][0]["value"] == 8);
+    CHECK(call(server, "dimension_list")["dimensions"][0]["kept"] == true);
+    call(server, "dimension_set", {{"name", "D1"}, {"hold", false}});
+    call(server, "footprint_update", {{"reference", "R1"}, {"x", 12}});
+    CHECK(call(server, "dimension_list")["dimensions"][0]["value"] == 11);
     callExpectingToolError(server, "smith_chart", {{"touchstone", "/nowhere/x.s1p"}});
 }
 

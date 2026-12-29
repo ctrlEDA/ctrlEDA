@@ -4013,6 +4013,12 @@ void MainWindow::buildPanels() {
 void MainWindow::sessionChanged() {
     if (auto* power = findChild<PowerWindow*>(QStringLiteral("powerWindow"))) power->boardChanged();
     m_view->boardChanged();
+    if (!m_session.brokenDimensions.empty() && m_session.brokenDimensions != m_brokenDimensions) {
+        QStringList names;
+        for (const std::string& name : m_session.brokenDimensions) names << QString::fromStdString(name);
+        statusBar()->showMessage(tr("These dimensions cannot be kept, they contradict others or something locked: %1").arg(names.join(QStringLiteral(", "))), 15000);
+    }
+    m_brokenDimensions = m_session.brokenDimensions;
     if (const core::EdgeTaken taken = std::exchange(m_session.edgeTaken, core::EdgeNothing); taken != core::EdgeNothing) m_view->edgeBecame(taken);
     if (m_view3dWindow && m_view3dWindow->isVisible()) {
         m_view3dWindow->boardChanged();
@@ -10133,12 +10139,15 @@ void MainWindow::addDimension() {
     auto* value = lengthBox(0, -10000, 10000);
     value->setEnabled(false);
     connect(fixed, &QCheckBox::toggled, value, &QWidget::setEnabled);
+    auto* hold = new QCheckBox(tr("Keep the distance when other things move"), &dialog);
+    hold->setObjectName(QStringLiteral("hold"));
     form->addRow(tr("From"), from);
     form->addRow(QString(), fromEdge);
     form->addRow(tr("To"), to);
     form->addRow(QString(), toEdge);
     form->addRow(tr("Along"), axis);
     form->addRow(fixed, value);
+    form->addRow(hold);
     form->addRow(new QLabel(tr("A dimension always shows the real distance. Giving it a value moves\n"
                                "the thing at its To end; the board itself never moves."), &dialog));
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
@@ -10176,7 +10185,14 @@ void MainWindow::addDimension() {
         if (fixed->isChecked()) {
             core::setDimension(board, dimension, value->value());
         }
-        core::measure(board, dimension);
+        dimension.value = core::measure(board, dimension);
+        dimension.held = hold->isChecked();
+        if (dimension.held) {
+            board.dimensions.push_back(dimension);
+            const core::HeldDimensions held = core::holdDimensions(board);
+            board.dimensions.pop_back();
+            if (std::find(held.broken.begin(), held.broken.end(), dimension.name) != held.broken.end()) throw std::runtime_error("This dimension contradicts others that are held, or things that cannot move");
+        }
     } catch (const std::exception& error) {
         board = before;
         QMessageBox::warning(this, tr("Dimension"), findings::inLanguage(error.what()));
@@ -10204,15 +10220,32 @@ void MainWindow::editDimension(int index) {
     } catch (const std::exception&) {
         return;
     }
-    bool ok = false;
-    const double wanted = QInputDialog::getDouble(this, tr("Dimension"),
-                                                  tr("%1, distance in mm:").arg(QString::fromStdString(board.dimensions[index].name)),
-                                                  now, -10000, 10000, 3, &ok);
-    if (!ok || wanted == now) {
+    const core::Dimension& dimension = board.dimensions[static_cast<std::size_t>(index)];
+    QDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("dimensionValue"));
+    dialog.setWindowTitle(tr("Dimension"));
+    auto* form = new QFormLayout(&dialog);
+    auto* value = lengthBox(dimension.held ? dimension.value : now, -10000, 10000);
+    value->setObjectName(QStringLiteral("value"));
+    form->addRow(tr("%1, distance in mm:").arg(QString::fromStdString(dimension.name)), value);
+    auto* hold = new QCheckBox(tr("Keep the distance when other things move"), &dialog);
+    hold->setObjectName(QStringLiteral("hold"));
+    hold->setChecked(dimension.held);
+    hold->setToolTip(tr("The thing at the To end follows the one at the From end. What is moved by hand stays, unless it hangs on the board or on something locked."));
+    form->addRow(hold);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    value->setFocus();
+    value->selectAll();
+    if (dialog.exec() != QDialog::Accepted) return;
+    const double wanted = value->value();
+    if (wanted == now && hold->isChecked() == dimension.held) {
         return;
     }
     QString error;
-    if (!m_view->setDimensionValue(index, wanted, &error)) {
+    if (!m_view->setDimensionValue(index, wanted, &error, hold->isChecked())) {
         QMessageBox::warning(this, tr("Dimension"), error);
     }
 }

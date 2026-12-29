@@ -168,6 +168,93 @@ TEST_CASE("A dimension measures, and setting it moves the part", "[3d]") {
     CHECK_THROWS(setDimension(board, {"D6", boardEdge("max"), part("U1", "max"), 'z'}, 5));
 }
 
+TEST_CASE("Held dimensions keep their value when other things move", "[3d]") {
+    Board board = smallBoard();   // R1 and U1
+    MechPart box;
+    box.name = "box";
+    box.position = {fromMm(30), fromMm(20)}, box.z = fromMm(5);
+    box.sizeX = box.sizeY = box.sizeZ = fromMm(4);
+    board.parts.push_back(box);
+    const auto x = [&](const std::string& name) { return toMm(board.footprints[static_cast<std::size_t>(board.findFootprint(name))].position.x); };
+    const auto at = [&](const std::string& name) -> Footprint& { return board.footprints[static_cast<std::size_t>(board.findFootprint(name))]; };
+    const auto hold = [&](const std::string& name, DimAnchor from, DimAnchor to, char axis, double value) {
+        Dimension d{name, from, to, axis};
+        d.held = true, d.value = value;
+        board.dimensions.push_back(d);
+    };
+    const DimAnchor r1{DimAnchor::Kind::Footprint, "R1", "centre"}, u1{DimAnchor::Kind::Footprint, "U1", "centre"}, case_{DimAnchor::Kind::Part, "box", "min"};
+    CHECK(holdDimensions(board).moved == 0);
+
+    // A chain: R1 -> U1 -> box. What follows is moved, with nothing that holds the whole of it.
+    hold("A", r1, u1, 'x', 12);
+    hold("B", u1, case_, 'x', 5);
+    CHECK_FALSE(dimensionKept(board, board.dimensions[0]));
+    const double r = x("R1");
+    HeldDimensions held = holdDimensions(board);
+    CHECK(held.moved == 2);
+    CHECK(held.broken.empty());
+    CHECK(x("R1") == r);
+    CHECK(x("U1") == Approx(r + 12));
+    CHECK(partBounds(board.parts[0]).min.x == Approx(r + 17));
+    CHECK(holdDimensions(board).moved == 0);   // once is enough
+
+    // What the hand moved stays, on whichever end it is; the others come along.
+    Board before = board;
+    at("U1").position.x += fromMm(3);
+    CHECK(holdDimensions(board, &before).moved == 2);
+    CHECK(x("U1") == Approx(r + 15));
+    CHECK(x("R1") == Approx(r + 3));
+    CHECK(partBounds(board.parts[0]).min.x == Approx(r + 20));
+    // Along y nothing hangs together.
+    before = board;
+    at("U1").position.y += fromMm(1);
+    CHECK(holdDimensions(board, &before).moved == 0);
+
+    // From the edge of the board the whole chain is held: what is moved goes back.
+    hold("C", boardEdge("min"), r1, 'x', 4);
+    before = board;
+    at("U1").position.x += fromMm(3);
+    CHECK(holdDimensions(board, &before).broken.empty());
+    CHECK(x("R1") == Approx(4));
+    CHECK(x("U1") == Approx(16));
+    // The edge goes to the left, all follow.
+    for (Point& p : board.outline) if (p.x == 0) p.x = -fromMm(2);
+    CHECK(holdDimensions(board).moved == 3);
+    CHECK(x("R1") == Approx(2));
+
+    // One that contradicts: told, and nothing of that chain is moved.
+    hold("D", boardEdge("min"), u1, 'x', 30);
+    const double u = x("U1");
+    held = holdDimensions(board);
+    CHECK_FALSE(held.broken.empty());
+    CHECK(held.moved == 0);
+    CHECK(x("U1") == u);
+    CHECK(io::dimensionDrawing(board, 3).kept == false);
+    board.dimensions.pop_back();
+    CHECK(io::dimensionDrawing(board, 0).text.rfind("= 12.00", 0) == 0);
+
+    // A locked footprint does not move: with the edge that is a contradiction, without it the rest follows it.
+    at("U1").locked = true;
+    at("U1").position.x += fromMm(1);
+    CHECK_FALSE(holdDimensions(board).broken.empty());
+    board.dimensions.pop_back();
+    CHECK(holdDimensions(board).broken.empty());
+    CHECK(x("U1") == Approx(u + 1));
+    CHECK(x("R1") == Approx(u + 1 - 12));
+
+    // In height a part follows the board, and it is all kept in the file.
+    hold("H", {DimAnchor::Kind::Board, "", "max"}, case_, 'z', 3);
+    CHECK(holdDimensions(board).moved == 1);
+    CHECK(partBounds(board.parts[0]).min.z == Approx(toMm(board.thickness) + 3));
+    const Board read = io::readBoard(io::writeBoard(board));
+    REQUIRE(read.dimensions.size() == 3);
+    for (const Dimension& d : read.dimensions) CHECK((d.held && dimensionKept(read, d)));
+    CHECK(read.dimensions[0].value == 12);
+    // A thing that is gone breaks nothing else.
+    board.dimensions[0].to.name = "X9";
+    CHECK(holdDimensions(board).broken == std::vector<std::string>{"A"});
+}
+
 TEST_CASE("A dimension to the copper or the hole of a pad", "[3d]") {
     Board board = smallBoard();
     // A mounting hole: a pad 3 mm across with a 2 mm hole, its footprint at x 10.
