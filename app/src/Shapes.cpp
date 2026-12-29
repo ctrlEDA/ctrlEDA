@@ -752,6 +752,11 @@ bool askSize(QWidget* parent, BoardView& view, const QString& typed) {
         second = length(&dialog, "height", std::abs(dy), 0, 2000);
         form->addRow(tr("Width"), first);
         form->addRow(tr("Height"), second);
+    } else if (kind == BoardView::DrawKind::Ellipse) {
+        first = length(&dialog, "width", 2 * std::abs(dx), 0, 2000);
+        second = length(&dialog, "height", 2 * std::abs(dy), 0, 2000);
+        form->addRow(tr("Width"), first);
+        form->addRow(tr("Height"), second);
     } else if (kind == BoardView::DrawKind::Circle) {
         first = length(&dialog, "diameter", 2 * std::hypot(dx, dy), 0, 2000);
         form->addRow(tr("Diameter"), first);
@@ -779,13 +784,15 @@ bool askSize(QWidget* parent, BoardView& view, const QString& typed) {
     Point next = from;
     if (kind == BoardView::DrawKind::Rect) {
         next = {from.x + fromMm(dx < 0 ? -first->value() : first->value()), from.y + fromMm(dy < 0 ? -second->value() : second->value())};
+    } else if (kind == BoardView::DrawKind::Ellipse) {
+        next = {from.x + fromMm(first->value() / 2), from.y + fromMm(second->value() / 2)};
     } else if (kind == BoardView::DrawKind::Circle) {
         next.x += fromMm(first->value() / 2);
     } else {
         const double turn = angle->value() * 3.14159265358979323846 / 180;
         next = {from.x + fromMm(first->value() * std::cos(turn)), from.y + fromMm(first->value() * std::sin(turn))};
     }
-    if (next == from || (kind == BoardView::DrawKind::Rect && (next.x == from.x || next.y == from.y))) return false;
+    if (next == from || ((kind == BoardView::DrawKind::Rect || kind == BoardView::DrawKind::Ellipse) && (next.x == from.x || next.y == from.y))) return false;
     view.drawTo(next);
     return true;
 }

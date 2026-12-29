@@ -2,6 +2,7 @@ add_library(ctrleda_core STATIC
   src/Geometry.cpp
   src/Checked.cpp
   src/BoardShape.cpp
+  src/Ellipse.cpp
   src/PowerFlow.cpp
   src/PinMap.cpp
   src/Board.cpp

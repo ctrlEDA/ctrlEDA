@@ -25,7 +25,7 @@ class SchematicView : public QWidget {
 public:
     // The picture on the screen is drawn for the view as it is, not stretched from one before.
     bool isSharp() const { return m_sheetScale == m_scale && m_sheetCentreX == m_centreX && m_sheetCentreY == m_centreY; }
-    enum class Tool { Select, Wire, Bus, Label, Place, Text, NoConnect, Sheet, SheetPin, Line, Rect, Circle, Arc, BusEntry, Polygon, GlobalLabel, HierLabel, Image, Table };
+    enum class Tool { Select, Wire, Bus, Label, Place, Text, NoConnect, Sheet, SheetPin, Line, Rect, Circle, Arc, BusEntry, Polygon, GlobalLabel, HierLabel, Image, Table, Ellipse };
     static bool isLabelTool(Tool tool) { return tool == Tool::Label || tool == Tool::GlobalLabel || tool == Tool::HierLabel; }
 
     struct Selection {

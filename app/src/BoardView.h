@@ -111,9 +111,10 @@ public:
     bool pickUpAtCursor(const std::vector<int>& indices);  // KiCad's Get and Move Footprint: it comes to the cursor
     // What the Draw tool makes on a drawing layer: a line (click by click), a frame or a circle
     // (two clicks), or a dimension (two points, then where its line goes).
+    // An ellipse is two clicks: its middle, then a corner of the box around it.
     // An arc is three clicks - its start, its end, a point it passes; a polygon is a click for each
     // corner, closed by a click on the first one, by Enter or by a double-click.
-    enum class DrawKind { Line, Rect, Circle, Dimension, Arc, Polygon, Text };
+    enum class DrawKind { Line, Rect, Circle, Dimension, Arc, Polygon, Text, Ellipse };
     void setDrawing(DrawKind kind, ctrleda::core::DrawLayer layer, bool back, ctrleda::core::Coord width = 150'000) {
         m_drawKind = kind;
         m_drawLayer = layer;
@@ -223,6 +224,10 @@ public:
     ctrleda::core::Coord grid() const { return m_grid; }
     void setGrid(ctrleda::core::Coord grid);
     bool gridVisible() const { return m_gridVisible; }
+    // A polar grid: rings a step of the grid apart round the grid origin, and rays so many degrees apart; 0 = the
+    // square grid.
+    double polarStep() const { return m_polar; }
+    void setPolarStep(double degrees);
     void setGridVisible(bool visible);
     // The grids offered, as KiCad has them, in nanometres.
     static const std::vector<ctrleda::core::Coord>& grids();
@@ -402,7 +407,7 @@ private:
         QSize size;
         qreal ratio = 1;
         QColor canvas, dots;
-        double scale = 1, centreX = 0, centreY = 0, side = 1, grid = 0;
+        double scale = 1, centreX = 0, centreY = 0, side = 1, grid = 0, polar = 0;
         QPointF origin;
         std::shared_ptr<const BoardDrawing> drawing;
     };
@@ -532,6 +537,8 @@ private:
     bool m_3d = false;
     ctrleda::core::Coord m_grid = 50'000;
     bool m_gridVisible = true;
+    double m_polar = 0;
+    ctrleda::core::Point stepped(ctrleda::core::Point way) const;   // a way of whole steps of the grid
     // The tracks and vias of the group being dragged, as they were when the drag began.
     std::vector<std::pair<int, ctrleda::core::Track>> m_groupTracks;
     std::vector<std::pair<int, ctrleda::core::Via>> m_groupVias;

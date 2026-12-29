@@ -43,6 +43,7 @@
 #include "LibraryPacks.h"
 #include "Plugins.h"
 
+#include "ctrleda/core/Ellipse.h"
 #include "ctrleda/core/Arrange.h"
 #include "CadImport.h"
 #include "ctrleda/io/CadDrawing.h"
@@ -331,7 +332,7 @@ MainWindow::MainWindow() {
     statusBar()->addPermanentWidget(m_position);
 
     connect(m_view, &BoardView::cursorMoved, this, [this](double x, double y) {
-        m_position->setText(positionText(x, y));
+        m_position->setText(m_polarPlace ? polarText(x, y) : positionText(x, y));
     });
     connect(m_view, &BoardView::hint, this, [this](const QString& text) { statusBar()->showMessage(text); });
     connect(m_view, &BoardView::selectionChanged, this, &MainWindow::refreshProperties);
@@ -586,6 +587,16 @@ QString MainWindow::positionText(double xMm, double yMm) const {
         return QStringLiteral("X %1  Y %2 in").arg(xMm / 25.4, 0, 'f', 4).arg(yMm / 25.4, 0, 'f', 4);
     }
     return QStringLiteral("X %1  Y %2 mm").arg(xMm, 0, 'f', 2).arg(yMm, 0, 'f', 2);
+}
+
+QString MainWindow::polarText(double xMm, double yMm) const {
+    const core::Point origin = m_session.board.gridOrigin;
+    const double x = xMm - toMm(origin.x), y = yMm - toMm(origin.y), away = std::hypot(x, y);
+    double angle = std::atan2(y, x) * 180 / 3.14159265358979323846;
+    if (angle < 0) angle += 360;
+    const bool mil = m_units == QLatin1String("mil"), inch = m_units == QLatin1String("in");
+    return QStringLiteral("R %1 %2  \u03b8 %3\u00b0").arg(mil ? away / 0.0254 : inch ? away / 25.4 : away, 0, 'f', mil ? 1 : inch ? 4 : 2)
+        .arg(mil ? QStringLiteral("mil") : inch ? QStringLiteral("in") : QStringLiteral("mm")).arg(angle, 0, 'f', 1);
 }
 
 void MainWindow::editAppearance() {
@@ -2002,6 +2013,7 @@ void MainWindow::buildActions() {
         shape->setObjectName(QStringLiteral("outlineMenu"));
         add(shape, nullptr, "sch-rect", QT_TR_NOOP("Rectangular Outline"), {}, [this] { startDrawing(Kind::Rect, Target::Outline); });
         add(shape, nullptr, "sch-circle", QT_TR_NOOP("Round Outline"), {}, [this] { startDrawing(Kind::Circle, Target::Outline); });
+        add(shape, nullptr, "sch-ellipse", QT_TR_NOOP("Elliptic Outline"), {}, [this] { startDrawing(Kind::Ellipse, Target::Outline); });
         add(shape, nullptr, "sch-polygon", QT_TR_NOOP("Outline of an Own Shape"), {}, [this] { startDrawing(Kind::Polygon, Target::Outline); });
         shape->addSeparator();
         add(shape, nullptr, "brd-outline", QT_TR_NOOP("Size and Shape of the Board..."), {}, [this] { editOutline(-1); });
@@ -2037,12 +2049,14 @@ void MainWindow::buildActions() {
         cut->setObjectName(QStringLiteral("cutoutMenu"));
         add(cut, nullptr, "sch-rect", QT_TR_NOOP("Rectangular Cutout"), {}, [this] { startDrawing(Kind::Rect, Target::Cutout); });
         add(cut, nullptr, "sch-circle", QT_TR_NOOP("Round Cutout"), {}, [this] { startDrawing(Kind::Circle, Target::Cutout); });
+        add(cut, nullptr, "sch-ellipse", QT_TR_NOOP("Elliptic Cutout"), {}, [this] { startDrawing(Kind::Ellipse, Target::Cutout); });
         add(cut, nullptr, "sch-polygon", QT_TR_NOOP("Cutout of an Own Shape"), {}, [this] { startDrawing(Kind::Polygon, Target::Cutout); });
         QMenu* draw = board->addMenu(Icons::get(QStringLiteral("sch-line")), tr("Draw"));
         draw->setObjectName(QStringLiteral("drawMenu"));
         add(draw, nullptr, "sch-line", QT_TR_NOOP("Draw a Line"), {}, [this] { startDrawing(Kind::Line, Target::Layer); });
         add(draw, nullptr, "sch-rect", QT_TR_NOOP("Draw a Rectangle"), {}, [this] { startDrawing(Kind::Rect, Target::Layer); });
         add(draw, nullptr, "sch-circle", QT_TR_NOOP("Draw a Circle"), {}, [this] { startDrawing(Kind::Circle, Target::Layer); });
+        add(draw, nullptr, "sch-ellipse", QT_TR_NOOP("Draw an Ellipse"), {}, [this] { startDrawing(Kind::Ellipse, Target::Layer); });
         add(draw, nullptr, "sch-arc", QT_TR_NOOP("Draw an Arc"), {}, [this] { startDrawing(Kind::Arc, Target::Layer); });
         add(draw, nullptr, "sch-polygon", QT_TR_NOOP("Draw a Polygon"), {}, [this] { startDrawing(Kind::Polygon, Target::Layer); });
         add(draw, nullptr, "ruler-measure", QT_TR_NOOP("Draw a Dimension"), {}, [this] { startDrawing(Kind::Dimension, Target::Layer); });
@@ -2892,6 +2906,35 @@ void MainWindow::buildActions() {
             m_view->setGridVisible(on);
             QSettings().setValue(QStringLiteral("board/gridVisible"), on);
         });
+        // As the polar grids of KiCad: rings and rays round the grid origin.
+        QMenu* polar = grid->addMenu(tr("Polar Grid"));
+        polar->setObjectName(QStringLiteral("polarMenu"));
+        m_view->setPolarStep(settings.value(QStringLiteral("board/polarStep"), 0).toDouble());
+        auto* turns = new QActionGroup(polar);
+        const auto usePolar = [this](double degrees) {
+            m_view->setPolarStep(degrees);
+            QSettings().setValue(QStringLiteral("board/polarStep"), m_view->polarStep());
+            statusBar()->showMessage(degrees > 0 ? tr("Polar grid: rays %1° apart, rings a step of the grid apart, round the grid origin.").arg(degrees) : tr("Square grid."), 6000);
+        };
+        const auto offer = [this, polar, turns, usePolar](double degrees) {
+            QAction* action = polar->addAction(degrees > 0 ? QStringLiteral("%1\u00b0").arg(QLocale().toString(degrees, 'g', 6)) : tr("Off (Square Grid)"));
+            action->setCheckable(true);
+            action->setData(degrees);
+            action->setChecked(std::abs(degrees - m_view->polarStep()) < 1e-9);
+            turns->addAction(action);
+            connect(action, &QAction::triggered, this, [usePolar, degrees] { usePolar(degrees); });
+        };
+        for (const double degrees : {0.0, 5.0, 10.0, 15.0, 22.5, 30.0, 45.0, 60.0}) offer(degrees);
+        polar->addSeparator();
+        QAction* other = polar->addAction(tr("Another Angle..."));
+        other->setObjectName(QStringLiteral("polarOther"));
+        connect(other, &QAction::triggered, this, [this, turns, usePolar] {
+            bool chosen = false;
+            const double degrees = QInputDialog::getDouble(this, tr("Polar Grid"), tr("Degrees between two rays"), m_view->polarStep() > 0 ? m_view->polarStep() : 15, 0.1, 180, 3, &chosen);
+            if (!chosen) return;
+            usePolar(degrees);
+            for (QAction* action : turns->actions()) action->setChecked(std::abs(action->data().toDouble() - degrees) < 1e-9);
+        });
         grid->addSeparator();
         auto* steps = new QActionGroup(grid);
         // The same steps in the bar at the top, to change while working: an eye that shows the grid and a list.
@@ -2927,6 +2970,18 @@ void MainWindow::buildActions() {
         gridBox->setCurrentIndex(std::max(0, gridBox->findData(static_cast<qlonglong>(m_view->grid()))));
         connect(gridBox, &QComboBox::activated, this, [steps](int index) {
             if (index >= 0 && index < steps->actions().size()) steps->actions()[index]->trigger();   // as from the menu
+        });
+    }
+    {
+        // As KiCad's Polar Coordinates: how far the mouse is from the grid origin, and in which direction.
+        QAction* coordinates = view->addAction(tr("Polar Coordinates"));
+        coordinates->setObjectName(QStringLiteral("cmd:Polar Coordinates"));
+        coordinates->setCheckable(true);
+        m_polarPlace = QSettings().value(QStringLiteral("board/polarPlace"), false).toBool();
+        coordinates->setChecked(m_polarPlace);
+        connect(coordinates, &QAction::toggled, this, [this](bool on) {
+            m_polarPlace = on;
+            QSettings().setValue(QStringLiteral("board/polarPlace"), on);
         });
     }
     // As KiCad's Grid Origin: the grid of the board runs through the point under the cursor.
@@ -3287,7 +3342,7 @@ void MainWindow::buildActions() {
     choices("outlineMenu", "brd-outline", tr("Board Outline"));
     choices("cutoutMenu", "brd-cutout", tr("Cutout in the Board"));
     m_drawBar->addSeparator();
-    for (const char* name : {"Draw a Line", "Draw a Rectangle", "Draw a Circle", "Draw an Arc", "Draw a Polygon", "Add Text or Drawing...", "Logo from a Picture...", "Draw a Dimension"}) m_drawBar->addAction(command(name));
+    for (const char* name : {"Draw a Line", "Draw a Rectangle", "Draw a Circle", "Draw an Ellipse", "Draw an Arc", "Draw a Polygon", "Add Text or Drawing...", "Logo from a Picture...", "Draw a Dimension"}) m_drawBar->addAction(command(name));
     m_drawBar->addSeparator();
     for (const char* name : {"Screw Holes...", "Edge Connector (PCI Express)...", "Move to the Board Edge..."}) m_drawBar->addAction(command(name));
 }
@@ -3319,7 +3374,7 @@ void MainWindow::markBoardTool() {
         if (m_view->drawTarget() == BoardView::DrawTarget::Outline) menuButton = QStringLiteral("outlineMenuButton");
         else if (m_view->drawTarget() == BoardView::DrawTarget::Cutout) menuButton = QStringLiteral("cutoutMenuButton");
         else name = m_view->drawKind() == Kind::Line ? "Draw a Line" : m_view->drawKind() == Kind::Rect ? "Draw a Rectangle"
-                  : m_view->drawKind() == Kind::Circle ? "Draw a Circle" : m_view->drawKind() == Kind::Arc ? "Draw an Arc"
+                  : m_view->drawKind() == Kind::Ellipse ? "Draw an Ellipse" : m_view->drawKind() == Kind::Circle ? "Draw a Circle" : m_view->drawKind() == Kind::Arc ? "Draw an Arc"
                   : m_view->drawKind() == Kind::Polygon ? "Draw a Polygon" : m_view->drawKind() == Kind::Text ? "Add Text or Drawing..." : "Draw a Dimension";
     }
     QAction* action = tool == Tool::Select ? m_selectTool : tool == Tool::Route || tool == Tool::Pair || tool == Tool::Bundle ? m_routeTool : nullptr;
@@ -7558,7 +7613,9 @@ void MainWindow::editBoardDrawing(int index, core::Point at) {
     } else {
         drawing = board.drawings[static_cast<std::size_t>(index)];
     }
-    const bool rectangle = drawing.kind == core::FootprintGraphic::Kind::Polygon;
+    const std::optional<core::Ellipse> ellipse = drawing.kind == core::FootprintGraphic::Kind::Polygon ? core::ellipseOf(drawing.points) : std::nullopt;
+    const bool rectangle = drawing.kind == core::FootprintGraphic::Kind::Polygon && !ellipse;
+    if (ellipse) drawing.a = ellipse->centre, drawing.b = {}, drawing.radius = static_cast<core::Coord>(std::llround(ellipse->along));
     if (rectangle && drawing.points.size() >= 3) {
         // A polygon is shown by the box around it; one that is no rectangle keeps its corners unless the box is changed.
         drawing.a = drawing.b = drawing.points.front();
@@ -7573,9 +7630,9 @@ void MainWindow::editBoardDrawing(int index, core::Point at) {
     auto* form = new QFormLayout(&dialog);
     auto* kind = new QComboBox(&dialog);
     kind->setObjectName(QStringLiteral("kind"));
-    kind->addItems({tr("Text"), tr("Line"), tr("Rectangle"), tr("Circle"), tr("Arc")});
+    kind->addItems({tr("Text"), tr("Line"), tr("Rectangle"), tr("Circle"), tr("Arc"), tr("Ellipse")});
     const bool arc = drawing.kind == core::FootprintGraphic::Kind::Arc;
-    kind->setCurrentIndex(drawing.kind == core::FootprintGraphic::Kind::Text ? 0 : drawing.kind == core::FootprintGraphic::Kind::Line ? 1 : rectangle ? 2 : arc ? 4 : 3);
+    kind->setCurrentIndex(drawing.kind == core::FootprintGraphic::Kind::Text ? 0 : drawing.kind == core::FootprintGraphic::Kind::Line ? 1 : rectangle ? 2 : arc ? 4 : ellipse ? 5 : 3);
     // An arc is kept by its ends and its bow; here it is shown by its ends and its radius.
     core::Point arcMiddleWas;
     core::Coord arcRadiusWas = 0;
@@ -7656,6 +7713,26 @@ void MainWindow::editBoardDrawing(int index, core::Point at) {
     form->addRow(tr("X (end, opposite corner)"), x2);
     form->addRow(tr("Y (end, opposite corner)"), y2);
     form->addRow(tr("Radius"), radius);
+    // Of an ellipse: its other radius, how it is turned, and what part of it is drawn.
+    QDoubleSpinBox* across = number("across", ellipse ? static_cast<core::Coord>(std::llround(ellipse->across)) : drawing.radius / 2, 0.01);
+    const auto degrees = [&](const char* name, double value) {
+        auto* box = new QDoubleSpinBox(&dialog);
+        box->setObjectName(QString::fromLatin1(name));
+        box->setRange(-360, 360);
+        box->setDecimals(3);
+        box->setSuffix(QStringLiteral(" \u00b0"));
+        box->setValue(value);
+        return box;
+    };
+    QDoubleSpinBox* turned = degrees("turned", ellipse ? ellipse->angle : 0);
+    QDoubleSpinBox* from = degrees("from", 0);
+    QDoubleSpinBox* to = degrees("to", 360);
+    form->addRow(tr("Other radius"), across);
+    form->addRow(tr("Ellipse turned by"), turned);
+    form->addRow(tr("Drawn from"), from);
+    form->addRow(tr("Drawn to"), to);
+    from->setToolTip(tr("Counted from the end of the first radius, against the clock. A part of an ellipse becomes a group of arcs."));
+    to->setToolTip(from->toolTip());
     form->addRow(tr("Line width"), width);
     // Only the rows the chosen kind uses can be filled in.
     const auto show = [&] {
@@ -7663,7 +7740,8 @@ void MainWindow::editBoardDrawing(int index, core::Point at) {
         for (QWidget* field : {static_cast<QWidget*>(text), static_cast<QWidget*>(size), static_cast<QWidget*>(rotation), static_cast<QWidget*>(align), static_cast<QWidget*>(valign), static_cast<QWidget*>(mirrored), static_cast<QWidget*>(font)}) field->setEnabled(chosen == 0);
         x2->setEnabled(chosen == 1 || chosen == 2 || chosen == 4);
         y2->setEnabled(chosen == 1 || chosen == 2 || chosen == 4);
-        radius->setEnabled(chosen == 3 || chosen == 4);
+        radius->setEnabled(chosen >= 3);
+        for (QWidget* field : {across, turned, from, to}) field->setEnabled(chosen == 5);
     };
     connect(kind, &QComboBox::currentIndexChanged, &dialog, show);
     show();
@@ -7722,6 +7800,30 @@ void MainWindow::editBoardDrawing(int index, core::Point at) {
         made.radius = static_cast<core::Coord>(std::llround(bowWas < 0 ? -bow : bow));
         if (arc && a == drawing.a && b == drawing.b && fromMm(radius->value()) == arcRadiusWas) made.radius = bowWas;  // untouched: exactly as it was
         if (made.radius == 0) return;
+    } else if (chosen == 5) {
+        const core::Ellipse wanted{a, static_cast<double>(fromMm(radius->value())), static_cast<double>(fromMm(across->value())), turned->value()};
+        const double sweep = to->value() - from->value();
+        made.a = made.b = {}, made.radius = 0;
+        if (std::abs(std::remainder(sweep, 360)) > 1e-6) {
+            // A part of it: arcs in one group, in place of what was there.
+            std::vector<core::FootprintGraphic> arcs;
+            for (const core::EllipsePiece& piece : core::ellipseArcs(wanted, from->value(), to->value())) {
+                core::FootprintGraphic one = made;
+                one.points.clear(), one.filled = false;
+                one.kind = piece.bow == 0 ? core::FootprintGraphic::Kind::Line : core::FootprintGraphic::Kind::Arc;
+                one.a = piece.a, one.b = piece.b, one.radius = piece.bow;
+                arcs.push_back(one);
+            }
+            m_session.checkpoint();
+            if (!fresh) board.drawings.erase(board.drawings.begin() + index);
+            board.addGroupedDrawings(arcs);
+            m_view->select({BoardView::Selection::Kind::Drawing, static_cast<int>(board.drawings.size()) - 1});
+            m_session.notify();
+            return;
+        }
+        made.kind = core::FootprintGraphic::Kind::Polygon;
+        const bool untouched = ellipse && a == ellipse->centre && std::abs(wanted.along - ellipse->along) < 100 && std::abs(wanted.across - ellipse->across) < 100 && std::abs(wanted.angle - ellipse->angle) < 0.001;
+        if (!untouched) made.points = core::ellipseOutline(wanted);
     } else {
         made.kind = core::FootprintGraphic::Kind::Circle;
         made.a = a;
@@ -8758,6 +8860,7 @@ void MainWindow::buildSchematicTools(QToolBar* bar) {
     tool("sch-line", tr("Line (no part of the circuit)"), SchematicView::Tool::Line);
     tool("sch-rect", tr("Frame (no part of the circuit)"), SchematicView::Tool::Rect);
     tool("sch-circle", tr("Circle (no part of the circuit)"), SchematicView::Tool::Circle);
+    tool("sch-ellipse", tr("Ellipse (no part of the circuit)"), SchematicView::Tool::Ellipse);
     tool("sch-arc", tr("Arc (no part of the circuit)"), SchematicView::Tool::Arc);
     tool("sch-polygon", tr("Polygon (no part of the circuit)"), SchematicView::Tool::Polygon);
     bar->addSeparator();
@@ -9459,7 +9562,7 @@ void MainWindow::findOnBoard() {
         for (int index : drawings) {
             const core::FootprintGraphic& drawing = m_session.board.drawings[static_cast<std::size_t>(index)];
             const QString kind = drawing.kind == core::FootprintGraphic::Kind::Line ? tr("Line") : drawing.kind == core::FootprintGraphic::Kind::Arc ? tr("Arc")
-                               : drawing.kind == core::FootprintGraphic::Kind::Circle ? tr("Circle") : tr("Polygon");
+                               : drawing.kind == core::FootprintGraphic::Kind::Circle ? tr("Circle") : core::ellipseOf(drawing.points) ? tr("Ellipse") : tr("Polygon");
             auto* row = new QTreeWidgetItem(results, {kind, tr("drawing"), QString::fromStdString(core::drawLayerName(drawing.layer, drawing.back)),
                                                       drawing.back ? tr("Back") : tr("Front")});
             row->setData(0, Qt::UserRole + 2, index + 1);

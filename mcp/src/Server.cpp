@@ -25,6 +25,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "ctrleda/core/Ellipse.h"
 #include "ctrleda/core/BoardShape.h"
 #include "ctrleda/core/PowerFlow.h"
 #include "ctrleda/core/Logo.h"
@@ -1489,12 +1490,12 @@ struct Server::Impl {
                 return result;
             }});
 
-        add("board_outline_set", {"Give the board another outline: a rectangle (corners rounded if asked), a circle, or any polygon. Parts and "
+        add("board_outline_set", {"Give the board another outline: a rectangle (corners rounded if asked), a circle, an ellipse, or any polygon. Parts and "
                                   "tracks stay where they are. With cutout=true the shape is an opening cut out of the board instead.",
-            {{"shape", choice("What it is", {"rectangle", "circle", "polygon"})},
-             {"x", num("Rectangle: its left edge, mm. Circle: its centre. Default 0, for a circle its radius.")},
+            {{"shape", choice("What it is", {"rectangle", "circle", "ellipse", "polygon"})},
+             {"x", num("Rectangle: its left edge, mm. Circle, ellipse: its centre. Default 0, for a circle its radius.")},
              {"y", num("Rectangle: its lower edge, mm. Circle: its centre. Default 0, for a circle its radius.")},
-             {"width", num("Rectangle: width in mm")}, {"height", num("Rectangle: height in mm")},
+             {"width", num("Rectangle, ellipse: width in mm")}, {"height", num("Rectangle, ellipse: height in mm")}, {"angle", num("Ellipse: degrees it is turned. Default 0.")},
              {"diameter", num("Circle: diameter in mm")}, {"corner_radius", num("Rectangle and polygon: radius of the corners in mm. Default 0.")},
              {"points", {{"type", "array"}, {"description", "Polygon: its corners [x, y] in mm"}, {"items", {{"type", "array"}, {"items", {{"type", "number"}}}}}}},
              {"cutout", boolean("An opening in the board instead of its outline. Default false.")}},
@@ -1504,6 +1505,9 @@ struct Server::Impl {
                 if (shape == "circle") {
                     const Coord radius = length(args, "diameter") / 2;
                     ring = circleOutline({args.contains("x") ? position(args, "x") : radius, args.contains("y") ? position(args, "y") : radius}, radius);
+                } else if (shape == "ellipse") {
+                    const Coord along = length(args, "width") / 2, across = length(args, "height") / 2;
+                    ring = ellipseOutline({{args.contains("x") ? position(args, "x") : along, args.contains("y") ? position(args, "y") : across}, static_cast<double>(along), static_cast<double>(across), number(args, "angle", 0)});
                 } else if (shape == "rectangle") {
                     const Point low{args.contains("x") ? position(args, "x") : 0, args.contains("y") ? position(args, "y") : 0};
                     ring = rectangleOutline(low, {low.x + length(args, "width"), low.y + length(args, "height")}, args.contains("corner_radius") ? fromMm(number(args, "corner_radius")) : 0);
@@ -2553,12 +2557,13 @@ struct Server::Impl {
              {"graphics", {{"type", "array"},
                            {"description", "Drawings on the other layers, in mm: silkscreen outline, fabrication outline, courtyard, texts. "
                                            "Each has a layer (F.SilkS, F.Fab, F.CrtYd, B.SilkS...) and one of: line [x1, y1, x2, y2], "
-                                           "arc [x1, y1, x2, y2, xm, ym] (its ends and a point it passes), circle [x, y, radius], polygon [[x, y], ...], or text with at [x, y] and size. "
+                                           "arc [x1, y1, x2, y2, xm, ym] (its ends and a point it passes), circle [x, y, radius], ellipse [x, y, radius, other radius, degrees turned], polygon [[x, y], ...], or text with at [x, y] and size. "
                                            "A text of ${REFERENCE} or ${VALUE} shows the reference or value of the placed part."},
                            {"items", {{"type", "object"},
                                       {"properties", {{"layer", str("Layer name, for example F.SilkS")},
                                                       {"line", {{"type", "array"}, {"items", {{"type", "number"}}}}},
                                                       {"circle", {{"type", "array"}, {"items", {{"type", "number"}}}}},
+                                                      {"ellipse", {{"type", "array"}, {"items", {{"type", "number"}}}}},
                                                       {"polygon", {{"type", "array"}, {"items", {{"type", "array"}, {"items", {{"type", "number"}}}}}}},
                                                       {"text", str("Text")},
                                                       {"at", {{"type", "array"}, {"items", {{"type", "number"}}}}},
@@ -2655,6 +2660,11 @@ struct Server::Impl {
                         } else if (entry.contains("polygon") && entry["polygon"].size() >= 3) {
                             g.kind = FootprintGraphic::Kind::Polygon;
                             for (const json& corner : entry["polygon"]) g.points.push_back(at(corner));
+                        } else if (entry.contains("ellipse") && entry["ellipse"].size() >= 4) {
+                            const json& e = entry["ellipse"];
+                            g.kind = FootprintGraphic::Kind::Polygon;
+                            g.points = ellipseOutline({at(e), static_cast<double>(fromMm(e[2].get<double>())), static_cast<double>(fromMm(e[3].get<double>())), e.size() > 4 ? e[4].get<double>() : 0.0});
+                            if (g.points.empty()) throw ParamError("Both radii of an ellipse must be more than 0");
                         } else if (entry.contains("text") && entry.contains("at")) {
                             g.kind = FootprintGraphic::Kind::Text;
                             g.text = entry["text"].get<std::string>();
@@ -2662,7 +2672,7 @@ struct Server::Impl {
                             g.size = fromMm(entry.value("size", 1.0));
                             g.rotation = entry.value("rotation", 0.0);
                         } else {
-                            throw ParamError("A drawing needs a line, an arc, a circle, a polygon or a text with 'at'");
+                            throw ParamError("A drawing needs a line, an arc, a circle, an ellipse, a polygon or a text with 'at'");
                         }
                         footprint.graphics.push_back(g);
                     }
@@ -3991,7 +4001,7 @@ struct Server::Impl {
 
         add("drawing_add", {"Draw on the board itself, on a layer that is not copper: a text on the silkscreen, a line or a frame "
                             "on a user layer, a note for the factory. Not for copper: tracks and pours are copper.",
-            {{"kind", {{"type", "string"}, {"enum", {"text", "line", "arc", "rect", "circle", "polygon"}}}},
+            {{"kind", {{"type", "string"}, {"enum", {"text", "line", "arc", "rect", "circle", "ellipse", "polygon"}}}},
              {"layer", str("F.SilkS, B.SilkS, F.Fab, Dwgs.User, Cmts.User, Eco1.User ... Default F.SilkS.")},
              {"xm", num("arc: X of a point the arc passes between its start (x1, y1) and its end (x2, y2)")}, {"ym", num("arc: Y of it")},
              {"text", str("text: what to write")}, {"size", num("text: height of the letters in mm, default 1.5")},
@@ -4001,11 +4011,13 @@ struct Server::Impl {
              {"mirrored", boolean("text: written mirrored on its own side, so that it reads right through the board")},
              {"font", str("text: a font drawn as outlines - Sans, Sans Bold (they come with ctrlEDA), a font of the system by name (Arial) or "
                           "a path of a .ttf file - filled with strokes of a fine pen. Left out: the strokes of a pen (osifont).")},
-             {"x1", num("X of the text, of the start of a line, of one corner of a rect, of the middle of a circle")}, {"y1", num("Y of it")},
+             {"x1", num("X of the text, of the start of a line, of one corner of a rect, of the middle of a circle or an ellipse")}, {"y1", num("Y of it")},
              {"x2", num("X of the end of a line or of the opposite corner")}, {"y2", num("Y of it")},
-             {"radius", num("circle: its radius in mm")},
+             {"radius", num("circle: its radius in mm; ellipse: its radius along X before it is turned")},
+             {"radius2", num("ellipse: its other radius in mm")}, {"angle", num("ellipse: degrees it is turned, default 0")},
+             {"from", num("ellipse: only from this angle of it (degrees from the end of the first radius, against the clock) ...")}, {"to", num("ellipse: ... to this one: arcs in one group")},
              {"points", {{"type", "array"}, {"description", "polygon: its corners [[x, y], ...]"}}},
-             {"width", num("Width of the line in mm, default 0.15")}, {"filled", boolean("circle, polygon: filled")}},
+             {"width", num("Width of the line in mm, default 0.15")}, {"filled", boolean("circle, ellipse, polygon: filled")}},
             {"kind"}, true, [this](const json& args) {
                 FootprintGraphic drawing;
                 const std::string kind = text(args, "kind");
@@ -4048,6 +4060,21 @@ struct Server::Impl {
                     drawing.kind = FootprintGraphic::Kind::Circle;
                     drawing.a = at("x1", "y1");
                     drawing.radius = length(args, "radius");
+                } else if (kind == "ellipse") {
+                    const Ellipse ellipse{at("x1", "y1"), static_cast<double>(length(args, "radius")), static_cast<double>(length(args, "radius2")), number(args, "angle", 0)};
+                    if (args.contains("from") || args.contains("to")) {
+                        std::vector<FootprintGraphic> arcs;
+                        for (const EllipsePiece& piece : ellipseArcs(ellipse, number(args, "from", 0), number(args, "to", 360))) {
+                            FootprintGraphic one = drawing;
+                            one.kind = piece.bow == 0 ? FootprintGraphic::Kind::Line : FootprintGraphic::Kind::Arc;
+                            one.a = piece.a, one.b = piece.b, one.radius = piece.bow, one.filled = false;
+                            arcs.push_back(one);
+                        }
+                        board.addGroupedDrawings(arcs);
+                        return json{{"index", board.drawings.size() - arcs.size()}, {"arcs", arcs.size()}, {"drawings", board.drawings.size()}};
+                    }
+                    drawing.kind = FootprintGraphic::Kind::Polygon;
+                    drawing.points = ellipseOutline(ellipse);
                 } else if (kind == "polygon") {
                     drawing.kind = FootprintGraphic::Kind::Polygon;
                     if (!args.contains("points") || !args["points"].is_array() || args["points"].size() < 3) throw ToolError("A polygon needs 'points' with at least three corners");
@@ -4056,7 +4083,7 @@ struct Server::Impl {
                         drawing.points.push_back({fromMm(p[0].get<double>()), fromMm(p[1].get<double>())});
                     }
                 } else {
-                    throw ToolError("'kind' is text, line, arc, rect, circle or polygon");
+                    throw ToolError("'kind' is text, line, arc, rect, circle, ellipse or polygon");
                 }
                 board.drawings.push_back(drawing);
                 if (drawing.layer == DrawLayer::Edge) {
@@ -4102,7 +4129,7 @@ struct Server::Impl {
                 const FootprintGraphic& drawing = board.drawings[i];
                 json entry = {{"index", i}, {"layer", drawLayerName(drawing.layer, drawing.back)},
                               {"kind", drawing.kind == FootprintGraphic::Kind::Text ? "text" : drawing.kind == FootprintGraphic::Kind::Line ? "line"
-                                       : drawing.kind == FootprintGraphic::Kind::Arc ? "arc" : drawing.kind == FootprintGraphic::Kind::Circle ? "circle" : "polygon"}};
+                                       : drawing.kind == FootprintGraphic::Kind::Arc ? "arc" : drawing.kind == FootprintGraphic::Kind::Circle ? "circle" : ellipseOf(drawing.points) ? "ellipse" : "polygon"}};
                 if (drawing.kind == FootprintGraphic::Kind::Arc) {
                     entry["to"] = mmPoint(drawing.b);
                     Point centre;
@@ -6263,17 +6290,17 @@ struct Server::Impl {
                 return result;
             }});
 
-        add("sch_draw", {"Draw on the sheet something that is no part of the circuit: a line, a frame around a block, a circle.",
-            {{"kind", {{"type", "string"}, {"enum", {"line", "rect", "circle", "arc", "polygon"}}}},
+        add("sch_draw", {"Draw on the sheet something that is no part of the circuit: a line, a frame around a block, a circle, an ellipse.",
+            {{"kind", {{"type", "string"}, {"enum", {"line", "rect", "circle", "ellipse", "arc", "polygon"}}}},
              {"bow", num("arc: the height of the bow over the line from the start to the end in mm, positive to the left of that way")},
              {"points", {{"type", "array"}, {"description", "polygon: its corners [[x, y], ...] in mm, three at least; x1 and y1 are not needed"}}},
              {"stroke", {{"type", "string"}, {"enum", {"dashed", "solid", "dotted"}}, {"description", "How the line is drawn. Default dashed."}}},
              {"colour", str("Colour of the line as #rrggbb. Leave out for the colour of the notes.")},
              {"width", num("Width of the line in mm. Default 0.2.")},
-             {"filled", boolean("rect, circle, polygon: filled lightly. Default false.")},
+             {"filled", boolean("rect, circle, ellipse, polygon: filled lightly. Default false.")},
              {"x1", num("X of the start, of one corner or of the middle of the circle, in mm")}, {"y1", num("Y of it")},
              {"x2", num("X of the end or of the opposite corner (line, rect)")}, {"y2", num("Y of it")},
-             {"radius", num("Radius of the circle in mm")},
+             {"radius", num("Radius of the circle in mm; of an ellipse along X before it is turned")}, {"radius2", num("ellipse: its other radius in mm")}, {"angle", num("ellipse: degrees it is turned, default 0")},
              {"area", {{"type", "object"}, {"description", "rect, polygon: a rule area. {\"net_class\": of the nets in it, \"part_class\": class of its parts for rules with conditions, \"do_not_place\": true}"}}}},
             {"kind"}, true, [this](const json& args) {
                 const std::string kind = text(args, "kind");
@@ -6286,6 +6313,11 @@ struct Server::Impl {
                         if (!p.is_array() || p.size() != 2 || !p[0].is_number() || !p[1].is_number()) throw ToolError("Every corner must be [x, y]");
                         drawing.points.push_back(schPoint(p[0].get<double>(), p[1].get<double>()));
                     }
+                    drawing.a = drawing.points.front();
+                } else if (kind == "ellipse") {
+                    drawing.kind = SymbolGraphic::Kind::Polygon;
+                    drawing.points = ellipseOutline({drawing.a, static_cast<double>(length(args, "radius")), static_cast<double>(length(args, "radius2")), number(args, "angle", 0)});
+                    if (drawing.points.empty()) throw ParamError("'radius' and 'radius2' must be more than 0");
                     drawing.a = drawing.points.front();
                 } else if (kind == "circle") {
                     drawing.kind = SymbolGraphic::Kind::Circle;
@@ -6301,13 +6333,13 @@ struct Server::Impl {
                     drawing.radius = fromMm(number(args, "bow"));
                     if (drawing.a == drawing.b || drawing.radius == 0) throw ToolError("An arc needs two different ends and a bow other than 0");
                 } else {
-                    throw ParamError("'kind' must be line, rect, circle, arc or polygon");
+                    throw ParamError("'kind' must be line, rect, circle, ellipse, arc or polygon");
                 }
                 const std::string stroke = text(args, "stroke", "dashed");
                 if (stroke != "dashed" && stroke != "solid" && stroke != "dotted") throw ParamError("'stroke' must be dashed, solid or dotted");
                 drawing.stroke = stroke == "solid" ? SymbolGraphic::Stroke::Solid : stroke == "dotted" ? SymbolGraphic::Stroke::Dotted : SymbolGraphic::Stroke::Default;
                 if (args.contains("width")) drawing.width = fromMm(number(args, "width"));
-                drawing.filled = args.value("filled", false) && (kind == "rect" || kind == "circle" || kind == "polygon");
+                drawing.filled = args.value("filled", false) && (kind == "rect" || kind == "circle" || kind == "ellipse" || kind == "polygon");
                 if (args.contains("colour")) {
                     drawing.colour = text(args, "colour");
                     const bool hex = drawing.colour.size() == 7 && drawing.colour[0] == '#' && drawing.colour.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos;

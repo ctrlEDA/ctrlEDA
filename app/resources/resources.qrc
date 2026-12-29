@@ -54,6 +54,7 @@
     <file alias="sch-line.svg">icons/sch-line.svg</file>
     <file alias="sch-busentry.svg">icons/sch-busentry.svg</file>
     <file alias="sch-circle.svg">icons/sch-circle.svg</file>
+    <file alias="sch-ellipse.svg">icons/sch-ellipse.svg</file>
     <file alias="sch-arc.svg">icons/sch-arc.svg</file>
     <file alias="sch-polygon.svg">icons/sch-polygon.svg</file>
     <file alias="sch-rect.svg">icons/sch-rect.svg</file>

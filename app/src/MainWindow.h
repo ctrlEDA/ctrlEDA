@@ -412,6 +412,8 @@ private:
     // The unit lengths are shown in at the cursor: "mm", "mil" or "in". Files and rules stay in millimetres.
     QString m_units = QStringLiteral("mm");
     QString positionText(double xMm, double yMm) const;
+    QString polarText(double xMm, double yMm) const;   // from the grid origin of the board
+    bool m_polarPlace = false;
     QLabel* m_open = nullptr;
     QLabel* m_agent = nullptr;
 };

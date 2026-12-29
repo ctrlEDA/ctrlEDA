@@ -1,6 +1,7 @@
 #include "SchematicView.h"
 
 #include "ctrleda/io/BoardFile.h"
+#include "ctrleda/core/Ellipse.h"
 #include "ctrleda/core/SchEdit.h"
 
 #include <algorithm>
@@ -344,6 +345,7 @@ void SchematicView::setTool(Tool tool) {
               : tool == Tool::Image     ? tr("Picture: click where its lower left corner goes, then choose the file.")
               : tool == Tool::Table     ? tr("Table: click where its upper left corner goes.")
               : tool == Tool::Line      ? tr("Line: click the start, then each corner; a double-click or Esc ends it. It is no part of the circuit.")
+              : tool == Tool::Ellipse   ? tr("Ellipse: click the middle, then a corner of the box around it. It is no part of the circuit.")
               : tool == Tool::Circle    ? tr("Circle: click the middle, then a point on the circle. It is no part of the circuit.")
               : tool == Tool::Arc       ? tr("Arc: click the start, the end, then a point the arc goes through. It is no part of the circuit.")
               : tool == Tool::Rect      ? tr("Frame: click one corner, then the opposite one. It is no part of the circuit.")
@@ -1704,6 +1706,23 @@ void SchematicView::mousePressEvent(QMouseEvent* event) {
             m_drawFrom = point;
             update();
             return;
+        case Tool::Ellipse:
+            // Two clicks: the middle and a corner of the box around it.
+            if (!m_drawing) {
+                m_drawing = true;
+                m_drawFrom = point;
+            } else if (point.x != m_drawFrom.x && point.y != m_drawFrom.y) {
+                m_session.checkpoint();
+                SymbolGraphic ellipse;
+                ellipse.kind = SymbolGraphic::Kind::Polygon;
+                ellipse.points = ellipseOutline({m_drawFrom, std::abs(static_cast<double>(point.x - m_drawFrom.x)), std::abs(static_cast<double>(point.y - m_drawFrom.y)), 0});
+                ellipse.a = ellipse.points.front();
+                sheet().drawings.push_back(ellipse);
+                m_drawing = false;
+                finishEdit();
+            }
+            update();
+            return;
         case Tool::Circle:
             // Two clicks: the middle and a point on the circle.
             if (!m_drawing) {
@@ -2763,6 +2782,9 @@ void SchematicView::paintEvent(QPaintEvent*) {
             for (Point corner : m_corners) shape << toScreen(corner);
             shape << toScreen(m_cursor);
             painter.drawPolyline(shape);
+        } else if (m_tool == Tool::Ellipse) {
+            const QPointF middle = toScreen(m_drawFrom), corner = toScreen(m_cursor);
+            painter.drawEllipse(middle, std::abs(corner.x() - middle.x()), std::abs(corner.y() - middle.y()));
         } else if (m_tool == Tool::Circle) {
             const QPointF middle = toScreen(m_drawFrom), on = toScreen(m_cursor);
             const double radius = std::hypot(on.x() - middle.x(), on.y() - middle.y());

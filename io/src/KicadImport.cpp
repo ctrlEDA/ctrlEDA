@@ -4,6 +4,7 @@
 #include "ctrleda/core/SchCheck.h"
 #include "ctrleda/core/Directives.h"
 
+#include "ctrleda/core/Ellipse.h"
 #include "ctrleda/core/PinSwap.h"
 #include "ctrleda/core/Teardrops.h"
 #include "ctrleda/core/Checked.h"
@@ -90,10 +91,76 @@ public:
         if (m_at >= m_text.size() || m_text[m_at] != '(') {
             throw std::runtime_error(std::string("This is not a KiCad ") + what);
         }
-        return list(what);
+        Node root = list(what);
+        if (m_text.find("ellipse") != std::string::npos) plainEllipses(root, root.head() == "kicad_symbol_lib");
+        return root;
     }
 
 private:
+    // The ellipses of KiCad 11 as polygons and arcs, which everything here reads. The Y of a symbol points up in the file,
+    // yet its angles are those of a sheet, whose Y points down.
+    static void plainEllipses(Node& node, bool symbol) {
+        for (std::size_t i = 0; i < node.items.size(); ++i) {
+            Node& item = node.items[i];
+            if (!item.isList) continue;
+            const std::string kind = item.head(), front = kind.rfind("gr_", 0) == 0 ? "gr_" : kind.rfind("fp_", 0) == 0 ? "fp_" : "", shape = kind.substr(front.size());
+            if (shape != "ellipse" && shape != "ellipse_arc") {
+                plainEllipses(item, symbol || kind == "lib_symbols");
+                continue;
+            }
+            const auto value = [&](const char* key) { const Node* there = item.child(key); return there ? there->number(0) : 0.0; };
+            const Node* centre = item.child("center");
+            if (!centre) continue;
+            core::Ellipse ellipse{{}, value("major_radius") * 1e6, value("minor_radius") * 1e6, value("rotation_angle")};
+            const double cx = centre->number(0), cy = centre->number(1);
+            const auto word = [](const std::string& text) { Node made; made.text = text; return made; };
+            const auto placed = [&](const char* key, Point p) {
+                Node made;
+                made.isList = true;
+                made.items = {word(key), word(exact(cx + static_cast<double>(p.x) / 1e6)), word(exact(cy + (symbol ? -1 : 1) * static_cast<double>(p.y) / 1e6))};
+                return made;
+            };
+            // What the shape says beside its form: its line, fill, layer, net, number.
+            std::vector<Node> rest;
+            static const std::set<std::string> form = {"center", "major_radius", "minor_radius", "rotation_angle", "start_angle", "end_angle"};
+            for (std::size_t k = 1; k < item.items.size(); ++k) if (!item.items[k].isList || !form.count(item.items[k].head())) rest.push_back(item.items[k]);
+            std::vector<Node> made;
+            if (shape == "ellipse") {
+                std::vector<Point> ring = core::ellipseOutline(ellipse);
+                if (ring.empty()) continue;
+                if (front.empty()) ring.push_back(ring.front());   // a closed polyline
+                Node points, polygon;
+                points.isList = polygon.isList = true;
+                points.items.push_back(word("pts"));
+                for (Point p : ring) points.items.push_back(placed("xy", p));
+                polygon.items = {word(front.empty() ? "polyline" : front + "poly"), points};
+                polygon.items.insert(polygon.items.end(), rest.begin(), rest.end());
+                if (!item.child("fill") && !front.empty()) {
+                    Node none;
+                    none.isList = true, none.items = {word("fill"), word("no")};
+                    polygon.items.push_back(none);
+                }
+                made.push_back(std::move(polygon));
+            } else {
+                for (const core::EllipsePiece& piece : core::ellipseArcs(ellipse, value("start_angle"), value("end_angle"))) {
+                    Node arc;
+                    arc.isList = true;
+                    arc.items = {word(front + "arc"), placed("start", piece.a), placed("mid", piece.middle), placed("end", piece.b)};
+                    arc.items.insert(arc.items.end(), rest.begin(), rest.end());
+                    made.push_back(std::move(arc));
+                }
+            }
+            node.items.erase(node.items.begin() + static_cast<std::ptrdiff_t>(i));
+            node.items.insert(node.items.begin() + static_cast<std::ptrdiff_t>(i), made.begin(), made.end());
+            i += made.size() - 1;
+        }
+    }
+    static std::string exact(double value) {
+        char text[40];
+        std::snprintf(text, sizeof text, "%.6f", value);
+        return text;
+    }
+
     int m_depth = 0;
     void skipSpace() {
         while (m_at < m_text.size() && std::isspace(static_cast<unsigned char>(m_text[m_at]))) {
