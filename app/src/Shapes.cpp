@@ -492,7 +492,7 @@ QString addEdgeConnector(QWidget* parent, ctrleda::mcp::Session& session) {
     type->addItems({QStringLiteral("PCI Express x1"), QStringLiteral("PCI Express x4"), QStringLiteral("PCI Express x8"), QStringLiteral("PCI Express x16"), tr("Own")});
     // Those on the board or in the library that were made before can be taken again.
     std::vector<EdgeConnector> had;
-    for (const auto& [name, part] : session.library) {
+    for (const auto& [name, part, pads] : session.library.heads()) {
         EdgeConnector one;
         if (!edgeConnectorOf(part, one) || name.rfind("PCIe_x", 0) == 0) continue;
         if (const auto symbol = session.symbols.find(name); symbol != session.symbols.end()) {

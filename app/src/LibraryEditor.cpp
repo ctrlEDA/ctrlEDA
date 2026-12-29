@@ -980,13 +980,13 @@ void LibraryEditor::refreshList() {
         entries.insert(own ? std::find_if(entries.begin(), entries.end(), [](const Entry& entry) { return !entry.own; }) : entries.end(), {name, own});
     };
     if (m_kind == Kind::Footprint) {
-        for (const auto& [name, part] : m_session.library) {
+        for (const auto& [name, part, pads] : m_session.library.heads()) {
             if (!m_modelsOnly || ctrleda::core::hasModel(part)) {
                 list(name, ctrleda::core::footprintCategory(part), m_session.libraryOfFootprint(name), m_session.ownFootprints.count(name) > 0);
             }
         }
     } else {
-        for (const auto& [name, part] : m_session.symbols) {
+        for (const auto& [name, part, pins] : m_session.symbols.heads()) {
             list(name, ctrleda::core::symbolCategory(part), m_session.libraryOfSymbol(name), m_session.ownSymbols.count(name) > 0);
         }
     }
@@ -1084,7 +1084,7 @@ QString LibraryEditor::chooseFootprint(const QString& current) {
         tree->clear();
         std::map<std::string, QTreeWidgetItem*> groups;
         int shown = 0;
-        for (const auto& [name, part] : m_session.library) {
+        for (const auto& [name, part, pads] : m_session.library.heads()) {
             const std::string category = ctrleda::core::footprintCategory(part);
             const QString lower = QString::fromStdString(name + " " + category).toLower();
             if (!std::all_of(words.begin(), words.end(), [&](const QString& word) { return lower.contains(word); }) || ++shown > kListLimit) {
@@ -1095,7 +1095,7 @@ QString LibraryEditor::chooseFootprint(const QString& current) {
                 group = new QTreeWidgetItem(tree, {tr(category.c_str())});
                 group->setFlags(Qt::ItemIsEnabled);
             }
-            auto* item = new QTreeWidgetItem(group, {QString::fromStdString(name), QString::number(part.pads.size()),
+            auto* item = new QTreeWidgetItem(group, {QString::fromStdString(name), QString::number(pads),
                                                      ctrleda::core::hasModel(part) ? tr("yes") : QString()});
             item->setData(0, Qt::UserRole, QString::fromStdString(name));
             if (QString::fromStdString(name) == current) {
@@ -2893,14 +2893,14 @@ bool LibraryEditor::moveToCategory(const QString& name, const QString& category,
         const auto found = m_session.library.find(key);
         if (found == m_session.library.end()) return fail(tr("Not found: %1").arg(name));
         if (ctrleda::core::footprintCategory(found->second) == where) return true;
-        found->second.fields["category"] = where;
+        m_session.library[key].fields["category"] = where;
         m_session.ownFootprints.insert(key);
         if (m_footprint.name == key) m_footprint.fields["category"] = where;
     } else {
         const auto found = m_session.symbols.find(key);
         if (found == m_session.symbols.end()) return fail(tr("Not found: %1").arg(name));
         if (ctrleda::core::symbolCategory(found->second) == where) return true;
-        found->second.fields["category"] = where;
+        m_session.symbols[key].fields["category"] = where;
         m_session.ownSymbols.insert(key);
         if (m_symbol.name == key) m_symbol.fields["category"] = where;
     }

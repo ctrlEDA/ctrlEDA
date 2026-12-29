@@ -1,9 +1,11 @@
 #pragma once
 
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "ctrleda/core/Board.h"
+#include "ctrleda/core/Shelf.h"
 
 namespace ctrleda::io {
 
@@ -27,6 +29,14 @@ std::vector<core::Footprint> readLibrary(const std::string& text);
 std::vector<core::SymbolDef> readLibrarySymbols(const std::string& text);
 // Both at once: the file is read through a single time, which matters for a library of many megabytes.
 void readLibraryParts(const std::string& text, std::vector<core::Footprint>& footprints, std::vector<core::SymbolDef>& symbols);
+// The parts of a library file found but not read: each is read when it is used first, from the text, which is kept.
+// A file that holds 3D models itself or is not written a part to a line is read whole at once. Throws
+// std::runtime_error when the file is damaged.
+struct LibraryIndex {
+    std::vector<std::shared_ptr<core::ShelfPart<core::Footprint>>> footprints;
+    std::vector<std::shared_ptr<core::ShelfPart<core::SymbolDef>>> symbols;
+};
+LibraryIndex indexLibrary(std::string text);
 
 // A .ctrlframe file: a frame of a schematic sheet (border and title block), to
 // keep and to pass on.

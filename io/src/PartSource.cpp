@@ -295,7 +295,7 @@ std::string sourceAddress(const PartSource& source, const std::string& what) {
     return address + what;
 }
 
-std::vector<core::SymbolDef> partsForLibrary(const std::vector<SourcePart>& parts, const std::map<std::string, core::SymbolDef>& symbols, std::vector<std::string>* notes) {
+std::vector<core::SymbolDef> partsForLibrary(const std::vector<SourcePart>& parts, const core::Symbols& symbols, std::vector<std::string>* notes) {
     std::vector<core::SymbolDef> made;
     std::map<std::string, int> names, missing;
     int nameless = 0;

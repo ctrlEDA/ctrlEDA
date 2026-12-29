@@ -401,7 +401,7 @@ std::vector<Session::LibraryFile> Session::readLibraryFolder(const std::string& 
             try {
                 LibraryFile file;
                 file.name = path.stem().string();
-                io::readLibraryParts(io::readTextFile(path.string()), file.footprints, file.symbols);
+                file.parts = io::indexLibrary(io::readTextFile(path.string()));
                 // The 3D models of the library are in a file of the same name beside it.
                 fs::path models = path;
                 models.replace_extension(".ctrlmodels");
@@ -429,13 +429,13 @@ std::vector<Session::LibraryFile> Session::readLibraryFolder(const std::string& 
 
 int Session::addLibraries(std::vector<LibraryFile>&& files) {
     for (LibraryFile& file : files) {
-        for (Footprint& footprint : file.footprints) {
-            footprintLibrary[footprint.name] = file.name;
-            library[footprint.name] = std::move(footprint);
+        for (auto& footprint : file.parts.footprints) {
+            footprintLibrary[footprint->name()] = file.name;
+            library.put(std::move(footprint));
         }
-        for (SymbolDef& symbol : file.symbols) {
-            symbolLibrary[symbol.name] = file.name;
-            symbols[symbol.name] = std::move(symbol);
+        for (auto& symbol : file.parts.symbols) {
+            symbolLibrary[symbol->name()] = file.name;
+            symbols.put(std::move(symbol));
         }
         if (file.models) {
             modelFiles.push_back(file.models);
@@ -514,13 +514,13 @@ const SymbolDef* Session::symbolFor(const Footprint& footprint) const {
         return colon == std::string::npos ? name : name.substr(colon + 1);
     };
     // 1. A symbol whose parts get this footprint; the user's own before those of the libraries.
-    const SymbolDef* named = nullptr;
-    for (const auto& [name, symbol] : symbols) {
+    const std::string* named = nullptr;
+    for (const auto& [name, symbol, pins] : symbols.heads()) {
         if (symbol.footprint.empty() || bare(symbol.footprint) != footprint.name) continue;
-        if (ownSymbols.count(name)) return &symbol;
-        if (!named) named = &symbol;
+        if (ownSymbols.count(name)) return &symbols.at(name);
+        if (!named) named = &name;
     }
-    if (named) return named;
+    if (named) return &symbols.at(*named);
     // 2. A symbol of the same name, as a module often is (ESP32-C6-MINI-1).
     if (const auto same = symbols.find(footprint.name); same != symbols.end()) return &same->second;
     // 3. The plain symbol of its kind, by how footprints are named, if the pins and the pads agree.
@@ -808,14 +808,14 @@ int Session::modelsOfLikePackages() {
         return !footprint.model && footprint.pads.size() >= 2 && (waited.empty() || waited.count(footprint.name)) && !modelComing(footprint.modelName, footprint.name);
     };
     if (std::none_of(board.footprints.begin(), board.footprints.end(), wanted)) return 0;
-    std::multimap<std::string, const Footprint*> known;
-    for (const auto& [name, footprint] : library) {
+    std::multimap<std::string, std::string> known;
+    for (const auto& [name, footprint, pads] : library.heads()) {
         if (!footprint.model && footprint.modelName.empty()) continue;
         const std::string size = chipSize(name, name);
         std::set<std::string> keys{lettersOf(name), lettersOf(modelStem(footprint.modelName))};
         if (!size.empty()) keys.insert("chip " + size);
         for (const std::string& key : keys) {
-            if (!key.empty()) known.emplace(key, &footprint);
+            if (!key.empty()) known.emplace(key, name);
         }
     }
     int given = 0;
@@ -827,7 +827,7 @@ int Session::modelsOfLikePackages() {
             if (key.empty()) continue;
             const auto [from, to] = known.equal_range(key);
             for (auto it = from; it != to && !footprint.model; ++it) {
-                const Footprint& like = *it->second;
+                const Footprint& like = library.at(it->second);
                 if (like.pads.size() != footprint.pads.size()) continue;
                 const PadFit fit = padFit(like, footprint, 400000);
                 if (fit.turn < 0) continue;
@@ -979,8 +979,8 @@ struct Server::Impl {
         sheetPath.clear();  // the sheet is gone, for example after an undo
         return board.schematic;
     }
-    std::map<std::string, Footprint>& library;
-    std::map<std::string, SymbolDef>& symbols;
+    Footprints& library;
+    Symbols& symbols;
     std::map<std::string, Tool> tools;
     std::vector<std::string> toolOrder;
 
@@ -2869,7 +2869,7 @@ struct Server::Impl {
                 std::size_t total = 0;
                 const std::string category = text(args, "category", "");
                 const bool withModel = args.value("with_model", false);
-                for (const auto& [name, footprint] : library) {
+                for (const auto& [name, footprint, padCount] : library.heads()) {
                     if (!containsWords(lowerCase(name), filter) || (!category.empty() && footprintCategory(footprint) != category) ||
                         (withModel && !hasModel(footprint))) {
                         continue;
@@ -2878,7 +2878,7 @@ struct Server::Impl {
                         continue;
                     }
                     json pads = json::array();
-                    for (const Pad& pad : footprint.pads) {
+                    for (const Pad& pad : library.at(name).pads) {
                         pads.push_back({{"name", pad.name}, {"at", mmPoint(pad.offset)},
                                         {"size", json::array({toMm(pad.width), toMm(pad.height)})},
                                         {"through_hole", pad.type != PadType::Smd}});
@@ -2899,11 +2899,11 @@ struct Server::Impl {
                                    "with library_list and symbol_list; set a part's own with the field \"category\".",
             json::object(), {}, false, [this](const json&) {
                 std::map<std::string, int> parts, footprints, models, libraries;
-                for (const auto& [name, symbol] : symbols) {
+                for (const auto& [name, symbol, pins] : symbols.heads()) {
                     ++parts[symbolCategory(symbol)];
                     ++libraries[session.libraryOfSymbol(name)];
                 }
-                for (const auto& [name, footprint] : library) {
+                for (const auto& [name, footprint, pads] : library.heads()) {
                     ++footprints[footprintCategory(footprint)];
                     ++libraries[session.libraryOfFootprint(name)];
                     if (hasModel(footprint)) {
@@ -5477,7 +5477,7 @@ struct Server::Impl {
                 const std::size_t limit = static_cast<std::size_t>(std::max(1.0, number(args, "limit", 100)));
                 json result = json::array();
                 std::size_t total = 0;
-                for (const auto& [name, symbol] : symbols) {
+                for (const auto& [name, symbol, pinCount] : symbols.heads()) {
                     // Every word of the filter must be in the name or in a field.
                     std::string haystack = lowerCase(name);
                     for (const auto& [key, value] : symbol.fields) {
@@ -5488,7 +5488,8 @@ struct Server::Impl {
                         continue;
                     }
                     json pins = json::array();
-                    for (const SymbolPin& pin : symbol.pins) {
+                    const bool counted = filter.empty() && pinCount > 40;
+                    if (!counted) for (const SymbolPin& pin : symbols.at(name).pins) {
                         pins.push_back({{"number", pin.number}, {"name", pin.name}, {"at", mmPoint(pin.at)}});
                         if (pin.type != PinType::Unspecified) {
                             pins.back()["type"] = pinTypeName(pin.type);
@@ -5497,7 +5498,7 @@ struct Server::Impl {
                     json entry = {{"name", name}, {"prefix", symbol.prefix}, {"footprint", symbol.footprint},
                                   {"category", symbolCategory(symbol)}, {"library", session.libraryOfSymbol(name)},
                                   {"power", symbol.power}};
-                    if (filter.empty() && symbol.pins.size() > 40) entry["pin_count"] = symbol.pins.size();
+                    if (counted) entry["pin_count"] = pinCount;
                     else entry["pins"] = pins;
                     if (!symbol.fields.empty()) {
                         entry["fields"] = symbol.fields;

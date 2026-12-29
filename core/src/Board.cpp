@@ -2,6 +2,7 @@
 #include "ctrleda/core/Calc.h"
 #include "ctrleda/core/Copper.h"
 #include "ctrleda/core/Schematic.h"
+#include "ctrleda/core/Shelf.h"
 #include "ctrleda/core/OutlineFont.h"
 #include "ctrleda/core/StrokeFont.h"
 
@@ -16,6 +17,9 @@
 #include <functional>
 
 namespace ctrleda::core {
+
+std::size_t piecesOf(const Footprint& footprint) { return footprint.pads.size(); }
+std::size_t piecesOf(const SymbolDef& symbol) { return symbol.pins.size(); }
 
 Board::Board() { nets.push_back({}); }
 

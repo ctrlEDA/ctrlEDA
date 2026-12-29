@@ -7,13 +7,14 @@
 #include <vector>
 
 #include "ctrleda/core/Board.h"
+#include "ctrleda/core/Shelf.h"
 
 namespace ctrleda::core {
 
 // What the parts are compared with; either may be left out.
 struct SchLibrary {
-    const std::map<std::string, SymbolDef>* symbols = nullptr;
-    const std::map<std::string, Footprint>* footprints = nullptr;
+    const Symbols* symbols = nullptr;
+    const Footprints* footprints = nullptr;
 };
 // `pairs`: what pins that do not go together mean where it is not as usual (Rules::pinPairs).
 std::vector<SchProblem> furtherSchematicProblems(const Schematic& schematic, const SchLibrary& library = {}, const std::map<std::pair<std::string, std::string>, Severity>& pairs = {});

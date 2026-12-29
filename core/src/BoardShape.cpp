@@ -312,7 +312,7 @@ bool seatEnclosures(Board& board) {
     return any;
 }
 
-FittingsReport putFittings(Board& board, int footprint, const std::map<std::string, Footprint>& library) {
+FittingsReport putFittings(Board& board, int footprint, const Footprints& library) {
     FittingsReport report;
     if (footprint < 0 || footprint >= static_cast<int>(board.footprints.size())) return report;
     const Footprint box = board.footprints[static_cast<std::size_t>(footprint)];

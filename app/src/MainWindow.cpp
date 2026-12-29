@@ -7455,7 +7455,7 @@ void MainWindow::placeFootprint() {
     const auto fill = [&] {
         std::vector<PickRow> rows;
         rows.reserve(m_session.library.size());
-        for (const auto& [name, footprint] : m_session.library) {
+        for (const auto& [name, footprint, pads] : m_session.library.heads()) {
             PickRow row{QString::fromStdString(name), QString::fromStdString(footprint.value), core::footprintCategory(footprint),
                         QString::fromStdString(name + " " + footprint.value)};
             for (const auto& [key, content] : footprint.fields) row.text += ' ' + QString::fromStdString(content);
@@ -9275,7 +9275,7 @@ void MainWindow::placeSymbol() {
     const auto fill = [&] {
         std::vector<PickRow> rows;
         rows.reserve(m_session.symbols.size());
-        for (const auto& [name, symbol] : m_session.symbols) {
+        for (const auto& [name, symbol, pins] : m_session.symbols.heads()) {
             PickRow row{QString::fromStdString(name), QString::fromStdString(symbol.value), core::symbolCategory(symbol),
                         QString::fromStdString(name + " " + symbol.value + " " + symbol.footprint)};
             for (const auto& [key, content] : symbol.fields) row.text += ' ' + QString::fromStdString(content);
@@ -9880,7 +9880,7 @@ void MainWindow::fetchPartSources() {
     // Not in the tests, which bring their own libraries.
     if (m_partSourcesFetched || !settings.partSourcesAtStart || settings.partSources.isEmpty() || qEnvironmentVariableIsSet("CTRLEDA_LIBRARIES")) return;
     m_partSourcesFetched = true;
-    std::vector<std::pair<QString, std::map<std::string, core::SymbolDef>>> work;
+    std::vector<std::pair<QString, core::Symbols>> work;
     for (const QString& file : settings.partSources) work.emplace_back(file, sources::symbolsFor(m_session, file));
     auto told = std::make_shared<std::pair<bool, QStringList>>(false, QStringList());
     QThread* thread = QThread::create([work = std::move(work), told] {

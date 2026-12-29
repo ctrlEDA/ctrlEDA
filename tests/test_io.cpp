@@ -1,3 +1,4 @@
+#include <thread>
 #include <array>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -26,6 +27,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "ctrleda/io/BoardFile.h"
+#include "ctrleda/core/BoardShape.h"
 #include "ctrleda/io/GerberView.h"
 #include <algorithm>
 #include "ctrleda/io/Fabrication.h"
@@ -2687,4 +2689,108 @@ TEST_CASE("Gold fingers drawn on copper and mask in one, and areas on the maker'
     CHECK(on(DrawLayer::Mask).points[0] == Point{fromMm(5), fromMm(19)});
     CHECK_FALSE(on(DrawLayer::Drawings).filled);
     CHECK(on(DrawLayer::Silkscreen).filled);
+}
+
+TEST_CASE("A library is read part by part, each the same as when all of it is read", "[library]") {
+    namespace fs = std::filesystem;
+    int files = 0;
+    std::size_t parts = 0;
+    for (const auto& entry : fs::recursive_directory_iterator(fs::path(CTRLEDA_TEST_DATA) / ".." / ".." / "libraries")) {
+        if (entry.path().extension() != ".ctrllib") continue;
+        INFO(entry.path().string());
+        const std::string text = io::readTextFile(entry.path().string());
+        std::vector<Footprint> footprints;
+        std::vector<SymbolDef> symbols;
+        io::readLibraryParts(text, footprints, symbols);
+        const io::LibraryIndex index = io::indexLibrary(text);
+        REQUIRE(index.footprints.size() == footprints.size());
+        REQUIRE(index.symbols.size() == symbols.size());
+        ++files, parts += footprints.size() + symbols.size();
+        const auto alike = [](const auto& found, const auto& whole) {
+            CHECK_FALSE(found.isRead());   // only its head so far, which says the same but for what it is made of
+            CHECK(found.name() == whole.name);
+            CHECK(found.pieces() == piecesOf(whole));
+            CHECK(found.head().fields == whole.fields);
+            CHECK(found.head().value == whole.value);
+        };
+        std::vector<Footprint> later;
+        std::vector<SymbolDef> laterSymbols;
+        for (std::size_t i = 0; i < footprints.size(); ++i) {
+            alike(*index.footprints[i], footprints[i]);
+            CHECK(footprintCategory(index.footprints[i]->head()) == footprintCategory(footprints[i]));
+            CHECK(hasModel(index.footprints[i]->head()) == hasModel(footprints[i]));
+            CHECK(isEnclosure(index.footprints[i]->head()) == isEnclosure(footprints[i]));
+            later.push_back(index.footprints[i]->whole().second);
+        }
+        for (std::size_t i = 0; i < symbols.size(); ++i) {
+            alike(*index.symbols[i], symbols[i]);
+            CHECK(symbolCategory(index.symbols[i]->head()) == symbolCategory(symbols[i]));
+            CHECK(index.symbols[i]->head().footprint == symbols[i].footprint);
+            laterSymbols.push_back(index.symbols[i]->whole().second);
+        }
+        REQUIRE(io::writeLibrary(later, laterSymbols) == io::writeLibrary(footprints, symbols));
+    }
+    CHECK(files > 100);
+    CHECK(parts > 5000);
+}
+
+TEST_CASE("A library written otherwise or damaged is read as before, or refused", "[library]") {
+    const std::map<std::string, Footprint> basic = basicFootprints();
+    const std::map<std::string, SymbolDef> symbols = basicSymbols();
+    const std::string text = io::writeLibrary({basic.at("R_0603"), basic.at("C_0603")}, {symbols.at("R")});
+    // The text in one line, and with Windows' ends of lines.
+    std::string joined, windows;
+    for (char c : text) {
+        if (c != '\n') joined += c;
+        if (c == '\n') windows += '\r';
+        windows += c;
+    }
+    CHECK(io::indexLibrary(joined).footprints.at(0)->isRead());
+    CHECK(io::indexLibrary(joined).footprints.at(1)->whole().second.pads.size() == 2);
+    CHECK_FALSE(io::indexLibrary(windows).footprints.at(0)->isRead());
+    CHECK(io::indexLibrary(windows).symbols.at(0)->whole().second.pins.size() == 2);
+    // Cut off, a bracket lost, not a library.
+    CHECK_THROWS_AS(io::indexLibrary(text.substr(0, text.size() / 2)), std::runtime_error);
+    std::string lost = text;
+    lost.erase(lost.find("]", lost.find("pads")), 1);
+    CHECK_THROWS_AS(io::indexLibrary(lost), std::runtime_error);
+    CHECK_THROWS_AS(io::indexLibrary("{}"), std::runtime_error);
+    CHECK(io::indexLibrary(io::writeLibrary({}, {})).footprints.empty());
+    // What is no JSON inside the brackets shows when the part is wanted: it says so and has nothing to place.
+    std::string odd = text;
+    odd.replace(odd.find("\"at\":["), 6, "\"at\":[x");
+    const io::LibraryIndex index = io::indexLibrary(odd);
+    CHECK(index.footprints.at(0)->whole().second.pads.empty());
+    CHECK(index.footprints.at(0)->whole().second.fields.count("damaged") == 1);
+    CHECK(index.footprints.at(1)->whole().second.pads.size() == 2);
+}
+
+TEST_CASE("A shelf reads a part when it is used, once, and a changed part is its own", "[library]") {
+    int read = 0;
+    Footprint head;
+    head.name = "A", head.value = "one";
+    Footprints shelf;
+    shelf.put(std::make_shared<ShelfPart<Footprint>>("A", head, 3, [&read] {
+        ++read;
+        Footprint whole;
+        whole.name = "A", whole.value = "one", whole.pads.resize(3);
+        return whole;
+    }));
+    shelf["B"].value = "two";
+    for (const auto& [name, part, pieces] : shelf.heads()) CHECK(pieces == (name == "A" ? 3u : 0u));
+    CHECK(shelf.count("A") == 1);
+    CHECK(shelf.find("C") == shelf.end());
+    CHECK(read == 0);
+    Footprints copy = shelf;
+    std::vector<std::thread> several;
+    for (int i = 0; i < 4; ++i) several.emplace_back([&copy] { (void)copy.at("A").pads.size(); });
+    for (std::thread& one : several) one.join();
+    CHECK(read == 1);
+    CHECK(shelf.find("A")->second.pads.size() == 3);
+    CHECK(read == 1);   // read for both
+    copy["A"].pads.clear();
+    CHECK(shelf.at("A").pads.size() == 3);
+    CHECK(copy.at("A").pads.empty());
+    CHECK(shelf.erase("A") == 1);
+    CHECK(shelf.size() == 1);
 }
