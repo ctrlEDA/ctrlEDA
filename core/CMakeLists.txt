@@ -17,6 +17,7 @@ add_library(ctrleda_core STATIC
   src/SchCheck.cpp
   src/Directives.cpp
   src/SheetObjects.cpp
+  src/Jobs.cpp
   src/Length.cpp
   src/StrokeFont.cpp
   src/Arrange.cpp

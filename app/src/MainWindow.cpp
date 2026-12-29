@@ -10,6 +10,7 @@
 #include <chrono>
 #include "LengthBox.h"
 #include "Enclosures.h"
+#include "JobsDialog.h"
 #include "LayerBar.h"
 #include "TearOff.h"
 #include "View3dBar.h"
@@ -936,6 +937,15 @@ void MainWindow::buildActions() {
     QMenu* exportMenu = file->addMenu(Icons::get(QStringLiteral("export")), tr("Export"));
     exportMenu->setObjectName(QStringLiteral("exportMenu"));
     QAction* fabrication = add(exportMenu, nullptr, "file-export", QT_TR_NOOP("Fabrication Files..."), {}, [this] { exportFabrication(); });
+    add(exportMenu, nullptr, "check", QT_TR_NOOP("Jobs..."), {}, [this] {
+        JobsDialog dialog(m_session.board, m_path, this);
+        if (dialog.exec() == QDialog::Accepted && !(dialog.jobs() == m_session.board.jobs)) {
+            m_session.checkpoint();
+            m_session.board.jobs = dialog.jobs();
+            m_session.notify();
+        }
+        refreshSheets();   // what was written is in the project tree
+    });
     add(exportMenu, nullptr, "sch-table", QT_TR_NOOP("Bill of Materials and Prices..."), {}, [this] {
         BomCostDialog dialog(m_session, this);
         dialog.exec();
@@ -3209,6 +3219,7 @@ void MainWindow::buildActions() {
         only(command(name), B);
     }
     only(command("Export PDF..."), both);
+    only(command("Jobs..."), both);
     only(command("Export SPICE Netlist..."), S);
     only(command("Pins for the Firmware (board.h)..."), both);
     only(command("Print..."), both);

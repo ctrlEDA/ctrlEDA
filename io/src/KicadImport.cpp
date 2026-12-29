@@ -1,4 +1,5 @@
 #include "ctrleda/io/KicadImport.h"
+#include "ctrleda/io/Jobs.h"
 #include "ctrleda/core/SchCheck.h"
 #include "ctrleda/core/Directives.h"
 
@@ -1881,6 +1882,36 @@ std::vector<SymbolDef> importKicadSymbolFolder(const std::vector<std::string>& t
     return importKicadSymbols(body + ")\n");
 }
 
+std::string writeKicadNetlist(const Netlist& netlist, const std::string& source) {
+    const auto quoted = [](const std::string& text) {
+        std::string made = "\"";
+        for (char c : text) made += c == '"' || c == '\\' ? std::string("\\") + c : c == '\n' ? std::string("\\n") : std::string(1, c);
+        return made + "\"";
+    };
+    std::ostringstream out;
+    out << "(export (version \"E\")\n  (design (source " << quoted(source) << ") (tool \"ctrlEDA\"))\n  (components";
+    for (const NetlistComponent& part : netlist.components) {
+        out << "\n    (comp (ref " << quoted(part.reference) << ") (value " << quoted(part.value) << ") (footprint " << quoted(part.footprint) << ")";
+        if (!part.fields.empty()) {
+            out << "\n      (fields";
+            for (const auto& [name, value] : part.fields) out << " (field (name " << quoted(name) << ") " << quoted(value) << ")";
+            out << ")";
+        }
+        if (part.doNotPlace) out << "\n      (property (name \"dnp\"))";
+        out << ")";
+    }
+    out << ")\n  (nets";
+    int code = 0;
+    for (const NetlistNet& net : netlist.nets) {
+        out << "\n    (net (code \"" << ++code << "\") (name " << quoted(net.name) << ")";
+        if (!net.netClass.empty()) out << " (class " << quoted(net.netClass) << ")";
+        for (const auto& [reference, pin] : net.pins) out << "\n      (node (ref " << quoted(reference) << ") (pin " << quoted(pin) << "))";
+        out << ")";
+    }
+    out << "))\n";
+    return out.str();
+}
+
 Netlist schematicNetlist(const Schematic& schematic) {
     Netlist netlist;
     // The parts of all sheets.
@@ -3739,6 +3770,23 @@ Board importKicadProject(const std::string& path, KicadProjectReport* report) {
         }
     } else if (report) {
         report->notes.push_back("The project has no schematic file.");
+    }
+    // The first set of jobs beside it, the one named as the project before others.
+    {
+        std::vector<fs::path> sets;
+        std::error_code error;
+        for (const auto& entry : fs::directory_iterator(base.has_parent_path() ? base.parent_path() : fs::path("."), error)) if (entry.path().extension() == ".kicad_jobset") sets.push_back(entry.path());
+        std::sort(sets.begin(), sets.end(), [&](const fs::path& a, const fs::path& b) { return std::pair(a.stem() != base.filename(), a) < std::pair(b.stem() != base.filename(), b); });
+        if (!sets.empty()) {
+            try {
+                std::vector<std::string> notes;
+                board.jobs = readJobs(readFile(sets.front().string()), &notes);
+                if (sets.size() > 1) notes.push_back("Of " + std::to_string(sets.size()) + " sets of jobs one came over: " + sets.front().filename().string());
+                if (report) report->notes.insert(report->notes.end(), notes.begin(), notes.end());
+            } catch (const std::exception& failure) {
+                if (report) report->notes.push_back(sets.front().filename().string() + ": " + failure.what());
+            }
+        }
     }
     // The classes of the chains, kept by their names.
     if (!board.rules.netChains.empty() && fs::exists(base.string() + ".kicad_pro")) {

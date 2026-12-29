@@ -1,5 +1,5 @@
 add_executable(ctrleda-cli main.cpp)
-target_link_libraries(ctrleda-cli PRIVATE ctrleda::mcp)
+target_link_libraries(ctrleda-cli PRIVATE ctrleda::mcp ctrleda::jobs)
 ctrleda_utf8_paths(ctrleda-cli)
 
 # The libraries that come with the program sit in a folder beside it.

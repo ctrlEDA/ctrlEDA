@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "ctrleda/core/Jobs.h"
 #include "ctrleda/core/Geometry.h"
 #include "ctrleda/core/Pricing.h"
 #include "ctrleda/core/Mechanical.h"
@@ -718,6 +719,7 @@ public:
         bool operator==(const Variant&) const = default;
     };
     std::vector<Variant> variants;
+    JobSet jobs;   // what is written and checked for it, one after the other (see Jobs.h)
     // What suppliers ask for the parts, with their quantity discounts (see Pricing.h): kept with the board so
     // that its costing can be done again as it was. Each offer names the part number it is for.
     std::vector<Offer> offers;

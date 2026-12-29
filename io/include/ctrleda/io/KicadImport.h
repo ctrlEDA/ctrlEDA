@@ -77,6 +77,8 @@ struct NetlistReport {
 
 // The netlist of the board's own schematic. Power symbols are not parts.
 Netlist schematicNetlist(const core::Schematic& schematic);
+// A netlist as KiCad writes it (.net): the parts with their fields, and the nets with their pins.
+std::string writeKicadNetlist(const Netlist& netlist, const std::string& source = {});
 
 // What was changed on the board goes back into its schematic: the value, the footprint, the fields
 // (part number, manufacturer...) and "do not place" of a part,
