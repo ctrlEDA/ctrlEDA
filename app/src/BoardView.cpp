@@ -1859,13 +1859,14 @@ void BoardView::mouseMoveEvent(QMouseEvent* event) {
         if (!m_dragMoved && delta.manhattanLength() < 4) {
             return;
         }
-        Board start = m_session.board;
-        start.tracks = m_dragTracks;
-        start.vias = m_dragVias;
+        // On the board as it was when the drag began; its tracks are put back below.
+        Board& start = m_session.board;
+        std::swap(start.tracks, m_dragTracks), std::swap(start.vias, m_dragVias);
         // A corner goes where the mouse is, on the grid; a track moves across itself, by a step of the grid.
         const ctrleda::route::Drag drag =
             m_dragTrackCorner ? ctrleda::route::dragCorner(start, m_dragTrackIndex, m_dragCornerAtB, snapped(toBoard(event->pos())), m_shove)
                               : ctrleda::route::dragTrack(start, m_dragTrackIndex, trackDragBy(start, toBoard(event->pos())), m_shove);
+        std::swap(start.tracks, m_dragTracks), std::swap(start.vias, m_dragVias);
         if (!drag.ok) {
             emit hint(tr("The track cannot go there: it would break the rules, or what is in the way cannot be pushed."));
             return;   // it stays where it was last allowed

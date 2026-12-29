@@ -1983,6 +1983,61 @@ TEST_CASE("Pushes one after another leave no stairs; a pair pushes as one; a cor
     CHECK_FALSE(route::dragCorner(branch, 0, true, {fromMm(24), fromMm(8)}).ok);
 }
 
+TEST_CASE("A check with other tracks laid says the same as one of a board that has them") {
+    std::mt19937 random(11);
+    const auto at = [&](int span) { return fromMm(static_cast<double>(random() % 1000) * span / 1000.0); };
+    for (const bool bare : {false, true}) {   // bare: what of the pads is copper on the inner layers hangs on the tracks
+        Board board;
+        board.copperLayers = 4;
+        board.setRectangularOutline(fromMm(30), fromMm(30));
+        const int nets[3] = {board.addNet("A"), board.addNet("B"), board.addNet("C")};
+        board.rules.pairClearances.push_back({"A", "B", fromMm(1), ""});
+        for (int k = 0; k < 12; ++k) {
+            Footprint part;
+            part.reference = "J" + std::to_string(k), part.position = {at(30), at(30)};
+            Pad pad;
+            pad.name = "1", pad.type = PadType::ThroughHole, pad.drill = fromMm(0.8), pad.width = pad.height = fromMm(2), pad.net = nets[k % 3], pad.innerWhereUsed = bare;
+            part.pads.push_back(pad);
+            board.footprints.push_back(part);
+        }
+        route::ClearanceCheck check(board);
+        int free = 0, taken = 0;
+        for (int round = 0; round < 12; ++round) {
+            Board other = board;
+            std::vector<Track> more;
+            for (int k = 0; k < 6; ++k) {
+                Track track{nets[random() % 3], static_cast<int>(random() % 4), {at(30), at(30)}, {at(30), at(30)}, fromMm(0.3)};
+                if (k == 0) track.bow = fromMm(1);
+                (k < 4 ? other.tracks : more).push_back(track);
+            }
+            Via via;
+            via.net = nets[random() % 3], via.position = {at(30), at(30)}, via.diameter = fromMm(0.8), via.drill = fromMm(0.4), via.innerWhereUsed = bare;
+            other.vias.push_back(via);
+            check.lay(other.tracks, other.vias, more);
+            other.tracks.insert(other.tracks.end(), more.begin(), more.end());
+            const route::ClearanceCheck anew(other);
+            for (int k = 0; k < 60; ++k) {
+                const int net = nets[random() % 3], layer = static_cast<int>(random() % 4);
+                const Point a{at(30), at(30)}, b{a.x + at(6), a.y + at(6)};
+                const bool says = check.track(net, layer, a, b, fromMm(0.2));
+                REQUIRE(says == anew.track(net, layer, a, b, fromMm(0.2)));
+                REQUIRE(says == route::trackIsClear(other, net, layer, a, b, fromMm(0.2)));
+                // The long way: every piece of copper of another net asked for its distance.
+                bool byHand = insidePolygon(toVec(a), board.outline) && insidePolygon(toVec(b), board.outline);
+                for (std::size_t e = 0; e < 4; ++e) byHand = byHand && segmentDistance(toVec(a), toVec(b), toVec(board.outline[e]), toVec(board.outline[(e + 1) % 4])) >= static_cast<double>(fromMm(0.1) + board.rules.edgeClearance);
+                for (const CopperItem& item : collectCopper(other)) {
+                    if (item.net == net || !item.onLayer(layer)) continue;
+                    byHand = byHand && distance(Shape::capsule(toVec(a), toVec(b), 0), item.shape) >= static_cast<double>(fromMm(0.1) + other.clearanceBetween(net, item.net, layer));
+                }
+                REQUIRE(says == byHand);
+                ++(says ? free : taken);
+            }
+        }
+        CHECK(free > 50);
+        CHECK(taken > 50);
+    }
+}
+
 TEST_CASE("A track drawn by hand pushes tracks of other nets aside") {
     Board board;
     board.setRectangularOutline(fromMm(40), fromMm(30));

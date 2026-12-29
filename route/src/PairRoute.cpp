@@ -67,7 +67,7 @@ PairRouteResult routeDiffPair(core::Board& board, const core::DiffPair& pair, co
     std::vector<PadEnd> plus, minus;
     {
         std::map<std::pair<int, int>, PadEnd> pads;
-        for (const core::CopperItem& item : core::collectCopper(board)) {
+        for (const core::CopperItem& item : core::collectCopper(board, false)) {
             if (item.kind != core::CopperItem::Kind::Pad || (item.net != P && item.net != N)) continue;
             PadEnd& end = pads[{item.index, item.padIndex}];
             const core::Footprint& part = board.footprints[static_cast<std::size_t>(item.index)];

@@ -89,12 +89,14 @@ Shape padShape(const Board& board, const Footprint& footprint, const Pad& pad, i
     return padShape(footprint, there);
 }
 
-BareLayers::BareLayers(const Board& board) : m_board(board) {
-    const bool any = board.copperLayers > 2 && (std::any_of(board.vias.begin(), board.vias.end(), [](const Via& via) { return via.innerWhereUsed; }) ||
+BareLayers::BareLayers(const Board& board) : BareLayers(board, board.tracks, board.vias) {}
+
+BareLayers::BareLayers(const Board& board, const std::vector<Track>& tracks, const std::vector<Via>& vias) : m_board(board) {
+    const bool any = board.copperLayers > 2 && (std::any_of(vias.begin(), vias.end(), [](const Via& via) { return via.innerWhereUsed; }) ||
         std::any_of(board.footprints.begin(), board.footprints.end(), [](const Footprint& part) { return std::any_of(part.pads.begin(), part.pads.end(), [](const Pad& pad) { return pad.innerWhereUsed; }); }));
     if (!any) return;
     const int last = board.copperLayers - 1;
-    for (const Track& track : board.tracks) if (track.net > 0 && track.layer > 0 && track.layer < last) m_tracks[{track.net, track.layer}].push_back(&track);
+    for (const Track& track : tracks) if (track.net > 0 && track.layer > 0 && track.layer < last) m_tracks[{track.net, track.layer}].push_back(&track);
     for (const Zone& zone : board.zones) if (zone.net > 0 && zone.layer > 0 && zone.layer < last) m_pours[{zone.net, zone.layer}].push_back(&zone);
 }
 
@@ -145,26 +147,30 @@ int setInnerWhereUsed(Board& board, bool pads, bool vias, bool on) {
     return changed;
 }
 
-std::vector<CopperItem> collectCopper(const Board& board, bool pours) {
-    std::vector<CopperItem> items;
-    const BareLayers bare(board);
-    // The wall of the hole on the layers without a pad. `others`: the shapes it has elsewhere, each with its layers.
+namespace {
+
+// A pad or via with its hole: the wall of the hole on the layers without a pad. `others`: the shapes it has elsewhere,
+// each with its layers.
+void addWithWall(std::vector<CopperItem>& items, const Board& board, CopperItem item, const Shape& hole, const std::vector<std::pair<Shape, std::uint64_t>>& others) {
     const std::uint64_t every = board.copperLayers >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << std::max(board.copperLayers, 1)) - 1;
-    const auto wall = [&](CopperItem item, const Shape& hole, const std::vector<std::pair<Shape, std::uint64_t>>& others = {}) {
-        const std::uint64_t bare = item.without;
-        std::uint64_t elsewhere = 0;
-        for (const auto& [shape, layers] : others) elsewhere |= layers;
-        if (elsewhere != 0) item.without = bare | elsewhere | ~every;
+    const std::uint64_t bare = item.without;
+    std::uint64_t elsewhere = 0;
+    for (const auto& [shape, layers] : others) elsewhere |= layers;
+    if (elsewhere != 0) item.without = bare | elsewhere | ~every;
+    items.push_back(item);
+    for (const auto& [shape, layers] : others) {
+        if ((layers & ~bare) == 0) continue;
+        item.without = ~(layers & ~bare), item.more = true, item.shape = shape;
         items.push_back(item);
-        for (const auto& [shape, layers] : others) {
-            if ((layers & ~bare) == 0) continue;
-            item.without = ~(layers & ~bare), item.more = true, item.shape = shape;
-            items.push_back(item);
-        }
-        if (bare == 0) return;
-        item.without = ~bare, item.more = false, item.wall = true, item.shape = hole;
-        items.push_back(item);
-    };
+    }
+    if (bare == 0) return;
+    item.without = ~bare, item.more = false, item.wall = true, item.shape = hole;
+    items.push_back(item);
+}
+
+}  // namespace
+
+void addPadCopper(std::vector<CopperItem>& items, const Board& board, const BareLayers& bare) {
     for (std::size_t f = 0; f < board.footprints.size(); ++f) {
         const Footprint& footprint = board.footprints[f];
         for (std::size_t p = 0; p < footprint.pads.size(); ++p) {
@@ -199,11 +205,14 @@ std::vector<CopperItem> collectCopper(const Board& board, bool pours) {
                     others.push_back({padShape(footprint, there), on});
                 }
             }
-            wall(item, hole.slot() ? Shape::capsule(toVec(hole.a), toVec(hole.b), static_cast<double>(hole.width) / 2) : Shape::circle(toVec(hole.a), static_cast<double>(hole.width) / 2), others);
+            addWithWall(items, board, item, hole.slot() ? Shape::capsule(toVec(hole.a), toVec(hole.b), static_cast<double>(hole.width) / 2) : Shape::circle(toVec(hole.a), static_cast<double>(hole.width) / 2), others);
         }
     }
-    for (std::size_t t = 0; t < board.tracks.size(); ++t) {
-        const Track& track = board.tracks[t];
+}
+
+void addTrackCopper(std::vector<CopperItem>& items, const std::vector<Track>& tracks) {
+    for (std::size_t t = 0; t < tracks.size(); ++t) {
+        const Track& track = tracks[t];
         CopperItem item;
         item.kind = CopperItem::Kind::Track;
         item.net = track.net;
@@ -221,8 +230,11 @@ std::vector<CopperItem> collectCopper(const Board& board, bool pours) {
             items.push_back(item);
         }
     }
-    for (std::size_t v = 0; v < board.vias.size(); ++v) {
-        const Via& via = board.vias[v];
+}
+
+void addViaCopper(std::vector<CopperItem>& items, const Board& board, const std::vector<Via>& vias, const BareLayers& bare) {
+    for (std::size_t v = 0; v < vias.size(); ++v) {
+        const Via& via = vias[v];
         CopperItem item;
         item.kind = CopperItem::Kind::Via;
         item.net = via.net;
@@ -246,8 +258,16 @@ std::vector<CopperItem> collectCopper(const Board& board, bool pours) {
         }
         std::vector<std::pair<Shape, std::uint64_t>> others;
         for (const auto& [across, on] : sizes) others.push_back({Shape::circle(toVec(via.position), static_cast<double>(across) / 2), on});
-        wall(item, Shape::circle(toVec(via.position), static_cast<double>(via.drill) / 2), others);
+        addWithWall(items, board, item, Shape::circle(toVec(via.position), static_cast<double>(via.drill) / 2), others);
     }
+}
+
+std::vector<CopperItem> collectCopper(const Board& board, bool pours) {
+    std::vector<CopperItem> items;
+    const BareLayers bare(board);
+    addPadCopper(items, board, bare);
+    addTrackCopper(items, board.tracks);
+    addViaCopper(items, board, board.vias, bare);
     for (std::size_t z = 0; pours && z < board.zones.size(); ++z) {
         const Zone& zone = board.zones[z];
         for (std::size_t f = 0; f < zone.fill.size(); ++f) {

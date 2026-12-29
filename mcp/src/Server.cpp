@@ -3392,13 +3392,15 @@ struct Server::Impl {
                 int pushed = 0;
                 if (args.value("shove", false)) {
                     // Each piece in turn, on the board as the pieces before it left it.
-                    Board trial = board;
+                    route::ClearanceCheck check(board);
+                    struct { std::vector<Track> tracks; std::vector<Via> vias; } trial{board.tracks, board.vias};
                     for (std::size_t i = 1; i < path.size(); ++i) {
-                        if (route::trackIsClear(trial, net, layer, path[i - 1], path[i], width)) {
+                        check.lay(trial.tracks, trial.vias);
+                        if (check.track(net, layer, path[i - 1], path[i], width)) {
                             trial.tracks.push_back({net, layer, path[i - 1], path[i], width});
                             continue;
                         }
-                        const route::Shove moved = route::shoveTracks(trial, net, layer, path[i - 1], path[i], width);
+                        const route::Shove moved = route::shoveTracks(board, check, trial.tracks, trial.vias, net, layer, path[i - 1], path[i], width);
                         if (!moved.ok) throw ToolError("The tracks in the way of the piece " + std::to_string(i) + " cannot be pushed aside");
                         trial.tracks = moved.tracks;
                         trial.vias = moved.vias;

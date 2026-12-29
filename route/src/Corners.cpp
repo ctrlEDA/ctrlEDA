@@ -40,14 +40,14 @@ int roundCorners(Board& board, const std::vector<std::size_t>& tracks, Coord rad
     };
     int rounded = 0;
     std::vector<Track> result = rest;
+    ClearanceCheck check(board);
     for (auto& [net, mine] : byNet) {
         // The board as it is now, without this net's tracks that may change: what the arcs must keep clear of.
-        Board others = board;
-        others.tracks = result;
+        std::vector<Track> others = result;
         for (const auto& [otherNet, list] : byNet) {
-            if (otherNet != net) others.tracks.insert(others.tracks.end(), list.begin(), list.end());
+            if (otherNet != net) others.insert(others.end(), list.begin(), list.end());
         }
-        const ClearanceCheck check(others);
+        check.lay(others, board.vias);
         std::vector<Track> pieces = mine;   // the net's tracks, changed as corners are rounded
         std::vector<bool> arc(pieces.size(), false);
         for (std::size_t k = 0; k < pieces.size(); ++k) arc[k] = pieces[k].bow != 0;   // already an arc
@@ -65,7 +65,7 @@ int roundCorners(Board& board, const std::vector<std::size_t>& tracks, Coord rad
                             if (j != i) other = static_cast<int>(j);
                         }
                     }
-                    for (const Track& t : others.tracks) {
+                    for (const Track& t : others) {
                         if (t.net == net && t.layer == pieces[i].layer && (t.a == corner || t.b == corner)) ++count;
                     }
                     if (count != 2 || other < 0 || arc[static_cast<std::size_t>(other)] || pieces[static_cast<std::size_t>(other)].width != pieces[i].width) continue;
