@@ -4,6 +4,7 @@ add_library(ctrleda_core STATIC
   src/BoardShape.cpp
   src/Ellipse.cpp
   src/PowerFlow.cpp
+  src/Smith.cpp
   src/PinMap.cpp
   src/Board.cpp
   src/Copper.cpp

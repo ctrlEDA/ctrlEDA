@@ -156,6 +156,13 @@ SimResult parseSpiceRaw(const std::string& text) {
     return result;
 }
 
+bool spiceFrequency(const std::string& text, double& hertz) {
+    std::string t;
+    for (char c : text) if (!std::isspace(static_cast<unsigned char>(c))) t += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (const std::size_t at = t.find('m'); at != std::string::npos && t.compare(at, 3, "meg") != 0) t.replace(at, 1, "meg");
+    return spiceNumber(t, hertz);
+}
+
 bool spiceNumber(const std::string& text, double& value) {
     std::string t;
     for (char c : text) {

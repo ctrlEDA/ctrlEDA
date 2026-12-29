@@ -1153,8 +1153,11 @@ std::string writeBoard(const Board& board) {
         json entry = {{"name", layer.name}, {"thickness", layer.thickness}};
         if (layer.copper) entry["copper"] = true;
         else entry["epsilon"] = layer.epsilon;
+        if (layer.loss > 0) entry["loss_tangent"] = layer.loss;
+        if (layer.measuredAt > 0) entry["measured_at"] = layer.measuredAt;
         j["stackup"].push_back(entry);
     }
+    if (board.signalFrequency > 0) j["signal_frequency"] = board.signalFrequency;
     j["outline"] = json::array();
     if (board.outlineIsPreset()) j["outline_preset"] = true;
     for (Point p : board.outline) j["outline"].push_back(point(p));
@@ -1530,6 +1533,7 @@ Board readBoard(const std::string& text) {
             board.gridOrigin = {j["grid_origin"][0].get<Coord>(), j["grid_origin"][1].get<Coord>()};
         }
         board.thickness = j.value("thickness", board.thickness);
+        if (j.contains("signal_frequency") && j["signal_frequency"].is_number()) board.signalFrequency = std::clamp(j["signal_frequency"].get<double>(), 0.0, 1e12);
         {
             // A build that does not fit the board (written by hand, or for another number of layers) is left out.
             std::vector<Board::StackLayer> stack;
@@ -1540,6 +1544,8 @@ Board readBoard(const std::string& text) {
                 layer.name = entry.value("name", json("")).is_string() ? entry.value("name", std::string()) : std::string();
                 layer.thickness = entry["thickness"].get<Coord>();
                 layer.epsilon = entry.value("epsilon", json(0)).is_number() ? entry.value("epsilon", 0.0) : 0.0;
+                const auto number = [&](const char* key, double most) { return entry.contains(key) && entry[key].is_number() ? std::clamp(entry[key].get<double>(), 0.0, most) : 0.0; };
+                if (!layer.copper) layer.loss = number("loss_tangent", 1), layer.measuredAt = number("measured_at", 1e12);
                 stack.push_back(layer);
             }
             if (!stack.empty() && stackupProblem(stack, board.copperLayers).empty()) setStackup(board, stack);  // the thickness is their sum

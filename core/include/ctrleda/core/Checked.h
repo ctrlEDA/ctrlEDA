@@ -12,7 +12,7 @@
 
 namespace ctrleda::core {
 
-class Board;
+struct Board;
 struct Mesh3;
 struct Schematic;
 

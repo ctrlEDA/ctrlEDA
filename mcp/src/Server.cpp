@@ -67,6 +67,7 @@
 #include "ctrleda/core/CustomRules.h"
 #include "ctrleda/core/SchCheck.h"
 #include "ctrleda/io/Simulation.h"
+#include "ctrleda/io/SmithChart.h"
 #include "ctrleda/io/AllegroImport.h"
 #include "ctrleda/io/EagleImport.h"
 #include "ctrleda/io/OrcadSchematic.h"
@@ -1828,6 +1829,8 @@ struct Server::Impl {
                 for (const Board::StackLayer& layer : stackupOf(board)) {
                     json entry = {{"name", layer.name}, {"kind", layer.copper ? "copper" : "dielectric"}, {"thickness", toMm(layer.thickness)}};
                     if (!layer.copper) entry["epsilon"] = layer.epsilon;
+                    if (layer.loss > 0) entry["loss_tangent"] = layer.loss;
+                    if (layer.measuredAt > 0) entry["measured_at_ghz"] = layer.measuredAt / 1e9;
                     layers.push_back(entry);
                 }
                 json tracks = json::array();
@@ -1838,7 +1841,7 @@ struct Server::Impl {
                     if (around.stripline) track["to_nearer_plane"] = toMm(around.nearer);
                     tracks.push_back(track);
                 }
-                return json{{"own", !board.stackup.empty()}, {"thickness", toMm(board.thickness)}, {"layers", layers}, {"tracks", tracks}};
+                return json{{"own", !board.stackup.empty()}, {"thickness", toMm(board.thickness)}, {"signal_frequency_ghz", board.signalFrequency / 1e9}, {"layers", layers}, {"tracks", tracks}};
             }});
 
         add("impedance_width", {"The width a track needs on a copper layer for an impedance, from the build of the board "
@@ -1848,7 +1851,8 @@ struct Server::Impl {
             {{"layer", str("Copper layer, for example F.Cu")}, {"ohms", num("The impedance wanted, for example 50")},
              {"width", num("A width in mm, to be told its impedance")},
              {"diff_ohms", num("With 'width': the differential impedance wanted of a pair of tracks that wide, for example 90; the gap between them is told")},
-             {"coplanar_gap", num("Ground poured this far from both edges of the track, in mm (a coplanar waveguide, outer layers only)")}},
+             {"coplanar_gap", num("Ground poured this far from both edges of the track, in mm (a coplanar waveguide, outer layers only)")},
+             {"frequency_ghz", num("With 'width': the track as a line at this frequency: permittivity and loss tangent there, delay, losses in dB per metre")}},
             {"layer"}, false, [this](const json& args) {
                 const int layer = layerOf(text(args, "layer"));
                 const Coord coplanar = args.contains("coplanar_gap") ? length(args, "coplanar_gap") : 0;
@@ -1877,6 +1881,14 @@ struct Server::Impl {
                     const Coord width = length(args, "width");
                     result["width"] = toMm(width);
                     result["ohms"] = round3(trackImpedance(board, layer, width, coplanar));
+                    if (args.contains("frequency_ghz")) {
+                        const double at = number(args, "frequency_ghz");
+                        if (!(at > 0 && at <= 1000)) throw ParamError("'frequency_ghz' is more than 0 and 1000 at most");
+                        const TrackLine line = trackLine(board, layer, width, at * 1e9, coplanar);
+                        result["ohms"] = round3(line.ohms);
+                        result["at"] = {{"frequency_ghz", at}, {"epsilon", round3(line.epsilon)}, {"loss_tangent", std::round(line.loss * 1e5) / 1e5}, {"delay_ps_per_mm", round3(line.delay)},
+                                        {"wavelength_mm", round3(1000 / at / line.delay)}, {"copper_loss_db_per_m", round3(line.copperLoss)}, {"dielectric_loss_db_per_m", round3(line.dielectricLoss)}};
+                    }
                 } else {
                     const double ohms = number(args, "ohms");
                     const Coord width = widthForImpedance(board, layer, ohms, coplanar);
@@ -1887,14 +1899,117 @@ struct Server::Impl {
                 return result;
             }});
 
+        add("smith_chart", {"Reflections of a load on a Smith chart: its reflection, VSWR and return loss, the impedance the source sees through the parts "
+                            "between them, the ways to match it with a coil and a capacitor, and the chart as an SVG picture. Instead of a load, or beside "
+                            "it, the numbers of a Touchstone file. Values as in SPICE: 2.2n, 10p, 100meg.",
+            {{"load", {{"type", "array"}, {"items", {{"type", "number"}}}, {"description", "Resistance and reactance of the load in ohms, for example [25, -30]"}}},
+             {"frequency", either("Frequency in Hz, for example 868meg. Default 100meg.")},
+             {"reference", num("Impedance of the source and of the chart in ohms. Default 50.")},
+             {"parts", {{"type", "array"}, {"items", {{"type", "object"}}},
+                        {"description", "From the load to the source, each {kind, value}: series_r, series_l, series_c, shunt_r, shunt_l, shunt_c with ohms, henries or "
+                                        "farads; line, open_stub, short_stub with value = length in mm, and optionally ohms (50), delay in ps/mm (6), loss in dB/m (0)"}}},
+             {"touchstone", str("Path of a Touchstone file (.s1p, .s2p ...)")},
+             {"svg", str("Path to save the chart to")}, {"admittance", boolean("Draw the lines of the admittance too")}},
+            {}, false, [](const json& args) {
+                namespace sm = core::smith;
+                const auto value = [](const json& from, const char* key, double otherwise, bool hertz = false) {
+                    if (!from.contains(key)) return otherwise;
+                    const std::string written = from[key].is_string() ? from[key].get<std::string>() : from[key].dump();
+                    double read = 0;
+                    if (!(hertz ? io::spiceFrequency(written, read) : io::spiceNumber(written, read)) || !std::isfinite(read)) throw ParamError(std::string("'") + key + "' is no number");
+                    return read;
+                };
+                const double reference = value(args, "reference", 50), frequency = value(args, "frequency", 100e6, true);
+                if (reference <= 0 || frequency <= 0) throw ParamError("'reference' and 'frequency' must be more than 0");
+                if (!args.contains("load") && !args.contains("touchstone")) throw ToolError("Give 'load', 'touchstone' or both");
+                const auto told = [&](sm::Complex gamma) {
+                    const sm::Complex z = sm::impedanceOf(gamma, reference);
+                    json entry = {{"reflection", round3(std::abs(gamma))}, {"angle", round3(std::arg(gamma) * 180 / 3.14159265358979323846)}};
+                    if (std::abs(z) < 1e9) entry["impedance"] = json::array({round3(z.real()), round3(z.imag())});
+                    if (std::abs(gamma) < 0.99999) entry["vswr"] = round3(sm::vswr(gamma));
+                    if (std::abs(gamma) > 1e-6) entry["return_loss_db"] = round3(sm::returnLoss(gamma));
+                    return entry;
+                };
+                json result = {{"reference", reference}};
+                std::vector<io::SmithCurve> curves;
+                if (args.contains("load")) {
+                    const json& load = args["load"];
+                    if (!load.is_array() || load.size() != 2 || !load[0].is_number() || !load[1].is_number() || load[0].get<double>() < 0) throw ParamError("'load' is [resistance, reactance], the resistance not below 0");
+                    sm::Complex at{load[0].get<double>(), load[1].get<double>()};
+                    result["frequency"] = frequency;
+                    result["load"] = told(sm::gammaOf(at, reference));
+                    curves.push_back({"load", {sm::gammaOf(at, reference)}});
+                    json ways = json::array();
+                    for (const auto& way : sm::matches(at, reference, frequency)) {
+                        json parts = json::array();
+                        for (const sm::Part& part : way) parts.push_back({{"kind", sm::kindName(part.kind)}, {"value", part.value}});
+                        ways.push_back(parts);
+                    }
+                    result["matches"] = ways;
+                    for (const json& entry : args.value("parts", json::array())) {
+                        sm::Part part;
+                        if (!entry.is_object() || !entry.contains("kind") || !entry["kind"].is_string() || !sm::kindNamed(entry["kind"].get<std::string>(), part.kind)) throw ParamError("'kind' of a part is series_r, series_l, series_c, shunt_r, shunt_l, shunt_c, line, open_stub or short_stub");
+                        part.value = value(entry, "value", 0), part.ohms = value(entry, "ohms", 50), part.delay = value(entry, "delay", 6), part.loss = value(entry, "loss", 0);
+                        if (part.value <= 0 || part.ohms <= 0 || part.delay < 0 || part.loss < 0) throw ParamError("The value and the impedance of a part must be more than 0");
+                        curves.push_back({sm::kindName(part.kind), sm::way(part, at, frequency, reference)});
+                        at = sm::through(part, at, frequency);
+                    }
+                    result["seen_by_source"] = told(sm::gammaOf(at, reference));
+                }
+                if (args.contains("touchstone")) {
+                    const std::string path = text(args, "touchstone");
+                    std::ifstream file(std::filesystem::path(std::u8string(path.begin(), path.end())), std::ios::binary);
+                    if (!file) throw ToolError("The file '" + path + "' cannot be read");
+                    sm::Parameters read;
+                    try {
+                        read = sm::readTouchstone(std::string{std::istreambuf_iterator<char>(file), {}}, sm::portsOfName(path));
+                    } catch (const std::runtime_error& error) {
+                        throw ToolError(error.what());
+                    }
+                    json ports = json::array();
+                    for (int port = 1; port <= read.ports; ++port) {
+                        io::SmithCurve curve;
+                        curve.name = "S" + std::to_string(port) + std::to_string(port);
+                        for (std::size_t i = 0; i < read.frequencies.size(); ++i) curve.gammas.push_back(sm::gammaOf(sm::impedanceOf(read.at(i, port, port), read.reference), reference));
+                        curve.frequencies = read.frequencies;
+                        std::size_t best = 0;
+                        for (std::size_t i = 1; i < curve.gammas.size(); ++i) if (std::abs(curve.gammas[i]) < std::abs(curve.gammas[best])) best = i;
+                        json entry = told(curve.gammas[best]);
+                        entry["frequency"] = read.frequencies[best];
+                        json there = {{"port", port}, {"best_matched", entry}};
+                        if (args.contains("frequency")) there["at_frequency"] = told(sm::gammaOf(sm::impedanceOf(read.between(frequency, port, port), read.reference), reference));
+                        ports.push_back(there);
+                        curves.push_back(std::move(curve));
+                    }
+                    result["touchstone"] = {{"ports", ports}, {"reference", read.reference}, {"points", read.frequencies.size()}, {"from", read.frequencies.front()}, {"to", read.frequencies.back()}};
+                }
+                if (args.contains("svg")) {
+                    const std::string path = text(args, "svg");
+                    std::ofstream file(std::filesystem::path(std::u8string(path.begin(), path.end())), std::ios::binary);
+                    file << io::smithSvg(curves, reference, args.value("admittance", false));
+                    file.close();
+                    if (!file) throw ToolError("The file '" + path + "' cannot be written");
+                    result["svg"] = path;
+                }
+                return result;
+            }});
+
         add("stackup_set", {"Set what the board is built of: the layers from the front to the back, copper and dielectric in turn, "
                             "copper on both faces (a board of one layer: its copper, then its base), as many copper layers as the board has. The thickness of the board becomes their "
                             "sum. With reset=true the board goes back to the usual build.",
-            {{"layers", {{"type", "array"}, {"description", "Each layer: kind (copper or dielectric), thickness in mm, for a dielectric epsilon (its permittivity), optionally name"},
+            {{"layers", {{"type", "array"}, {"description", "Each layer: kind (copper or dielectric), thickness in mm, for a dielectric epsilon (its permittivity), optionally name; for a dielectric also loss_tangent, and measured_at_ghz: the frequency both were measured at, which lets them change with the frequency (Djordjevic-Sarkar)"},
                          {"items", {{"type", "object"}}}}},
+             {"signal_frequency_ghz", num("Impedances and delays are counted with the dielectrics as they are at this frequency; 0 = as they were measured. May be given alone.")},
              {"reset", boolean("Go back to the usual build for the number of layers and the thickness. Default false.")}},
             {}, true, [this](const json& args) {
+                const double signals = args.contains("signal_frequency_ghz") ? number(args, "signal_frequency_ghz") : board.signalFrequency / 1e9;
+                if (signals < 0 || signals > 1000) throw ParamError("'signal_frequency_ghz' is 0 to 1000");
+                if (args.contains("signal_frequency_ghz") && !args.contains("layers") && !args.value("reset", false)) {
+                    board.signalFrequency = signals * 1e9;
+                    return json{{"own", !board.stackup.empty()}, {"thickness", toMm(board.thickness)}, {"signal_frequency_ghz", signals}};
+                }
                 if (args.value("reset", false)) {
+                    board.signalFrequency = signals * 1e9;
                     board.stackup.clear();
                     return json{{"own", false}, {"thickness", toMm(board.thickness)}};
                 }
@@ -1909,6 +2024,12 @@ struct Server::Impl {
                     layer.copper = kind == "copper";
                     layer.thickness = fromMm(entry.value("thickness", 0.0));
                     layer.epsilon = layer.copper ? 0.0 : entry.value("epsilon", 0.0);
+                    if (!layer.copper) {
+                        const double loss = entry.value("loss_tangent", 0.0), measured = entry.value("measured_at_ghz", 0.0);
+                        if (loss < 0 || loss > 1) throw ToolError("'loss_tangent' is 0 to 1");
+                        if (measured < 0 || measured > 1000) throw ToolError("'measured_at_ghz' is 0 to 1000");
+                        layer.loss = loss, layer.measuredAt = measured * 1e9;
+                    }
                     layer.name = entry.value("name", std::string());
                     if (layer.name.empty()) layer.name = layer.copper ? board.layerName(std::min(copper, board.copperLayers - 1)) : "dielectric " + std::to_string(dielectric + 1);
                     (layer.copper ? copper : dielectric) += 1;
@@ -1919,6 +2040,7 @@ struct Server::Impl {
                 } catch (const std::invalid_argument& error) {
                     throw ToolError(std::string("This build cannot be taken: ") + error.what());
                 }
+                board.signalFrequency = signals * 1e9;
                 return json{{"own", true}, {"thickness", toMm(board.thickness)}, {"layers", stack.size()}};
             }});
 

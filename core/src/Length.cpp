@@ -1,3 +1,4 @@
+#include "ctrleda/core/Calc.h"
 #include "ctrleda/core/Length.h"
 #include <tuple>
 
@@ -53,7 +54,7 @@ struct Depths {
         for (const Board::StackLayer& layer : stackupOf(board)) {
             const double t = static_cast<double>(layer.thickness);
             if (layer.copper) of.push_back(down + t / 2);
-            else weighed += layer.epsilon * t, dielectric += t;
+            else weighed += calc::permittivityAt(layer.epsilon, layer.loss, layer.measuredAt, board.signalFrequency).real() * t, dielectric += t;
             down += t;
         }
         perMm = 1000.0 / 299.792458 * std::sqrt(dielectric > 0 ? weighed / dielectric : 4.5);

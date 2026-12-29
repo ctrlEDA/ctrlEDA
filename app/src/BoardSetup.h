@@ -31,6 +31,7 @@ public:
     // What the board is built of as the window says it now: empty for the usual build for its
     // number of layers and thickness. `problem` gets what is wrong with it, if anything.
     std::vector<ctrleda::core::Board::StackLayer> stackup(QString* problem = nullptr) const;
+    double signalFrequency() const;   // Hz; 0 = the dielectrics as their datasheet says them
     QTableWidget* stackTable() const { return m_stack; }
     void usualStack();
 
@@ -54,6 +55,7 @@ private:
     class QCheckBox* m_sheetClasses = nullptr;
     RulesPage* m_custom = nullptr;
     QTableWidget* m_stack = nullptr;
+    QDoubleSpinBox* m_signals = nullptr;
     ctrleda::core::Rules m_before;
     std::vector<ctrleda::core::Board::StackLayer> m_stackBefore;
     int m_copperLayers = 2;

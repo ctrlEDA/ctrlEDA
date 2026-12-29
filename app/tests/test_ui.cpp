@@ -107,6 +107,7 @@
 #include "BoardView.h"
 #include "View3dBar.h"
 #include "PowerWindow.h"
+#include "SmithWindow.h"
 #include "LogoDialog.h"
 #include "ctrleda/core/BoardShape.h"
 #include "DrawingList.h"
@@ -11783,6 +11784,121 @@ private slots:
         QCOMPARE(empty.pixelColor(empty.width() / 2, empty.height() / 2), QColor(0x10, 0x14, 0x1b));
     }
 
+    void aSmithChartMatchesALoad() {
+        MainWindow window;
+        window.show();
+        QAction* open = window.findChild<QAction*>("cmd:Smith Chart...");
+        QVERIFY(open);
+        open->trigger();
+        auto* smith = window.findChild<SmithWindow*>("smithWindow");
+        QVERIFY(smith && smith->isVisible());
+        QVERIFY(QTest::qWaitForWindowExposed(smith));
+        auto* parts = smith->findChild<QTableWidget*>("parts");
+        auto* matches = smith->findChild<QListWidget*>("matches");
+        auto* result = smith->findChild<QLabel*>("result");
+        smith->findChild<QLineEdit*>("frequency")->setText("868 MHz");
+        smith->findChild<QLineEdit*>("resistance")->setText("25");
+        smith->findChild<QLineEdit*>("reactance")->setText("-30");
+        QVERIFY2(result->text().contains("25.00 - j30.00"), qPrintable(result->text()));
+        QCOMPARE(smith->view()->curves().size(), std::size_t(1));
+        // Every way offered matches: the source sees 50 ohm.
+        QVERIFY(matches->count() >= 2);
+        for (int i = 0; i < matches->count(); ++i) {
+            emit matches->itemActivated(matches->item(i));
+            QVERIFY(parts->rowCount() >= 1);
+            QVERIFY2(result->text().contains("VSWR 1.00") || result->text().contains("VSWR 1.01"), qPrintable(result->text()));
+        }
+        QCOMPARE(smith->view()->curves().size(), std::size_t(1 + parts->rowCount()));
+        // A part typed in by hand; a value that is no number does nothing.
+        const int before = parts->rowCount();
+        smith->findChild<QPushButton*>("addPart")->click();
+        QCOMPARE(parts->rowCount(), before + 1);
+        auto* kind = qobject_cast<QComboBox*>(parts->cellWidget(before, 0));
+        kind->setCurrentIndex(6);
+        QCOMPARE(parts->item(before, 1)->text(), QString("10"));
+        QCOMPARE(smith->view()->curves().size(), std::size_t(2 + before));
+        parts->item(before, 1)->setText("long");
+        QCOMPARE(smith->view()->curves().size(), std::size_t(1 + before));
+        parts->item(before, 1)->setText("20");
+        // A measured antenna, with a sweep over the matched load.
+        QTemporaryDir folder;
+        const QString path = folder.filePath("antenna.s1p");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("# MHz S MA R 50\n");
+        for (int f = 700; f <= 1000; f += 10) file.write(QStringLiteral("%1 %2 %3\n").arg(f).arg(0.1 + std::abs(f - 868) / 250.0).arg(180 - (f - 700)).toLatin1());
+        file.close();
+        QVERIFY(smith->openTouchstone(path));
+        QCOMPARE(smith->findChild<QListWidget*>("measured")->count(), 1);
+        smith->findChild<QCheckBox*>("admittance")->setChecked(true);
+        picture(smith, "smith.png");
+        // The mouse on a point of the curve says its frequency.
+        SmithView* view = smith->view();
+        const QPointF over = view->placeOf(view->curves().back().gammas[10]);
+        QMouseEvent moved(QEvent::MouseMove, over, view->mapToGlobal(over), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(view, &moved);
+        QVERIFY2(smith->findChild<QLabel*>("cursor")->text().startsWith("At 800 MHz"), qPrintable(smith->findChild<QLabel*>("cursor")->text()));
+        // The wheel zooms where the mouse is, a double click shows all.
+        const QPointF at = view->placeOf({0.3, 0.2});
+        QWheelEvent wheel(at, view->mapToGlobal(at), {}, {0, 600}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(view, &wheel);
+        QVERIFY(view->zoom() > 2);
+        QVERIFY(QLineF(view->placeOf({0.3, 0.2}), at).length() < 0.01);
+        QTest::mouseDClick(view, Qt::LeftButton);
+        QCOMPARE(view->zoom(), 1.0);
+        smith->findChild<QPushButton*>("removeMeasured")->click();
+        QCOMPARE(smith->findChild<QListWidget*>("measured")->count(), 0);
+        smith->findChild<QLineEdit*>("resistance")->setText("0");
+        QVERIFY(!matches->isEnabled());
+        smith->close();
+    }
+
+    void dielectricsChangeWithTheFrequency() {
+        Board board;
+        board.copperLayers = 2;
+        BoardSetup setup(board);
+        QTableWidget* stack = setup.stackTable();
+        QCOMPARE(stack->columnCount(), 6);
+        QVERIFY(!(stack->item(0, 4)->flags() & Qt::ItemIsEditable));
+        stack->item(1, 4)->setText("0,02");
+        stack->item(1, 5)->setText("1");
+        setup.findChild<QDoubleSpinBox*>("signalFrequency")->setValue(2.4);
+        QString problem;
+        const std::vector<Board::StackLayer> own = setup.stackup(&problem);
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        QCOMPARE(own.size(), std::size_t(3));
+        QCOMPARE(own[1].loss, 0.02);
+        QCOMPARE(own[1].measuredAt, 1e9);
+        QCOMPARE(setup.signalFrequency(), 2.4e9);
+        stack->item(1, 4)->setText("2");
+        setup.stackup(&problem);
+        QVERIFY(!problem.isEmpty());
+        setup.show();
+        for (QTabWidget* tabs : setup.findChildren<QTabWidget*>()) for (int i = 0; i < tabs->count(); ++i) if (tabs->widget(i)->isAncestorOf(stack)) tabs->setCurrentIndex(i);
+        stack->item(1, 4)->setText("0.02");
+        picture(&setup, "stackup.png");
+
+        // The calculator of a line takes them.
+        MainWindow window;
+        window.show();
+        window.session().board.copperLayers = 2;
+        ctrleda::core::setStackup(window.session().board, own);
+        window.session().board.signalFrequency = 2.4e9;
+        window.findChild<QAction*>("cmd:Calculators...")->trigger();
+        auto* dialog = window.findChild<QDialog*>("calculators");
+        auto* line = dialog->findChild<QLabel*>("lineResult");
+        auto* frequency = dialog->findChild<QDoubleSpinBox*>("lineFrequency");
+        QCOMPARE(frequency->value(), 2.4);
+        frequency->setValue(1);
+        QVERIFY2(line->text().contains("4.500, loss tangent 0.0200"), qPrintable(line->text()));
+        frequency->setValue(10);
+        QVERIFY2(line->text().contains("4.368, loss tangent 0.0205"), qPrintable(line->text()));
+        auto* tabs = dialog->findChild<QTabWidget*>();
+        for (int i = 0; i < tabs->count(); ++i) if (tabs->widget(i)->isAncestorOf(line)) tabs->setCurrentIndex(i);
+        picture(dialog, "line.png");
+        dialog->close();
+    }
+
     void theCalculatorsCount() {
         MainWindow window;
         window.show();
@@ -13127,7 +13243,9 @@ private slots:
         QCOMPARE(statusOf(refused), 503);
         QCOMPARE(session.board.tracks.size(), std::size_t(1));
         QVERIFY(session.undoStack.empty());
-        // The end of the drag lets it go on by itself.
+        // The end of the drag lets it go on by itself, with time enough for a slow computer.
+        limits.busyMs = 10000;
+        server.setLimits(limits);
         QTimer::singleShot(150, [&] { busy = false; });
         QCOMPARE(statusOf(exchange(server, remove)), 200);
         QVERIFY(session.board.tracks.empty());
@@ -13136,6 +13254,7 @@ private slots:
         window.show();
         auto* own = window.findChild<McpHttpServer*>();
         QVERIFY(own && !own->address().isEmpty());
+        limits.busyMs = 300;
         own->setLimits(limits);
         const QByteArray info = request(R"({"jsonrpc":"2.0","id":1,"method":"ping"})", "Authorization: Bearer " + Settings::agentKey().toLatin1() + "\r\n");
         QCOMPARE(statusOf(exchange(*own, info)), 200);

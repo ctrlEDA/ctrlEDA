@@ -24,6 +24,7 @@ add_executable(ctrleda_tests
   test_merge.cpp
   test_barcode.cpp
   test_ellipse.cpp
+  test_smith.cpp
   test_kicad_export.cpp
   test_like_kicad.cpp
   test_text_boards.cpp

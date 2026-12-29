@@ -14,6 +14,7 @@ class QStackedWidget;
 class QTableWidget;
 class QLabel;
 class QCheckBox;
+class QPushButton;
 
 // The curves of a simulation: time, frequency or the swept voltage across, each probe in its own colour.
 // An AC result shows the gain in dB (or the phase); the frequency is on a log scale. The mouse shows the
@@ -114,6 +115,7 @@ private:
     QCheckBox* m_mcGaussian = nullptr;
     QStackedWidget* m_results = nullptr;
     SimulationPlot* m_plot = nullptr;
+    QPushButton* m_smith = nullptr;
     QCheckBox* m_phase = nullptr;
     QCheckBox* m_separate = nullptr;
     QTableWidget* m_table = nullptr;

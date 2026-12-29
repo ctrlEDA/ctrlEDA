@@ -24,6 +24,7 @@
 #include "GerberViewer.h"
 #include "SimulationWindow.h"
 #include "PowerWindow.h"
+#include "SmithWindow.h"
 #include "LineWidths.h"
 #include "LogoDialog.h"
 #include "PinDialog.h"
@@ -2561,6 +2562,41 @@ void MainWindow::buildActions() {
         impedance();
         tabs->addTab(zPage, tr("Impedance"));
 
+        // A track of this board as a line for signals of a frequency.
+        auto* linePage = new QWidget(dialog);
+        auto* lineForm = new QFormLayout(linePage);
+        auto* lineLayer = new QComboBox(linePage);
+        lineLayer->setObjectName(QStringLiteral("lineLayer"));
+        for (int layer = 0; layer < m_session.board.copperLayers; ++layer) lineLayer->addItem(QString::fromStdString(m_session.board.layerName(layer)));
+        auto* lineWidth = box("lineWidth", 0.01, 50, 0.3, 3, tr(" mm"));
+        auto* lineAt = box("lineFrequency", 0.001, 1000, m_session.board.signalFrequency > 0 ? m_session.board.signalFrequency / 1e9 : 1, 3, tr(" GHz"));
+        auto* lineLength = box("lineLength", 0, 5000, 50, 1, tr(" mm"));
+        auto* lineOut = new QLabel(linePage);
+        lineOut->setObjectName(QStringLiteral("lineResult"));
+        lineOut->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        lineForm->addRow(tr("Layer of this board"), lineLayer);
+        lineForm->addRow(tr("Width of the track"), lineWidth);
+        lineForm->addRow(tr("Frequency"), lineAt);
+        lineForm->addRow(tr("Length of the track"), lineLength);
+        lineForm->addRow(lineOut);
+        const auto asLine = [=, this] {
+            const double hertz = lineAt->value() * 1e9, along = lineLength->value();
+            const core::TrackLine line = core::trackLine(m_session.board, lineLayer->currentIndex(), fromMm(lineWidth->value()), hertz);
+            if (line.ohms <= 0) {
+                lineOut->setText(tr("There is no plane to count this track against."));
+                return;
+            }
+            lineOut->setText(tr("Dielectric there: permittivity %1, loss tangent %2\nImpedance %3 Ω, delay %4 ps/mm, a wave is %5 mm long\nLoss in the copper %6 dB/m, in the dielectric %7 dB/m")
+                                 .arg(line.epsilon, 0, 'f', 3).arg(line.loss, 0, 'f', 4).arg(line.ohms, 0, 'f', 1).arg(line.delay, 0, 'f', 3).arg(1e12 / hertz / line.delay, 0, 'f', 1)
+                                 .arg(line.copperLoss, 0, 'f', 2).arg(line.dielectricLoss, 0, 'f', 2) +
+                             QLatin1Char('\n') + tr("The whole track: %1 ps, %2 dB\nThe loss tangent and the frequency a dielectric was measured at are set in Board Setup, Layers. Rough copper loses more.")
+                                 .arg(along * line.delay, 0, 'f', 1).arg((line.copperLoss + line.dielectricLoss) * along / 1000, 0, 'f', 3));
+        };
+        for (QDoubleSpinBox* spin : {lineWidth, lineAt, lineLength}) connect(spin, &QDoubleSpinBox::valueChanged, dialog, asLine);
+        connect(lineLayer, &QComboBox::currentIndexChanged, dialog, asLine);
+        asLine();
+        tabs->addTab(linePage, tr("Line at a Frequency"));
+
         // What a via carries: the plated wall of its hole is the conductor.
         auto* viaPage = new QWidget(dialog);
         auto* viaForm = new QFormLayout(viaPage);
@@ -2602,6 +2638,13 @@ void MainWindow::buildActions() {
         tabs->addTab(scrolled(inverterLossPage(m_session.board.schematic, dialog)), tr("Inverter Losses (IGBT, IPM)"));
         dialog->resize(760, 620);
         dialog->show();
+    });
+    add(board, nullptr, "smith", QT_TR_NOOP("Smith Chart..."), {}, [this] {
+        auto* window = findChild<SmithWindow*>(QStringLiteral("smithWindow"));
+        if (!window) window = new SmithWindow(this);
+        window->show();
+        window->raise();
+        window->activateWindow();
     });
     add(board, nullptr, "", QT_TR_NOOP("Placement Rotations..."), {}, [this] {
         // By how much the placement files turn the parts of a footprint further: one row per footprint.
@@ -7892,11 +7935,12 @@ void MainWindow::editRules() {
     }
     const core::Rules rules = setup.rules();
     const std::vector<core::Board::StackLayer> stack = setup.stackup();
-    if (rules == m_session.board.rules && stack == m_session.board.stackup) {
+    if (rules == m_session.board.rules && stack == m_session.board.stackup && setup.signalFrequency() == m_session.board.signalFrequency) {
         return;
     }
     m_session.checkpoint();
     m_session.board.rules = rules;
+    m_session.board.signalFrequency = setup.signalFrequency();
     if (stack != m_session.board.stackup) {
         core::setStackup(m_session.board, stack);  // the window lets nothing through that would be refused here
     }

@@ -117,8 +117,12 @@ private:
                 m_file << "      (layer " << quoted(m_board.layerName(copper++)) << " (type \"copper\") (thickness " << mm(layer.thickness) << "))\n";
             } else {
                 const bool prepreg = layer.name.find("repreg") != std::string::npos;
-                m_file << "      (layer \"dielectric " << ++between << "\" (type \"" << (prepreg ? "prepreg" : "core") << "\") (thickness " << mm(layer.thickness) << ") (material \"FR4\") (epsilon_r "
-                       << number(layer.epsilon > 0 ? layer.epsilon : 4.5) << ") (loss_tangent 0.02))\n";
+                m_file << "      (layer \"dielectric " << ++between << "\" (type \"" << (prepreg ? "prepreg" : "core") << "\") (thickness " << mm(layer.thickness) << ") (material " << quoted(layer.name.empty() || layer.name == "prepreg" || layer.name == "core" ? std::string("FR4") : layer.name) << ") (epsilon_r "
+                       << number(layer.epsilon > 0 ? layer.epsilon : 4.5) << ")";
+                // Without a loss tangent KiCad takes its own for FR4 (0.02).
+                if (layer.loss > 0) m_file << " (loss_tangent " << number(layer.loss) << ")";
+                m_file << ")\n";
+                if (layer.measuredAt > 0) m_out.note("How the dielectrics change with the frequency needs KiCad 11 and was left out.");
             }
         }
         m_file << "      (layer \"B.Mask\" (type \"Bottom Solder Mask\") (thickness 0.01))\n      (layer \"B.Paste\" (type \"Bottom Solder Paste\"))\n      (layer \"B.SilkS\" (type \"Bottom Silk Screen\"))\n"

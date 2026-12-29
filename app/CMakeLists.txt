@@ -56,6 +56,8 @@ add_library(ctrleda_ui STATIC
   src/Shapes.h
   src/Shapes.cpp
   src/PowerWindow.h
+  src/SmithWindow.h
+  src/SmithWindow.cpp
   src/PowerWindow.cpp
   src/Findings.h
   src/Findings.cpp
