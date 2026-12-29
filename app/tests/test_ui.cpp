@@ -79,6 +79,7 @@
 #include "Appearance.h"
 #include "Application.h"
 #include "ctrleda/io/KicadImport.h"
+#include "ctrleda/core/Ellipse.h"
 #include "ctrleda/core/Length.h"
 #include "BoardSetup.h"
 #include "JobsDialog.h"
@@ -8593,8 +8594,8 @@ private slots:
         QVERIFY(menu);
         auto* view = window.findChild<BoardView*>();
         QVERIFY(view);
-        // "Show Grid", a separator and one entry for each step.
-        QCOMPARE(menu->actions().size(), qsizetype(BoardView::grids().size() + 2));
+        // "Show Grid", the polar grids, a separator and one entry for each step.
+        QCOMPARE(menu->actions().size(), qsizetype(BoardView::grids().size() + 3));
         for (QAction* action : menu->actions()) {
             if (action->data().toLongLong() == 1'270'000) action->trigger();
         }
@@ -9574,6 +9575,144 @@ private slots:
         source.path = "gone.sqlite";
         QVERIFY(!sources::fetch(source, place.path()).error.isEmpty());
         QVERIFY(!QFileInfo::exists(place.filePath("gone.sqlite")));
+    }
+
+    void ellipsesAreDrawnAndThePolarGridHolds() {
+        const auto giveBack = qScopeGuard([] {
+            for (const char* key : {"board/polarStep", "board/polarPlace"}) QSettings().remove(QString::fromLatin1(key));
+        });
+        MainWindow window;
+        window.resize(1500, 950);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        window.session().board = sample();
+        window.session().notify();
+        window.showBoard();
+        auto* view = window.findChild<BoardView*>();
+        if (view->is3d()) view->set3d(false);
+        Board& board = window.session().board;
+        board.drawings.clear();
+        view->setGrid(fromMm(1));
+        view->fit();
+        const auto start = [&](const char* name) { window.findChild<QAction*>(QStringLiteral("cmd:") + QLatin1String(name))->trigger(); };
+        const auto click = [&](double x, double y) {
+            QTest::mouseMove(view, at(*view, x, y));
+            QTest::mouseClick(view, Qt::LeftButton, Qt::NoModifier, at(*view, x, y));
+        };
+        start("Draw an Ellipse");
+        QCOMPARE(view->drawKind(), BoardView::DrawKind::Ellipse);
+        click(10, 8);
+        QTest::mouseMove(view, at(*view, 15, 10));
+        QCOMPARE(view->drawMeasure(), QStringLiteral("10 \u00d7 4 mm"));
+        click(15, 10);
+        QCOMPARE(board.drawings.size(), std::size_t(1));
+        auto ellipse = ctrleda::core::ellipseOf(board.drawings[0].points);
+        QVERIFY(ellipse);
+        QCOMPARE(ellipse->centre, (Point{fromMm(10), fromMm(8)}));
+        QCOMPARE(std::llround(ellipse->along), 5'000'000LL);
+        QCOMPARE(std::llround(ellipse->across), 2'000'000LL);
+        // Its window: turned, then only a part of it.
+        const auto edit = [&](const std::function<void(QDialog*)>& change) {
+            QTimer::singleShot(100, &window, [&window, change] {
+                auto* dialog = window.findChild<QDialog*>("boardDrawing");
+                QVERIFY(dialog);
+                QCOMPARE(dialog->findChild<QComboBox*>("kind")->currentIndex(), 5);
+                change(dialog);
+                picture(dialog, "ellipse.png");
+                dialog->accept();
+            });
+            window.editBoardDrawing(0);
+        };
+        edit([](QDialog* dialog) {
+            QCOMPARE(dialog->findChild<QDoubleSpinBox*>("across")->value(), 2.0);
+            dialog->findChild<QDoubleSpinBox*>("turned")->setValue(30);
+        });
+        ellipse = ctrleda::core::ellipseOf(board.drawings[0].points);
+        QVERIFY(ellipse && std::abs(ellipse->angle - 30) < 0.001);
+        edit([](QDialog* dialog) { dialog->findChild<QDoubleSpinBox*>("to")->setValue(90); });
+        QVERIFY(board.drawings.size() > 3);
+        QVERIFY(board.drawings[0].group > 0 && board.drawings[0].group == board.drawings.back().group);
+        QCOMPARE(board.drawings[0].kind, FootprintGraphic::Kind::Arc);
+
+        // An elliptic board.
+        start("Elliptic Outline");
+        click(20, 15);
+        click(40, 27);
+        QVERIFY(ctrleda::core::ellipseOf(board.outline));
+        QVERIFY(!view->hasCorners());
+
+        // The polar grid: what is drawn lands on its rings and rays.
+        board.gridOrigin = {fromMm(20), fromMm(15)};
+        window.session().notify();
+        QAction* thirty = nullptr;
+        for (QAction* action : window.findChild<QMenu*>("polarMenu")->actions()) if (action->data().toDouble() == 30.0) thirty = action;
+        QVERIFY(thirty);
+        thirty->trigger();
+        QCOMPARE(view->polarStep(), 30.0);
+        window.findChild<QAction*>("cmd:Polar Coordinates")->trigger();
+        board.drawings.clear();
+        start("Draw a Line");
+        click(20.1, 15.1);
+        const double c = std::cos(30 * 3.14159265358979323846 / 180) * 10, s = 5;
+        click(20 + c + 0.2, 15 + s - 0.2);
+        QCOMPARE(board.drawings.size(), std::size_t(1));
+        QCOMPARE(board.drawings[0].a, (Point{fromMm(20), fromMm(15)}));
+        QVERIFY(std::abs(board.drawings[0].b.x - fromMm(20 + c)) <= 1 && std::abs(board.drawings[0].b.y - fromMm(20)) <= 1);
+        QTest::keyClick(view, Qt::Key_Escape);
+        QTest::mouseMove(view, at(*view, 20, 25));
+
+        bool said = false;
+        for (QLabel* label : window.findChildren<QLabel*>()) said = said || label->text().contains(QStringLiteral("\u03b8 90"));
+        QVERIFY(said);
+        QTest::qWait(300);
+        picture(&window, "polar.png");
+
+        // On the sheet.
+        ctrleda::mcp::Session session;
+        SchematicView sheet(session);
+        sheet.resize(800, 600);
+        sheet.setTool(SchematicView::Tool::Ellipse);
+        QTest::mouseClick(&sheet, Qt::LeftButton, Qt::NoModifier, QPoint(300, 300));
+        QTest::mouseClick(&sheet, Qt::LeftButton, Qt::NoModifier, QPoint(500, 220));
+        QCOMPARE(session.board.schematic.drawings.size(), std::size_t(1));
+        QVERIFY(ctrleda::core::ellipseOf(session.board.schematic.drawings[0].points));
+    }
+
+    void aProjectGoesToKicad() {
+        const QTemporaryDir place;
+        MainWindow window;
+        window.show();
+        QVERIFY(window.openFile(QStringLiteral(CTRLEDA_EXAMPLES "/ctrl32-eval/ctrl32-eval-s3.ctrlboard")));
+        QStringList told;
+        QMessageBox::StandardButton answer = QMessageBox::Ok;
+        // The windows that come up, each answered.
+        const auto watch = [&] {
+            QTimer::singleShot(200, &window, [&] {
+                auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                QVERIFY(box);
+                told << box->text();
+                if (QAbstractButton* button = box->button(answer)) button->click(); else box->reject();
+            });
+        };
+        const QString path = place.filePath("out.kicad_pro");
+        watch();
+        QVERIFY(window.exportKicadProject(path, 9));
+        for (const char* ending : {"kicad_pro", "kicad_pcb", "kicad_sch"}) QVERIFY2(QFileInfo::exists(place.filePath(QString("out.") + ending)), ending);
+        QCOMPARE(told.size(), 1);
+        QVERIFY2(told[0].contains("KiCad 9"), qPrintable(told[0]));
+        // What is there already is not written over without asking.
+        const QDateTime was = QFileInfo(place.filePath("out.kicad_pcb")).lastModified();
+        answer = QMessageBox::Cancel;
+        watch();
+        QVERIFY(!window.exportKicadProject(path, 8));
+        QVERIFY2(told.last().contains("out.kicad_pcb"), qPrintable(told.last()));
+        QCOMPARE(QFileInfo(place.filePath("out.kicad_pcb")).lastModified(), was);
+        // And it opens here again.
+        const Board there = ctrleda::io::importKicadProject(path.toStdString());
+        QVERIFY(!there.footprints.empty());
+        QVERIFY(!there.schematic.symbols.empty());
+        const QList<QAction*> exports = window.findChild<QMenu*>("exportMenu")->actions();
+        QVERIFY(std::any_of(exports.begin(), exports.end(), [](QAction* action) { return action->text().contains("KiCad"); }));
     }
 
     void jobsAreSetAndRunInTheirWindow() {

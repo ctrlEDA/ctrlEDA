@@ -8,6 +8,7 @@
 #include "LengthBox.h"
 #include "PartPreview.h"
 
+#include "ctrleda/core/Ellipse.h"
 #include "ctrleda/core/Ipc7351.h"
 
 #include <algorithm>
@@ -1791,6 +1792,7 @@ void LibraryEditor::buildTools(QToolBar* bar) {
     tool(Draw::Line, "sch-line", tr("Line") + QStringLiteral("  (L)"));
     tool(Draw::Rectangle, "sch-rect", tr("Rectangle"));
     tool(Draw::Circle, "sch-circle", tr("Circle"));
+    tool(Draw::Ellipse, "sch-ellipse", tr("Ellipse"));
     tool(Draw::Arc, "sch-arc", tr("Arc"));
     tool(Draw::Polygon, "sch-polygon", tr("Polygon"));
     tool(Draw::Text, "sch-text", tr("Text") + QStringLiteral("  (T)"));
@@ -1858,6 +1860,7 @@ void LibraryEditor::showHint() {
             break;
         case Draw::Line: text = tr("Line: a click for each end, Esc ends"); break;
         case Draw::Rectangle: text = tr("Rectangle: two opposite corners, Esc ends"); break;
+        case Draw::Ellipse: text = tr("Ellipse: its middle and a corner of the box around it, Esc ends"); break;
         case Draw::Circle: text = tr("Circle: its middle and a point on it, Esc ends"); break;
         case Draw::Arc: text = tr("Arc: its start, its end and a point it passes, Esc ends"); break;
         case Draw::Polygon: text = tr("Polygon: a click for each corner, Enter closes it, Esc ends"); break;
@@ -3479,7 +3482,23 @@ void PartCanvas::mousePressEvent(QMouseEvent* event) {
             return;
         }
         const Coord radius = static_cast<Coord>(std::llround(std::hypot(static_cast<double>(at.x - m_drawFrom.x), static_cast<double>(at.y - m_drawFrom.y))));
-        if (m_symbolMode) {
+        if (m_draw == Draw::Ellipse) {
+            const std::vector<Point> ring = ctrleda::core::ellipseOutline({m_drawFrom, std::abs(static_cast<double>(at.x - m_drawFrom.x)), std::abs(static_cast<double>(at.y - m_drawFrom.y)), 0});
+            if (ring.empty()) return;   // no width or no height yet
+            if (m_symbolMode) {
+                SymbolGraphic graphic;
+                graphic.kind = SymbolGraphic::Kind::Polygon;
+                graphic.unit = m_shownUnit;
+                graphic.points = ring, graphic.a = ring.front();
+                m_symbol.graphics.push_back(graphic);
+            } else {
+                FootprintGraphic graphic;
+                graphic.kind = FootprintGraphic::Kind::Polygon;
+                graphic.layer = m_drawLayer, graphic.back = m_drawBack, graphic.width = m_drawWidth;
+                graphic.points = ring;
+                m_footprint.graphics.push_back(graphic);
+            }
+        } else if (m_symbolMode) {
             SymbolGraphic graphic;
             graphic.unit = m_shownUnit;
             graphic.a = m_drawFrom;
@@ -3626,8 +3645,8 @@ void PartCanvas::mousePressEvent(QMouseEvent* event) {
                 } else if (g.kind == SymbolGraphic::Kind::Rect) {
                     handles = {{g.a, 3}, {g.b, 12}, {{g.a.x, g.b.y}, 9}, {{g.b.x, g.a.y}, 6}};
                 } else if (g.kind == SymbolGraphic::Kind::Polygon) {
-                    // A corner of a polygon: 16 and its number.
-                    for (std::size_t i = 0; i < g.points.size(); ++i) handles.push_back({g.points[i], 16 + static_cast<int>(i)});
+                    // A corner of a polygon: 16 and its number. An ellipse is moved as a whole.
+                    for (std::size_t i = 0; i < g.points.size() && !ctrleda::core::ellipseOf(g.points); ++i) handles.push_back({g.points[i], 16 + static_cast<int>(i)});
                 }
             } else if (m_graphicWas.kind == FootprintGraphic::Kind::Line || m_graphicWas.kind == FootprintGraphic::Kind::Arc) {
                 handles = {{m_graphicWas.a, 3}, {m_graphicWas.b, 12}};
@@ -3635,7 +3654,7 @@ void PartCanvas::mousePressEvent(QMouseEvent* event) {
                     handles.push_back({ctrleda::core::arcMiddle(m_graphicWas.a, m_graphicWas.b, m_graphicWas.radius), kBowHandle});
                 }
             } else if (m_graphicWas.kind == FootprintGraphic::Kind::Polygon) {
-                for (std::size_t i = 0; i < m_graphicWas.points.size(); ++i) handles.push_back({m_graphicWas.points[i], 16 + static_cast<int>(i)});
+                for (std::size_t i = 0; i < m_graphicWas.points.size() && !ctrleda::core::ellipseOf(m_graphicWas.points); ++i) handles.push_back({m_graphicWas.points[i], 16 + static_cast<int>(i)});
             }
             for (const auto& [at, ends] : handles) {
                 if (QLineF(toScreen(at), event->position()).length() <= 7) {
@@ -4305,6 +4324,7 @@ void PartCanvas::paintTool(QPainter& painter) const {
     const QPointF from = toScreen(m_drawFrom), to = toScreen(m_drawTo);
     if (m_draw == Draw::Line) painter.drawLine(from, to);
     else if (m_draw == Draw::Rectangle) painter.drawRect(QRectF(from, to).normalized());
+    else if (m_draw == Draw::Ellipse) painter.drawEllipse(from, std::abs(to.x() - from.x()), std::abs(to.y() - from.y()));
     else if (m_draw == Draw::Polygon) {
         QPolygonF shape;
         for (Point corner : m_corners) shape << toScreen(corner);

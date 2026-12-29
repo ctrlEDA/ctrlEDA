@@ -32,6 +32,7 @@
 #include "ctrleda/io/TextBoards.h"
 #include "ctrleda/io/EasyEdaImport.h"
 #include "ctrleda/io/Jobs.h"
+#include "ctrleda/io/KicadExport.h"
 #include "ctrleda/io/KicadImport.h"
 #include "ctrleda/jobs/Run.h"
 #include "ctrleda/mcp/Session.h"
@@ -61,6 +62,8 @@ void printUsage(std::ostream& out) {
         << "                            (.prj .pcb .sch), EasyEDA (.json .epro .epro2 .zip),\n"
         << "                            PADS (.pcb .sch .asc .txt), or what P-CAD and gEDA keep as text (.pcb .sch); --board names\n"
         << "                            one of several boards in a project of EasyEDA Pro. import-kicad is the same.\n"
+        << "  export-kicad <board> -o <project.kicad_pro> [--for 6|7|8|9] [--replace]\n"
+        << "                            the design as a project of KiCad: board, schematic, rules; for KiCad 8 unless said\n"
         << "  ctrleda-cli jobs <board.ctrlboard> [--output <name>]... [--from <file>] [--list] [--commands] [--stop]\n"
         << "                            Run the jobs of a board: checks, Gerber and drill files, lists, pictures ... into the\n"
         << "                            folders and ZIP files its outputs name. --output runs one of them (by its name, its\n"
@@ -704,6 +707,31 @@ int main(int argc, char* argv[]) {
             return 2;
         }
         return runJobs(input, from, wanted, list, commands, stop);
+    }
+    if (command == "export-kicad") {
+        std::string input, output;
+        int version = 8;
+        bool replace = false;
+        for (int i = 2; i < argc; ++i) {
+            const std::string_view argument = argv[i];
+            if (argument == "-o" && i + 1 < argc) output = argv[++i];
+            else if (argument == "--for" && i + 1 < argc) version = std::atoi(argv[++i]);
+            else if (argument == "--replace") replace = true;
+            else input = argument;
+        }
+        if (input.empty() || output.empty()) {
+            std::cerr << "export-kicad needs a board and -o <project.kicad_pro>\n";
+            return 2;
+        }
+        try {
+            std::vector<std::string> notes;
+            for (const std::string& file : ctrleda::io::writeKicadProject(ctrleda::io::loadBoard(input), output, version, replace, &notes)) std::cout << "Written: " << file << "\n";
+            for (const std::string& note : notes) std::cout << "Note: " << note << "\n";
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << "\n";
+            return 1;
+        }
+        return 0;
     }
     if (command == "import-kicad" || command == "import-project") {
         std::string input, output, which;

@@ -86,6 +86,8 @@ public:
     // Opens a copy left behind as the board of this window, unsaved, under the file it is a copy of.
     bool recoverCopy(const Recovery::Entry& entry);
 
+    // Writes the design as a project of KiCad; asks before it writes over files of the same names.
+    bool exportKicadProject(const QString& path, int version);
     bool openFile(const QString& path);
     // The same for a file of any program known here: a board of ctrlEDA is opened, a project of another one brought in.
     bool openAny(const QString& path);
@@ -410,6 +412,8 @@ private:
     // The unit lengths are shown in at the cursor: "mm", "mil" or "in". Files and rules stay in millimetres.
     QString m_units = QStringLiteral("mm");
     QString positionText(double xMm, double yMm) const;
+    QString polarText(double xMm, double yMm) const;   // from the grid origin of the board
+    bool m_polarPlace = false;
     QLabel* m_open = nullptr;
     QLabel* m_agent = nullptr;
 };

@@ -12,6 +12,7 @@
 #include <QComboBox>
 #include <QToolButton>
 #include "Icons.h"
+#include "ctrleda/core/Ellipse.h"
 #include "ctrleda/core/Zones.h"
 #include "IconChoice.h"
 #include <QCoreApplication>
@@ -781,6 +782,22 @@ bool editSheetDrawing(QWidget* parent, ctrleda::mcp::Session& session, Schematic
     general->addRow(tr("Width"), width);
     general->addRow(tr("Colour"), colourRow);
     general->addRow(filled);
+    // An ellipse says its place and its size.
+    const std::optional<Ellipse> ellipse = drawing.kind == SymbolGraphic::Kind::Polygon ? ellipseOf(drawing.points) : std::nullopt;
+    QDoubleSpinBox *middleX = nullptr, *middleY = nullptr, *along = nullptr, *across = nullptr;
+    QDoubleSpinBox* turned = nullptr;
+    if (ellipse) {
+        middleX = length(&window.dialog, "x", ellipse->centre.x), middleY = length(&window.dialog, "y", ellipse->centre.y);
+        along = length(&window.dialog, "along", static_cast<Coord>(std::llround(ellipse->along)), 0.1, 2000), across = length(&window.dialog, "across", static_cast<Coord>(std::llround(ellipse->across)), 0.1, 2000);
+        turned = new QDoubleSpinBox(&window.dialog);
+        turned->setObjectName(QStringLiteral("turned"));
+        turned->setRange(-360, 360), turned->setDecimals(3), turned->setSuffix(QStringLiteral(" \u00b0")), turned->setValue(ellipse->angle);
+        general->addRow(tr("X (middle)"), middleX);
+        general->addRow(tr("Y (middle)"), middleY);
+        general->addRow(tr("Radius"), along);
+        general->addRow(tr("Other radius"), across);
+        general->addRow(tr("Ellipse turned by"), turned);
+    }
     // A closed shape can be a rule area.
     const bool closed = drawing.kind == SymbolGraphic::Kind::Rect || drawing.kind == SymbolGraphic::Kind::Polygon;
     QFormLayout* rules = window.page(tr("Rule Area"));
@@ -814,6 +831,11 @@ bool editSheetDrawing(QWidget* parent, ctrleda::mcp::Session& session, Schematic
     changed.stroke = static_cast<SymbolGraphic::Stroke>(stroke->currentData().toInt());
     changed.width = fromMm(width->value()) == fromMm(0.2) ? 0 : fromMm(width->value());
     changed.filled = filled->isEnabled() && filled->isChecked();
+    if (ellipse) {
+        const Ellipse wanted{{fromMm(middleX->value()), fromMm(middleY->value())}, static_cast<double>(fromMm(along->value())), static_cast<double>(fromMm(across->value())), turned->value()};
+        const bool same = wanted.centre == ellipse->centre && std::abs(wanted.along - ellipse->along) < 100 && std::abs(wanted.across - ellipse->across) < 100 && std::abs(wanted.angle - ellipse->angle) < 0.001;
+        if (!same) changed.points = ellipseOutline(wanted), changed.a = changed.points.front();
+    }
     changed.area = area->isChecked();
     changed.netClass = changed.area ? netClass->currentText().trimmed().toStdString() : std::string();
     changed.partClass = changed.area ? partClass->text().trimmed().toStdString() : std::string();

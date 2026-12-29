@@ -278,7 +278,7 @@ public:
     // footprint takes a click for each corner; a click on the first corner, a double click or Enter closes it,
     // Backspace takes the last corner away.
     // Pin puts down a pin or a pad with each click (R turns it before that), Text asks what to write.
-    enum class Draw { None, Line, Rectangle, Circle, Arc, Polygon, Pin, Text };
+    enum class Draw { None, Line, Rectangle, Circle, Arc, Polygon, Pin, Text, Ellipse };
     void setDraw(Draw draw, ctrleda::core::DrawLayer layer = ctrleda::core::DrawLayer::Silkscreen, bool back = false, ctrleda::core::Coord width = 120'000);
     Draw draw() const { return m_draw; }
     // What the next click of the tool Pin puts down.

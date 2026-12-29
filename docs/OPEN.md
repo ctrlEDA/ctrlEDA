@@ -62,7 +62,7 @@ One list of what is missing, limited or unverified in ctrlEDA. Every item has a 
 | Mark | Size | What |
 | --- | --- | --- |
 | C-01 | S | Compared on the test boards and schematics of KiCad (47 boards, 37 schematics, 23 netlists) with what its tests expect, not with KiCad running. The nets agree in all 22 netlists its tests use. What differs on purpose: pours are always poured anew, not taken as they are stored in the file; one finding is told for a place or a pair, KiCad tells some twice; texts in copper are strokes. |
-| C-04 | S | Ellipses, polar grids, export to older versions of KiCad. |
+| C-07 | S | Export to KiCad: open the files in KiCad itself. So far they were read back with our importer (the examples, and nearly 290 KiCad projects), and their words compared with those KiCad knows. Pours go without their fill, 3D models of the libraries are left out. |
 | C-05 | M | Dielectrics that depend on the frequency, a Smith chart. |
 | C-06 | S | Read a printed Data Matrix, Code 128 and Code 39 with a scanner. A decoder of our own tests reads all of them back, and QR was read by another program. |
 

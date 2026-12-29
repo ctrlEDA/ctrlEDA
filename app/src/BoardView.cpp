@@ -38,6 +38,7 @@
 
 #include "Appearance.h"
 #include "LengthBox.h"
+#include "ctrleda/core/Ellipse.h"
 #include "ctrleda/core/StrokeFont.h"
 #include "ctrleda/core/BoardShape.h"
 #include "ctrleda/core/Copper.h"
@@ -552,6 +553,7 @@ void BoardView::setTool(Tool tool) {
                                              "It keeps copper out on every layer.")
               : tool == Tool::Draw && m_drawTarget != DrawTarget::Layer && m_drawKind == DrawKind::Rect ? tr("Rectangle: click one corner, then the opposite one. Its size is written beside the mouse; type a number to set it exactly. Esc ends.")
               : tool == Tool::Draw && m_drawTarget != DrawTarget::Layer && m_drawKind == DrawKind::Circle ? tr("Circle: click its middle, then its edge. Its diameter is written beside the mouse; type a number to set it exactly. Esc ends.")
+              : tool == Tool::Draw && m_drawKind == DrawKind::Ellipse ? tr("Ellipse: click its middle, then a corner of the box around it. Its size is written beside the mouse; type a number to set it exactly. Esc ends.")
               : tool == Tool::Draw && m_drawTarget != DrawTarget::Layer ? tr("Own shape: click each corner; a click on the first one, Enter or a double-click closes it. Type a number for the exact length of a side. Backspace takes a corner back, Esc ends.")
               : tool == Tool::Draw && m_drawKind == DrawKind::Dimension ? tr("Dimension on a layer: click the two points to measure between, then where the dimension line goes. An end put on a pad or on a corner of the board follows it. Esc ends.")
               : tool == Tool::Draw && m_drawKind == DrawKind::Arc ? tr("Arc on a layer: click its start, its end, then a point it passes. Esc ends.")
@@ -1135,7 +1137,13 @@ int BoardView::giveNetToPadAt(Point point, int net) {
     return 0;
 }
 
+Point BoardView::stepped(Point way) const {
+    const double step = static_cast<double>(m_grid);
+    return {static_cast<Coord>(std::llround(static_cast<double>(way.x) / step) * step), static_cast<Coord>(std::llround(static_cast<double>(way.y) / step) * step)};
+}
+
 Point BoardView::snapped(Point point) const {
+    if (m_polar > 0) return ctrleda::core::onPolarGrid(point, m_session.board.gridOrigin, m_grid, m_polar);
     // The grid runs through the board's grid origin.
     const double step = static_cast<double>(m_grid);
     const Point o = m_session.board.gridOrigin;
@@ -1163,7 +1171,7 @@ Point BoardView::drawPoint(Point cursor, bool freeAngle) const {
     const Point found = caught(cursor, &landed);
     if (landed || !(found == onGrid)) return found;   // something there to land on, also when it lies on the grid
     if (m_drawKind == DrawKind::Dimension && m_drawPoints.size() >= 2) return onGrid;   // the height of a dimension
-    const bool angled = (m_drawKind == DrawKind::Line || m_drawKind == DrawKind::Polygon) && !m_drawPoints.empty() && !freeAngle;
+    const bool angled = (m_drawKind == DrawKind::Line || m_drawKind == DrawKind::Polygon) && !m_drawPoints.empty() && !freeAngle && m_polar <= 0;
     if (!angled) return onGrid;
     // Along the nearest of the eight directions, its end on the grid where the direction meets it.
     const Point from = m_drawPoints.back();
@@ -1239,6 +1247,11 @@ void BoardView::setGrid(Coord grid) {
         m_grid = grid;
         update();
     }
+}
+
+void BoardView::setPolarStep(double degrees) {
+    m_polar = degrees > 0 && degrees <= 180 ? degrees : 0;
+    update();
 }
 
 void BoardView::setGridVisible(bool visible) {
@@ -1371,7 +1384,7 @@ Point BoardView::trackDragBy(const Board& start, Point cursor) const {
     if (track.bow != 0) {
         // An arc: as far as the mouse went.
         const Point from = toBoard(m_dragFrom);
-        return snapped({cursor.x - from.x, cursor.y - from.y});
+        return stepped({cursor.x - from.x, cursor.y - from.y});
     }
     // The line of the track goes through the grid point under the mouse - or, near one, through the middle of a
     // pad or a via of its net or the line of another of its tracks, so that no small step is left there.
@@ -2125,6 +2138,10 @@ void BoardView::drawClick(Point point) {
         drawing.kind = FootprintGraphic::Kind::Polygon;
         drawing.points = {a, {b.x, a.y}, b, {a.x, b.y}};
         if (a.x != b.x && a.y != b.y) made.push_back(drawing);
+    } else if (m_drawKind == DrawKind::Ellipse) {
+        drawing.kind = FootprintGraphic::Kind::Polygon;
+        drawing.points = ctrleda::core::ellipseOutline({a, std::abs(static_cast<double>(b.x - a.x)), std::abs(static_cast<double>(b.y - a.y)), 0});
+        if (!drawing.points.empty()) made.push_back(drawing);
     } else if (m_drawKind == DrawKind::Circle) {
         drawing.kind = FootprintGraphic::Kind::Circle;
         drawing.a = a;
@@ -2147,9 +2164,9 @@ void BoardView::drawClick(Point point) {
             finishEdit();
         }
     }
-    if (m_drawTarget != DrawTarget::Layer && (m_drawKind == DrawKind::Rect || m_drawKind == DrawKind::Circle)) {
+    if (m_drawTarget != DrawTarget::Layer && (m_drawKind == DrawKind::Rect || m_drawKind == DrawKind::Circle || m_drawKind == DrawKind::Ellipse)) {
         m_drawPoints.clear();
-        shapeDrawn(m_drawKind == DrawKind::Rect ? ctrleda::core::rectangleOutline(a, b) : ctrleda::core::circleOutline(a, drawing.radius));
+        shapeDrawn(m_drawKind == DrawKind::Ellipse ? drawing.points : m_drawKind == DrawKind::Rect ? ctrleda::core::rectangleOutline(a, b) : ctrleda::core::circleOutline(a, drawing.radius));
         return;
     }
     if (!made.empty() && m_drawLayer == DrawLayer::Edge) {
@@ -2284,6 +2301,7 @@ QString BoardView::drawMeasure() const {
     const auto shown = [](double millimetres) { return LengthBox::tableText(std::round(millimetres * 1000) / 1000); };
     const double dx = toMm(b.x - a.x), dy = toMm(b.y - a.y), length = std::hypot(dx, dy);
     if (m_drawKind == DrawKind::Rect) return QStringLiteral("%1 \u00d7 %2 %3").arg(shown(std::abs(dx)), shown(std::abs(dy)), LengthBox::units());
+    if (m_drawKind == DrawKind::Ellipse) return QStringLiteral("%1 \u00d7 %2 %3").arg(shown(2 * std::abs(dx)), shown(2 * std::abs(dy)), LengthBox::units());
     if (m_drawKind == DrawKind::Circle) return QStringLiteral("\u2300 %1 %2").arg(shown(2 * length), LengthBox::units());
     double angle = std::atan2(dy, dx) * 180 / 3.14159265358979323846;
     if (angle < 0) angle += 360;
@@ -3001,7 +3019,7 @@ bool BoardView::pickUpAtCursor(const std::vector<int>& indices) {
     m_session.checkpoint();
     const QPoint mouse = rect().contains(m_mouseAt) ? m_mouseAt : rect().center();
     const Point to = snapped(toBoard(mouse));
-    const Point shift = snapped({to.x - static_cast<Coord>((minX + maxX) / 2), to.y - static_cast<Coord>((minY + maxY) / 2)});
+    const Point shift = stepped({to.x - static_cast<Coord>((minX + maxX) / 2), to.y - static_cast<Coord>((minY + maxY) / 2)});
     for (int index : m_group) {
         Footprint& footprint = board.footprints[static_cast<std::size_t>(index)];
         if (!footprint.locked) footprint.position = {footprint.position.x + shift.x, footprint.position.y + shift.y};
@@ -4329,6 +4347,7 @@ std::size_t BoardView::baseDrawingKey(const Board& board, std::size_t key) const
     mix(calm() ? 1 : 0);
     mix(m_gridVisible ? 1 : 0);
     mix(static_cast<double>(m_grid));
+    mix(m_polar);
     mix(static_cast<double>(m_session.board.gridOrigin.x));
     mix(static_cast<double>(m_session.board.gridOrigin.y));
     for (bool hidden : m_hidden) mix(hidden ? 1 : 0);
@@ -4544,6 +4563,7 @@ BoardView::BaseJob BoardView::baseJob() const {
     job.centreY = m_centreY;
     job.side = side();
     job.grid = m_gridVisible ? toMm(m_grid) : 0;
+    job.polar = m_polar;
     job.dots = Appearance::colour(style.boardText);
     job.origin = QPointF(toMm(m_session.board.gridOrigin.x), toMm(m_session.board.gridOrigin.y));
     job.drawing = m_boardDrawing;
@@ -4571,7 +4591,29 @@ QImage BoardView::drawBase(const BaseJob& job, const std::function<void(QPainter
     const QRectF seen(QPointF(job.centreX - job.size.width() / 2.0 / job.scale - edge, bottom - edge), QPointF(job.centreX + job.size.width() / 2.0 / job.scale + edge, top + edge));
     under(base, seen);
     // The grid: dots, thinned out until they stand far enough apart to be of use.
-    if (job.grid > 0) {
+    if (job.grid > 0 && job.polar > 0) {
+        // Rings and rays: rings thinned out in the same way, rays begin where they stand far enough apart.
+        double step = job.grid;
+        for (int i = 0; step * job.scale < 24; ++i) step *= i % 3 == 1 ? 2.5 : 2.0;
+        QColor line = job.dots;
+        line.setAlpha(70);
+        base.setPen(QPen(line, 1 / job.scale));
+        base.setBrush(Qt::NoBrush);
+        // Only what the window shows: between the nearest and the farthest point of it from the origin.
+        const double halfWide = job.size.width() / 2.0 / job.scale, halfHigh = job.size.height() / 2.0 / job.scale;
+        const double dx = std::abs(job.origin.x() - job.centreX), dy = std::abs(job.origin.y() - job.centreY);
+        const double nearest = std::hypot(std::max(0.0, dx - halfWide), std::max(0.0, dy - halfHigh)), farthest = std::hypot(dx + halfWide, dy + halfHigh);
+        for (double r = std::max(1.0, std::floor(nearest / step)) * step; r <= farthest; r += step) base.drawEllipse(job.origin, r, r);
+        for (int ray = 0; ray * job.polar < 360 - 1e-9; ++ray) {
+            const double turn = ray * job.polar * 3.14159265358979323846 / 180;
+            // Every quarter from the middle; the others from where they are 6 pixels apart.
+            const bool quarter = std::abs(std::remainder(ray * job.polar, 90)) < 1e-9;
+            const double begin = quarter ? 0 : 6 / job.scale / (job.polar * 3.14159265358979323846 / 180);
+            if (begin >= farthest) continue;
+            const QPointF way(std::cos(turn), std::sin(turn));
+            base.drawLine(job.origin + way * begin, job.origin + way * farthest);
+        }
+    } else if (job.grid > 0) {
         double step = job.grid;
         for (int i = 0; step * job.scale < 12; ++i) step *= i % 3 == 1 ? 2.5 : 2.0;   // 1, 2, 5, 10, 20, 50 ... steps
         QColor dots = job.dots;
@@ -5213,6 +5255,8 @@ void BoardView::paintEvent(QPaintEvent*) {
         painter.setBrush(Qt::NoBrush);
         if (m_drawKind == DrawKind::Rect) {
             painter.drawRect(QRectF(first, now).normalized());
+        } else if (m_drawKind == DrawKind::Ellipse) {
+            painter.drawEllipse(first, std::abs(now.x() - first.x()), std::abs(now.y() - first.y()));
         } else if (m_drawKind == DrawKind::Circle) {
             const double radius = std::hypot(now.x() - first.x(), now.y() - first.y());
             painter.drawEllipse(first, radius, radius);
