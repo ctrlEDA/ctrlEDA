@@ -230,6 +230,21 @@ TEST_CASE("A Smith chart is drawn, and an AC simulation gives its impedances", "
     CHECK(seen[0].second.at(1, 1, 1).real() == Approx(1));         // open
     result.names[2] = "i(v2)";
     CHECK(io::sourceImpedances(schematic, result).empty());
+    // With ngspice itself: 100 ohm beside 10 pF.
+    if (!io::findNgspice().empty()) {
+        place("C1", "10p", "IN", "GND");
+        io::SimAnalysis analysis;
+        analysis.kind = io::SimAnalysis::Kind::Ac;
+        analysis.start = 1e6, analysis.stop = 1e9, analysis.points = 10;
+        const io::SimResult run = io::runSimulation(schematic, analysis, {"IN", "i(V1)"});
+        INFO(run.error << run.log);
+        const auto real = io::sourceImpedances(schematic, run);
+        REQUIRE(real.size() == 1);
+        for (std::size_t i = 0; i < real[0].second.frequencies.size(); ++i) {
+            const Complex expected = 1.0 / Complex{0.01, 2 * 3.14159265358979 * real[0].second.frequencies[i] * 10e-12};
+            CHECK(std::abs(real[0].second.at(i, 1, 1) - sm::gammaOf(expected, 50)) < 1e-4);
+        }
+    }
     double hertz = 0;
     for (const char* text : {"100M", "100 MHz", "100meg", "1e8", "0.1G"}) {
         CHECK(io::spiceFrequency(text, hertz));
