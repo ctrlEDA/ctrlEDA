@@ -915,6 +915,29 @@ void moreChecks(const Board& board, const std::vector<CopperItem>& items, const 
             }
         }
     }
+    if (asked("copper_sliver")) {
+        const std::vector<CopperItem> plain = collectCopper(board, false);
+        for (int layer = 0; layer < board.copperLayers; ++layer) {
+            for (const Sliver& one : copperSlivers(board, plain, layer)) {
+                char angle[32];
+                std::snprintf(angle, sizeof angle, "%.0f", one.degrees);
+                add("copper_sliver", "the copper on " + board.layerName(layer) + " runs out into a point of " + angle + " degrees", one.at, layer, one.degrees, 20);
+            }
+        }
+    }
+    if (asked("footprint_type")) {
+        for (const Footprint& footprint : board.footprints) {
+            if (footprint.mounting == Mounting::Unsaid) continue;
+            // The holes that carry heat away, the pegs and the marks of a part say nothing of how it is soldered.
+            const auto any = [&](PadType type) {
+                return std::any_of(footprint.pads.begin(), footprint.pads.end(), [&](const Pad& pad) { return pad.type == type && (pad.use == PadUse::Usual || pad.use == PadUse::Bga || pad.use == PadUse::TestPoint || pad.use == PadUse::PressFit); });
+            };
+            const bool holes = any(PadType::ThroughHole), surface = any(PadType::Smd);
+            if (!holes && !surface) continue;
+            if (holes == (footprint.mounting == Mounting::ThroughHole)) continue;
+            add("footprint_type", footprint.reference + (holes ? " says it is soldered on the surface but has pads with holes" : " says it is soldered through holes but has pads on the surface alone"), footprint.position, -1, 0, 0);
+        }
+    }
 }
 
 }  // namespace ctrleda::drc

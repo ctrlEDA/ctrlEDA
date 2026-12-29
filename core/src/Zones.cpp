@@ -381,6 +381,8 @@ void fillZone(Board& board, std::size_t index, bool keepLoosePieces, const std::
         Paths64 middles;
         for (const Paths64& piece : kept_pieces) middles.insert(middles.end(), piece.begin(), piece.end());
         poured[index] = Clipper2Lib::InflatePaths(middles, radius, Clipper2Lib::JoinType::Round, Clipper2Lib::EndType::Polygon, 2.0, kArc);
+        // Copper drawn as it is keeps its corners: the strokes only say where it reaches.
+        if (zone.solid) poured[index] = Clipper2Lib::Union(free, Clipper2Lib::FillRule::NonZero);
         for (const Path64& path : poured[index]) {
             std::vector<Point>& ring = zone.filled.emplace_back();
             for (const Point64& p : path) ring.push_back({static_cast<Coord>(p.x), static_cast<Coord>(p.y)});
@@ -663,6 +665,74 @@ std::vector<Neck> narrowPlaces(const Zone& zone, Coord least, const std::vector<
     };
     walk(whole);
     return necks;
+}
+
+std::vector<Sliver> copperSlivers(const Board& board, const std::vector<CopperItem>& items, int layer, double degrees, Coord least) {
+    Paths64 copper;
+    const auto ring = [&](Path64 path) {
+        if (path.size() < 3) return;
+        if (Clipper2Lib::Area(path) < 0) std::reverse(path.begin(), path.end());
+        copper.push_back(std::move(path));
+    };
+    for (const CopperItem& item : items) {
+        if (item.kind == CopperItem::Kind::Zone || !item.onLayer(layer)) continue;
+        if (item.kind == CopperItem::Kind::Track && board.tracks[static_cast<std::size_t>(item.index)].teardrop) continue;   // fine strands, not one shape
+        const Shape& shape = item.shape;
+        if (shape.kind == Shape::Kind::Polygon) {
+            Path64 path;
+            for (Vec2 p : shape.points) path.push_back(at(p));
+            ring(std::move(path));
+            continue;
+        }
+        const bool box = shape.kind == Shape::Kind::Rect;
+        const double r = shape.r, half = 3.14159265358979323846;
+        const int steps = r > 0 ? std::clamp(static_cast<int>(std::ceil(half / 2 / std::acos(std::max(0.0, 1 - kArc / std::max(r, 2 * kArc))) / 2)), 2, 32) : 0;
+        Path64 path;
+        const auto arc = [&](Vec2 middle, double from, double turn) {
+            const int n = std::max(1, static_cast<int>(std::lround(steps * turn / (half / 2))));
+            for (int k = 0; k <= (r > 0 ? n : 0); ++k) path.push_back(at({middle.x + r * std::cos(from + turn * k / n), middle.y + r * std::sin(from + turn * k / n)}));
+        };
+        if (box) {
+            arc({shape.b.x - r, shape.b.y - r}, 0, half / 2), arc({shape.a.x + r, shape.b.y - r}, half / 2, half / 2);
+            arc({shape.a.x + r, shape.a.y + r}, half, half / 2), arc({shape.b.x - r, shape.a.y + r}, 1.5 * half, half / 2);
+        } else {
+            const double along = std::atan2(shape.b.y - shape.a.y, shape.b.x - shape.a.x);
+            arc(shape.b, along - half / 2, half), arc(shape.a, along + half / 2, half);
+        }
+        ring(std::move(path));
+    }
+    for (const Zone& zone : board.zones) {
+        if (zone.layer != layer) continue;
+        for (const ZoneArea& area : zoneAreas(zone)) {
+            ring(pathOf(area.outline));
+            for (const auto& hole : area.holes) {
+                Path64 path = pathOf(hole);
+                if (Clipper2Lib::Area(path) > 0) std::reverse(path.begin(), path.end());
+                copper.push_back(std::move(path));
+            }
+        }
+    }
+    std::vector<Sliver> found;
+    const double sharp = std::cos(degrees * 3.14159265358979323846 / 180);
+    constexpr double kNear = 800;   // corners closer than this say nothing of a direction
+    for (const Path64& path : Clipper2Lib::Union(copper, Clipper2Lib::FillRule::NonZero)) {
+        const std::size_t n = path.size();
+        if (n <= 5 || Clipper2Lib::Area(path) <= 0) continue;   // not the holes
+        for (std::size_t i = 0; i < n; ++i) {
+            const Point64 tip = path[i];
+            const auto off = [&](std::size_t k) { return Vec2{static_cast<double>(path[k].x - tip.x), static_cast<double>(path[k].y - tip.y)}; };
+            std::size_t before = (i + n - 1) % n, after = (i + 1) % n;
+            if (std::hypot(off(before).x, off(before).y) < kNear) continue;   // the corner beside it was looked at
+            while (after != before && std::hypot(off(after).x, off(after).y) < kNear) after = (after + 1) % n;
+            if (after == before) break;
+            const Vec2 a = off(before), b = off(after);
+            const double la = std::hypot(a.x, a.y), lb = std::hypot(b.x, b.y), dot = (a.x * b.x + a.y * b.y) / (la * lb);
+            // Turning left at an outline that runs counter-clockwise: the copper is in the corner, not round it.
+            if (dot <= sharp || b.x * a.y - b.y * a.x <= 0 || std::hypot(a.x - b.x, a.y - b.y) <= static_cast<double>(least)) continue;
+            found.push_back({{tip.x, tip.y}, std::acos(std::min(1.0, dot)) * 180 / 3.14159265358979323846});
+        }
+    }
+    return found;
 }
 
 }  // namespace ctrleda::core

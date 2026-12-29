@@ -45,6 +45,10 @@ Versions are numbered MAJOR.MINOR.PATCH. Before version 1.0, MINOR means new fea
 - **Pads on inner layers only where they are needed**: Board → Unused Pads on Inner Layers, or in the properties of a via. Tracks and pours have more room, and Gerber, ODB++ and IPC-2581 carry only the pads that stay. Taken over from KiCad and Allegro.
 - **Texts in the SVG picture of a board** stand where they do on the board: aligned, as wide and as thick as they are made.
 - For agents: `cadence_project_import`, `diptrace_project_import`, `cadstar_project_import`, `easypc_project_import`, `inner_pads_unused`, `text_board_import`, `vias_stitch`, `parts_table`, `pins_swap`, `block_save`, `block_list`, `block_insert`, `board_merge`, `barcode_add`, `barcode_list`, and more in `rules_set`, `via_add`, `zone_add`, `zone_set` and the tools for lengths.
+- **Pins Together**: Board Setup says for every two kinds of pins whether they may be joined: fine, a warning or an error. The table of a KiCad project comes over where it was changed there.
+- **Two more checks**: copper that runs out into a sharp point which may come loose, and a footprint that says it is soldered on the surface or through holes while its pads say otherwise (off by default).
+- **What a pad is for**: castellated, for heat, a test point, a mark, press-fit, mechanical. The edge of the board may go through a castellated pad. It is a column of the pads in the library editor, and comes with an import of KiCad.
+- **Filled shapes of copper keep their corners**: they were rounded by half the thinnest stroke.
 
 ### Checked against KiCad's own test designs
 - **Nets of a KiCad schematic**: compared with the netlists KiCad keeps for its tests, and now the same. Entries of two signals that leave a bus at one point stay two nets; a bus goes into a sheet under another name; a bus with a global name joins sheets; a name with a line over it, `~{RST}`, is no bus; a plain name of the top sheet stays apart from a global one spelled the same; supplies that hold on their own sheet only; references of a sheet used twice in files of KiCad 6; net names made of a field of the sheet.

@@ -450,6 +450,7 @@ struct SchProblem {
     std::string message;
     Point at;
     std::string sheet = {};  // the sheet it is on: "" for the top one, else names joined with '/'
+    int weight = -1;         // when the finding says itself how much it counts (0 error, 1 warning), not its type
     bool warning = false;    // by the rules of the board only odd, not wrong (see checkSchematicOf() in SchCheck.h)
 };
 

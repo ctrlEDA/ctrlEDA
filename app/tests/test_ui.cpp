@@ -3311,6 +3311,14 @@ private slots:
         QVERIFY(!editor.preview()->hasSymbol());
 
         // The openings of one pad, and the corners of a polygon pad, are written in the table.
+        editor.table()->item(1, 16)->setText("Heat");
+        auto* mounting = editor.findChild<QComboBox*>("mounting");
+        QVERIFY(mounting && mounting->isVisibleTo(&editor));
+        mounting->setCurrentIndex(1);
+        emit mounting->activated(1);
+        QVERIFY(editor.footprint().pads[1].use == PadUse::Heat);
+        QVERIFY(editor.footprint().mounting == Mounting::Surface);
+        editor.table()->item(1, 16)->setText("");
         editor.table()->item(1, 10)->setText("0.1");
         editor.table()->item(1, 12)->setText("x");
         QVERIFY(editor.footprint().pads[1].maskExpansion == fromMm(0.1));
@@ -9418,6 +9426,30 @@ private slots:
         QVERIFY(atCorner);
         QVERIFY(pieces >= 4);
         QCOMPARE(session.undoStack.size(), steps + 1);
+    }
+
+    void thePinsThatGoTogetherAreATableInTheBoardSetup() {
+        Board board;
+        BoardSetup setup(board);
+        auto* table = setup.findChild<QTableWidget*>("pinPairs");
+        QVERIFY(table);
+        QCOMPARE(table->rowCount(), 9);
+        QCOMPARE(table->item(1, 1)->text(), QStringLiteral("Error"));   // two outputs
+        QString problem;
+        emit table->cellClicked(1, 1);
+        QCOMPARE(table->item(1, 1)->text(), QStringLiteral("\u2013"));
+        QVERIFY(table->item(1, 1)->font().bold());
+        QVERIFY((setup.rules(&problem).pinPairs == std::map<std::pair<std::string, std::string>, Severity>{{{"output", "output"}, Severity::Ignore}}));
+        emit table->cellClicked(0, 3);   // the other half is not for clicking
+        QCOMPARE(setup.rules(&problem).pinPairs.size(), std::size_t{1});
+        if (qEnvironmentVariableIsSet("CTRLEDA_SHOTS")) {
+            for (QTabWidget* tabs : setup.findChildren<QTabWidget*>()) for (int i = 0; i < tabs->count(); ++i) if (tabs->widget(i)->isAncestorOf(table)) tabs->setCurrentIndex(i);
+            setup.resize(1000, 700), setup.show(), QTest::qWait(100);
+            setup.grab().save(qEnvironmentVariable("CTRLEDA_SHOTS") + "/pinpairs.png");
+        }
+        setup.findChild<QPushButton*>("usualPinPairs")->click();
+        QVERIFY(setup.rules(&problem).pinPairs.empty());
+        QCOMPARE(table->item(1, 1)->text(), QStringLiteral("Error"));
     }
 
     void blindViasAreNamedInTheBoardSetup() {

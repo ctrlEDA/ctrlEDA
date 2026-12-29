@@ -2346,4 +2346,13 @@ void followReference(Board& board, const std::string& from, const std::string& t
     renameParts(board, {{from, to}});
 }
 
+static const char* const kPadUses[] = {"", "bga", "fiducial_of_part", "fiducial_of_board", "test_point", "heat", "castellated", "mechanical", "press_fit"};
+
+const char* padUseName(PadUse use) { return kPadUses[static_cast<int>(use)]; }
+
+PadUse padUseFromName(const std::string& name) {
+    for (int i = 1; i < 9; ++i) if (name == kPadUses[i]) return static_cast<PadUse>(i);
+    return PadUse::Usual;
+}
+
 }  // namespace ctrleda::core

@@ -96,6 +96,9 @@ QStringList padTypes() { return {LibraryEditor::tr("SMD"), LibraryEditor::tr("Th
 QStringList padShapes() {
     return {LibraryEditor::tr("Rectangle"), LibraryEditor::tr("Circle"), LibraryEditor::tr("Oval"), LibraryEditor::tr("Rounded rectangle"), LibraryEditor::tr("Polygon")};
 }
+QStringList padUses() {   // as PadUse
+    return {QString(), QStringLiteral("BGA"), LibraryEditor::tr("Mark of the part"), LibraryEditor::tr("Mark of the board"), LibraryEditor::tr("Test point"), LibraryEditor::tr("Heat"), LibraryEditor::tr("Castellated"), LibraryEditor::tr("Mechanical"), LibraryEditor::tr("Press-fit")};
+}
 QStringList pourChoices() { return {QString(), LibraryEditor::tr("Solid"), LibraryEditor::tr("Thermal relief"), LibraryEditor::tr("Not joined")}; }   // as PadConnection, the first: as the pour says
 QStringList directions() { return {LibraryEditor::tr("Body to the right"), LibraryEditor::tr("Body above"), LibraryEditor::tr("Body to the left"), LibraryEditor::tr("Body below")}; }
 QStringList graphicKinds() { return {LibraryEditor::tr("Line"), LibraryEditor::tr("Rectangle"), LibraryEditor::tr("Circle"), LibraryEditor::tr("Arc"), LibraryEditor::tr("Polygon"), LibraryEditor::tr("Text")}; }
@@ -542,6 +545,12 @@ LibraryEditor::LibraryEditor(ctrleda::mcp::Session& session, QWidget* parent) : 
     m_sameJoined->setObjectName(QStringLiteral("sameJoined"));
     m_localPower = new QCheckBox(tr("Names the net of its own sheet only"), right);
     m_localPower->setObjectName(QStringLiteral("localPower"));
+    m_mounting = new QComboBox(right);
+    m_mounting->setObjectName(QStringLiteral("mounting"));
+    m_mounting->addItems({tr("not said"), tr("on the surface"), tr("through holes")});
+    m_mounting->setToolTip(tr("How the part is soldered. The rule check can compare it with the pads."));
+    m_mountingLabel = new QLabel(tr("Soldered"), right);
+    form->addRow(m_mountingLabel, m_mounting);
     form->addRow(tr("Joined inside"), m_jumpers);
     form->addRow(m_sameJoined);
     form->addRow(m_localPower);
@@ -677,6 +686,7 @@ LibraryEditor::LibraryEditor(ctrleda::mcp::Session& session, QWidget* parent) : 
     connect(m_pinNames, &QCheckBox::clicked, this, edited);
     connect(m_maskBridges, &QCheckBox::clicked, this, edited);
     connect(m_sameJoined, &QCheckBox::clicked, this, edited);
+    connect(m_mounting, &QComboBox::activated, this, edited);
     connect(m_localPower, &QCheckBox::clicked, this, edited);
     connect(m_pinNumbers, &QCheckBox::clicked, this, edited);
     connect(m_pinNameOffset, &QDoubleSpinBox::valueChanged, this, edited);
@@ -826,7 +836,8 @@ void LibraryEditor::labelColumns() {
         m_graphics->horizontalHeaderItem(5)->setToolTip(tr("Of a polygon: its corners, as x y; x y; x y"));
     } else {
         m_rows->setHorizontalHeaderLabels({tr("Pad"), tr("Type"), tr("Shape"), in(QStringLiteral("X")), in(QStringLiteral("Y")), in(tr("Width")), in(tr("Height")),
-                                           tr("Rotation"), in(tr("Drill")), tr("Corners %"), in(tr("Mask +")), in(tr("Paste -")), tr("No paste"), in(tr("Outline of a polygon")), in(tr("Clearance")), tr("Pour")});
+                                           tr("Rotation"), in(tr("Drill")), tr("Corners %"), in(tr("Mask +")), in(tr("Paste -")), tr("No paste"), in(tr("Outline of a polygon")), in(tr("Clearance")), tr("Pour"), tr("Use")});
+        m_rows->horizontalHeaderItem(16)->setToolTip(tr("What the pad is for beside being soldered. The edge of the board may go through a castellated one; one for heat or of the mechanics does not say how the part is soldered"));
         m_rows->horizontalHeaderItem(14)->setToolTip(tr("The clearance around this pad alone, in place of every other rule; empty = by the rules"));
         m_rows->horizontalHeaderItem(15)->setToolTip(tr("How a copper pour of its net meets this pad; empty = as the pour says"));
         m_rows->horizontalHeaderItem(10)->setToolTip(tr("Mask opening larger than this pad by this much; empty = as the footprint or the board says"));
@@ -874,6 +885,8 @@ void LibraryEditor::setKind(Kind kind) {
     m_pattern->setText(symbol ? tr("Box from a pin list...") : tr("Pads in a pattern..."));
     m_ipc->setVisible(!symbol);
     m_layerForms->setVisible(!symbol);
+    m_mounting->setVisible(!symbol);
+    m_mountingLabel->setVisible(!symbol);
     for (QAction* action : m_footprintTools) action->setVisible(!symbol);
     m_drawLayerLabel->setVisible(!symbol);
     m_drawLayerBox->setVisible(!symbol);
@@ -898,7 +911,8 @@ void LibraryEditor::setKind(Kind kind) {
         m_graphics->setItemDelegateForColumn(6, new ChoiceDelegate(yesNo(), m_graphics));
         m_graphics->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     } else {
-        m_rows->setColumnCount(16);
+        m_rows->setColumnCount(17);
+        m_rows->setItemDelegateForColumn(16, new ChoiceDelegate(padUses(), m_rows));
         m_rows->setItemDelegateForColumn(15, new ChoiceDelegate(pourChoices(), m_rows));
         m_rows->setItemDelegateForColumn(1, new ChoiceDelegate(padTypes(), m_rows));
         m_rows->setItemDelegateForColumn(2, new ChoiceDelegate(padShapes(), m_rows));
@@ -1202,6 +1216,7 @@ void LibraryEditor::loadPart() {
         m_maskBridges->setChecked(m_footprint.maskBridges);
         m_jumpers->setText(QString::fromStdString(ctrleda::core::netTiesText(m_footprint.jumpers)));
         m_sameJoined->setChecked(m_footprint.sameNamesJoined);
+        m_mounting->setCurrentIndex(static_cast<int>(m_footprint.mounting));
         m_localPower->hide();
         if (!m_footprint.model) m_modelSource.reset();   // a new part, or one without a model
         showPlacement();
@@ -1300,6 +1315,7 @@ void LibraryEditor::fillRows() {
             put(row, 13, corners.join(QStringLiteral("; ")));
             put(row, 14, pad.clearance ? mmText(*pad.clearance) : QString());
             put(row, 15, pourChoices()[pad.pour ? static_cast<int>(*pad.pour) + 1 : 0]);
+            put(row, 16, padUses()[static_cast<int>(pad.use)]);
         }
     } else {
         m_rows->setRowCount(static_cast<int>(m_symbol.pins.size()));
@@ -1502,6 +1518,7 @@ void LibraryEditor::readTables() {
         m_footprint.maskBridges = m_maskBridges->isChecked();
         m_footprint.jumpers = ctrleda::core::netTiesFrom(m_jumpers->text().toStdString());
         m_footprint.sameNamesJoined = m_sameJoined->isChecked();
+        m_footprint.mounting = static_cast<ctrleda::core::Mounting>(m_mounting->currentIndex());
         m_footprint.pads.resize(static_cast<std::size_t>(m_rows->rowCount()));
         for (int row = 0; row < m_rows->rowCount(); ++row) {
             Pad& pad = m_footprint.pads[row];
@@ -1543,6 +1560,7 @@ void LibraryEditor::readTables() {
             pad.pasteShrink = own(11);
             pad.noPaste = !cell(m_rows, row, 12).trimmed().isEmpty();
             pad.clearance = own(14);
+            pad.use = static_cast<PadUse>(std::max(0, choice(m_rows, row, 16, padUses())));
             const int pour = choice(m_rows, row, 15, pourChoices());
             pad.pour = pour > 0 ? std::optional<PadConnection>(static_cast<PadConnection>(pour - 1)) : std::nullopt;
             // The corners of a polygon as the table has them, when they are three or more good pairs.

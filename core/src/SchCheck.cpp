@@ -77,9 +77,33 @@ bool conflict(PinType a, PinType b) {
            are(PinType::TriState, PinType::OpenCollector);
 }
 
+bool drives(PinType type) { return type == PinType::Output || type == PinType::PowerOut; }
+
 }  // namespace
 
-std::vector<SchProblem> furtherSchematicProblems(const Schematic& root, const SchLibrary& library) {
+const std::vector<PinType>& pinPairTypes() {
+    static const std::vector<PinType> types = {PinType::Input, PinType::Output, PinType::Bidirectional, PinType::TriState, PinType::Passive, PinType::Unspecified, PinType::PowerIn, PinType::PowerOut, PinType::OpenCollector};
+    return types;
+}
+
+Severity usualPinPairWeight(PinType a, PinType b) { return drives(a) && drives(b) ? Severity::Error : conflict(a, b) ? Severity::Warning : Severity::Ignore; }
+
+static std::pair<std::string, std::string> pairOf(PinType a, PinType b) {
+    const std::string x = pinTypeName(a), y = pinTypeName(b);
+    return {std::min(x, y), std::max(x, y)};
+}
+
+Severity pinPairWeight(const std::map<std::pair<std::string, std::string>, Severity>& pairs, PinType a, PinType b) {
+    const auto own = pairs.find(pairOf(a, b));
+    return own == pairs.end() ? usualPinPairWeight(a, b) : own->second;
+}
+
+void setPinPairWeight(std::map<std::pair<std::string, std::string>, Severity>& pairs, PinType a, PinType b, Severity weight) {
+    if (weight == usualPinPairWeight(a, b)) pairs.erase(pairOf(a, b));
+    else pairs[pairOf(a, b)] = weight;
+}
+
+std::vector<SchProblem> furtherSchematicProblems(const Schematic& root, const SchLibrary& library, const std::map<std::pair<std::string, std::string>, Severity>& pairs) {
     std::vector<SchProblem> found;
     std::vector<Sheet> sheets;
     for (const std::vector<int>& path : sheetPaths(root)) {
@@ -240,9 +264,13 @@ std::vector<SchProblem> furtherSchematicProblems(const Schematic& root, const Sc
         for (std::size_t i = 0; i < net.pins.size() && !told; ++i) {
             for (std::size_t j = i + 1; j < net.pins.size() && !told; ++j) {
                 const PinType a = typeOf[net.pins[i]], b = typeOf[net.pins[j]];
-                if (!conflict(a, b)) continue;
+                const Severity weight = pinPairWeight(pairs, a, b);
+                if (weight == Severity::Ignore || a == PinType::NoConnect || b == PinType::NoConnect) continue;
+                // Two outputs are a finding of their own, unless the rules say something else of them.
+                const bool own = pairs.count(pairOf(a, b)) > 0;
+                if (!own && drives(a) && drives(b)) continue;
                 const auto [at, sheet] = placeOf(net.pins[i].first);
-                found.push_back({"pin_conflict", std::string(pinWord(a)) + " " + net.pins[i].first + "." + net.pins[i].second + " and " + pinWord(b) + " " + net.pins[j].first + "." + net.pins[j].second + " are joined on " + net.name, at, sheet});
+                found.push_back({"pin_conflict", std::string(pinWord(a)) + " " + net.pins[i].first + "." + net.pins[i].second + " and " + pinWord(b) + " " + net.pins[j].first + "." + net.pins[j].second + " are joined on " + net.name, at, sheet, own ? static_cast<int>(weight) : -1});
                 told = true;
             }
         }
@@ -440,11 +468,30 @@ std::vector<SchProblem> checkSchematicOf(const Board& board, const SchLibrary& l
     std::vector<SchProblem> all = findSchematicNets(board.schematic).problems, kept;
     const auto append = [&](std::vector<SchProblem> next) { all.insert(all.end(), std::make_move_iterator(next.begin()), std::make_move_iterator(next.end())); };
     append(offGridPins(board.schematic));
-    append(furtherSchematicProblems(board.schematic, library));
+    // Outputs together, where the rules say something else of them: those the rules leave as they are stay findings.
+    if (std::any_of(board.rules.pinPairs.begin(), board.rules.pinPairs.end(), [](const auto& pair) { return drives(pinTypeFromName(pair.first.first)) && drives(pinTypeFromName(pair.first.second)); })) {
+        std::map<std::pair<std::string, std::string>, PinType> types;
+        for (const SchSymbol& symbol : flattenSchematic(board.schematic).symbols) for (const SymbolPin& pin : symbol.symbol.pins) types[{symbol.reference, pin.number}] = pin.type;
+        std::set<std::string> kept;   // the nets with two outputs that still are an error
+        for (const SchNet& net : findSchematicNets(board.schematic).nets) {
+            std::map<PinType, int> count;
+            for (const auto& pin : net.pins) if (drives(types[pin])) ++count[types[pin]];
+            for (const auto& [a, n] : count) for (const auto& [b, m] : count) {
+                if ((a != b || n > 1) && !board.rules.pinPairs.count(pairOf(a, b))) kept.insert(net.name);
+            }
+        }
+        std::erase_if(all, [&](const SchProblem& problem) {
+            if (problem.type != "output_conflict") return false;
+            const std::size_t on = problem.message.rfind(" on ");
+            return on == std::string::npos || !kept.count(problem.message.substr(on + 4));
+        });
+    }
+    append(furtherSchematicProblems(board.schematic, library, board.rules.pinPairs));
     append(std::move(more));
     for (SchProblem& problem : all) {
-        const Severity severity = schematicSeverityOf(board.rules, problem.type);
+        Severity severity = schematicSeverityOf(board.rules, problem.type);
         if (severity == Severity::Ignore) continue;
+        if (problem.weight >= 0) severity = static_cast<Severity>(problem.weight);
         const bool lookedAt = std::any_of(board.rules.excluded.begin(), board.rules.excluded.end(), [&](const Rules::Excluded& excluded) {
             return excluded.type == problem.type && excluded.at == problem.at && excluded.sheet == problem.sheet;
         });

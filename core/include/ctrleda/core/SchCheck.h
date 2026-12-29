@@ -15,7 +15,15 @@ struct SchLibrary {
     const std::map<std::string, SymbolDef>* symbols = nullptr;
     const std::map<std::string, Footprint>* footprints = nullptr;
 };
-std::vector<SchProblem> furtherSchematicProblems(const Schematic& schematic, const SchLibrary& library = {});
+// `pairs`: what pins that do not go together mean where it is not as usual (Rules::pinPairs).
+std::vector<SchProblem> furtherSchematicProblems(const Schematic& schematic, const SchLibrary& library = {}, const std::map<std::pair<std::string, std::string>, Severity>& pairs = {});
+
+// What it means that pins of these two types are on one net: by itself, and by the rules of a board. The types there is a
+// say about, in the order KiCad shows them.
+const std::vector<PinType>& pinPairTypes();
+Severity usualPinPairWeight(PinType a, PinType b);
+Severity pinPairWeight(const std::map<std::pair<std::string, std::string>, Severity>& pairs, PinType a, PinType b);
+void setPinPairWeight(std::map<std::pair<std::string, std::string>, Severity>& pairs, PinType a, PinType b, Severity weight);
 
 // Every kind of finding of a schematic, with what it means and its usual weight; a board's rules may give another
 // one (Rules::severity, by type, as for the findings of the board).

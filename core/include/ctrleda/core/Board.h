@@ -38,6 +38,12 @@ struct PadForm {
 // one layer by its number (1 is the first under the near side). A number goes before kInnerForms.
 constexpr int kFarForm = -1, kInnerForms = -2;
 
+// What a pad is for beside being soldered (KiCad's fabrication property): a castellated one is a hole the edge of the board
+// goes through, one for heat or of the mechanics says nothing of how the part is soldered.
+enum class PadUse { Usual, Bga, FiducialOfPart, FiducialOfBoard, TestPoint, Heat, Castellated, Mechanical, PressFit };
+const char* padUseName(PadUse use);          // "heat", "castellated"; "" for a usual one
+PadUse padUseFromName(const std::string& name);
+
 struct Pad {
     std::string name;
     PadType type = PadType::Smd;
@@ -73,6 +79,7 @@ struct Pad {
     // rules; and how a pour of its net meets it, whatever the pour says of the others.
     std::optional<Coord> clearance;
     std::optional<PadConnection> pour;
+    PadUse use = PadUse::Usual;
     int net = 0;          // index into Board::nets, 0 = not connected
 };
 
@@ -216,6 +223,9 @@ struct EnclosureNeighbour {
 // How much of its silkscreen a placed part shows. On a dense board the drawing of the parts only gets in the way.
 enum class SilkShown { All, NoTexts, None };
 
+// How a part is soldered, as the maker of the footprint says (KiCad's fabrication attribute).
+enum class Mounting { Unsaid, Surface, ThroughHole };
+
 struct Footprint {
     std::string reference;  // "R1", "U3"
     std::string value;      // "10k", "ESP32-C6-MINI-1"
@@ -264,6 +274,7 @@ struct Footprint {
     // Pads the part itself joins inside (the two legs of one side of a button, a wire bridge): one conductor, no track
     // between them is asked for. By groups of names, or all pads that share a name.
     std::vector<std::vector<std::string>> jumpers;
+    Mounting mounting = Mounting::Unsaid;
     bool sameNamesJoined = false;
     // The openings of the mask over its pads may run into each other, as at a connector with a very fine pitch.
     bool maskBridges = false;
@@ -555,6 +566,9 @@ struct Rules {
     std::vector<NetClass> classes;
     // Findings whose weight differs from the usual one, by the type of finding.
     std::map<std::string, Severity> severity;
+    // What two kinds of pins on one net mean where it is not as usual (see pinPairWeight() in SchCheck.h): the names of
+    // the two types, the first in the alphabet first.
+    std::map<std::pair<std::string, std::string>, Severity> pinPairs;
     bool operator==(const Rules&) const = default;
 };
 

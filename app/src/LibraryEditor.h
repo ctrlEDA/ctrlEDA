@@ -148,6 +148,8 @@ private:
     void askIpc();
     void askLayerForms();   // the copper of the chosen pad on the other layers
     class QPushButton* m_layerForms = nullptr;
+    class QComboBox* m_mounting = nullptr;
+    class QLabel* m_mountingLabel = nullptr;
     void askBox();
 
     ctrleda::mcp::Session& m_session;
