@@ -25,7 +25,7 @@ One list of what is missing, limited or unverified in ctrlEDA. Every item has a 
 | Mark | Size | What |
 | --- | --- | --- |
 | R-06 | L | Controlled impedance: check against a field solver and a manufacturer's calculator. |
-| R-07 | M | Autorouter on very dense boards (example ctrl32 eval S3: 43 × 23 mm, 96 parts). |
+| R-07 | M | Autorouter on very dense boards: 9 to 12 connections of 205 to 292 stay open on the hardest examples, and it takes one to three minutes there. On ctrl32 eval S3 (43 × 23 mm, 96 parts) at least 38 of 278 cannot be made at all: the parts stand too close to the pins. |
 | R-14 | S | Try the external router with FreeRouting itself; so far tested with a stand-in script. |
 | C-04 | S | Manufacturer profiles: Elecrow and Eurocircuits give no copper-to-edge distance, the values are careful guesses; thicker copper of the other manufacturers. |
 

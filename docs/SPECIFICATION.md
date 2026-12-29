@@ -81,6 +81,9 @@ The schematic is part of the board file, so one file holds the whole design and 
 - Differential pairs are routed as pairs, BGA packages are fanned out first, net classes, impedance and areas with rules are kept.
 - After routing, every connection is pulled once more with the others in place; the new way is kept if it is shorter or has fewer
   vias.
+- **A net that cannot be completed** gets the connections there is room for. A pad with no way out between the copper around it is
+  found at once and left out, so it does not cost the rest of its net; it is named in the result.
+- Short tracks into the pours give way to a signal that finds no other path, and are joined again afterwards.
 - Tracks drawn by hand stay and are continued. A connection that could not be made comes back with the reason.
 
 ## 6. Schematic

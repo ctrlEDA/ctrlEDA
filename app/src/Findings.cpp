@@ -503,6 +503,7 @@ const char* const kSentences[] = {
     QT_TRANSLATE_NOOP("Findings", "the step does not lead from start to stop"),
     QT_TRANSLATE_NOOP("Findings", "name the part to sweep"),
     QT_TRANSLATE_NOOP("Findings", "%1 cannot be reached: there is no room for a %2 track with the clearance rule"),
+    QT_TRANSLATE_NOOP("Findings", "no way out of %1 for a %2 track past the copper around"),
     QT_TRANSLATE_NOOP("Findings", "no free path to %1"),
     QT_TRANSLATE_NOOP("Findings", "no free path from %1 to the poured copper"),
     QT_TRANSLATE_NOOP("Findings", "no free path was found"),

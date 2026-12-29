@@ -59,6 +59,9 @@ struct NetResult {
     double lengthMm = 0;  // length of the tracks this run added
     int vias = 0;         // vias this run added
     std::string reason;   // why it failed, for the user or the agent
+    // Some of its pads have no way out: what stands around them - pads, the edge, copper laid by hand - leaves no room
+    // for a track. The rest of the net is routed. Moving the parts apart helps, another try does not.
+    bool walledIn = false;
 };
 
 struct Result {
