@@ -1884,8 +1884,89 @@ std::string pcbwayPlacement(const Board& board) {
 
 }  // namespace
 
+const std::vector<Assembler>& assemblers() {
+    static const std::vector<Assembler> all = {{"jlcpcb", "JLCPCB"}, {"pcbway", "PCBWay"}, {"seeed", "Seeed Fusion"}, {"nextpcb", "NextPCB"}, {"elecrow", "Elecrow"}, {"eurocircuits", "Eurocircuits"}};
+    return all;
+}
+
+namespace {
+
+// The tables with a row for each part number, for the assemblers and shops that go by it alone.
+std::string numberedBom(const Board& board, const std::string& maker) {
+    std::ostringstream out;
+    out << (maker == "seeed"          ? "Part/Designator,Manufacturer Part Number/Seeed SKU,Quantity,Part link"
+            : maker == "nextpcb"      ? "Designator,Quantity,Manufacturer Part Number,Procurement Type,Customer Note"
+            : maker == "elecrow"      ? "Reference,MPN,Description,Quantity,Purchase Link,DNP,Customer supplied"
+            : maker == "eurocircuits" ? "Reference Designator,Quantity,MPN,Manufacturer,Placed,Supplier,Supplier Part Number"
+                                      : "Quantity,Part Number,Manufacturer,Supplier,Supplier Part Number,References")
+        << '\n';
+    const auto said = [](const Footprint& part, const char* name) {
+        const std::string text = field(part, name);
+        return !text.empty() && text != "no" && text != "0";
+    };
+    // Lines of the bill of materials whose part number is the same are one line here: two footprints of a part, a value
+    // written in two ways. Without a number the line stays its own.
+    struct Line {
+        std::vector<std::string> references;
+        const Footprint* first;
+        bool placed, supplied;
+        std::string mpn;
+    };
+    std::vector<Line> lines;
+    for (const BomRow& row : bomRows(board)) {
+        std::vector<std::string> references;
+        const Footprint* first = nullptr;
+        for (const std::string& reference : row.references) {
+            const Footprint& part = board.footprints[static_cast<std::size_t>(board.findFootprint(reference))];
+            if (part.pads.empty() || isNotPlaced(part)) {
+                if (maker != "order") continue;   // nothing an assembler solders, but it is bought
+            }
+            if (!first) first = &part;
+            references.push_back(reference);
+        }
+        if (!first) continue;
+        const bool placed = !std::get<0>(row.key);
+        if (!placed && (maker == "seeed" || maker == "order")) continue;
+        const std::string sku = maker == "seeed" ? field(*first, "seeed") : std::string(), mpn = sku.empty() ? std::get<4>(row.key) : sku;
+        const bool supplied = said(*first, "customer_supplied");
+        const auto same = std::find_if(lines.begin(), lines.end(), [&](const Line& line) {
+            return !mpn.empty() && line.mpn == mpn && line.placed == placed && line.supplied == supplied && field(*line.first, "manufacturer") == std::get<3>(row.key) &&
+                   field(*line.first, "supplier_pn") == std::get<6>(row.key);
+        });
+        if (same == lines.end()) lines.push_back({references, first, placed, supplied, mpn});
+        else same->references.insert(same->references.end(), references.begin(), references.end());
+    }
+    for (Line& line : lines) {
+        std::sort(line.references.begin(), line.references.end(), [](const std::string& a, const std::string& b) { return splitReference(a) < splitReference(b); });
+        std::string list;
+        for (const std::string& reference : line.references) list += (list.empty() ? "" : ",") + reference;
+        const Footprint& part = *line.first;
+        // What the part is, for the eyes of the one who quotes it.
+        const std::string description = field(part, "description"), what = part.value + (part.name.empty() ? "" : (part.value.empty() ? "" : ", ") + part.name);
+        const std::string link = !field(part, "url").empty() ? field(part, "url") : field(part, "datasheet");
+        const std::size_t count = line.references.size();
+        if (maker == "seeed") {
+            out << csv(list) << ',' << csv(line.mpn) << ',' << count << ',' << csv(link) << '\n';
+        } else if (maker == "nextpcb") {
+            out << csv(list) << ',' << count << ',' << csv(line.mpn) << ',' << (!line.placed ? "DNP" : line.supplied ? "C" : "") << ',' << csv(what) << '\n';
+        } else if (maker == "elecrow") {
+            out << csv(list) << ',' << csv(line.mpn) << ',' << csv(description.empty() ? what : description) << ',' << count << ',' << csv(link) << ','
+                << (line.placed ? "" : "DNP") << ',' << (line.supplied ? "Yes" : "") << '\n';
+        } else if (maker == "eurocircuits") {
+            out << csv(list) << ',' << count << ',' << csv(line.mpn) << ',' << csv(field(part, "manufacturer")) << ',' << (line.placed ? "YES" : "NO") << ','
+                << csv(field(part, "supplier")) << ',' << csv(field(part, "supplier_pn")) << '\n';
+        } else {
+            out << count << ',' << csv(line.mpn) << ',' << csv(field(part, "manufacturer")) << ',' << csv(field(part, "supplier")) << ',' << csv(field(part, "supplier_pn")) << ',' << csv(list) << '\n';
+        }
+    }
+    return out.str();
+}
+
+}  // namespace
+
 std::string bomCsv(const Board& board, const std::string& maker) {
     if (maker == "pcbway") return pcbwayBom(board);
+    if (maker == "order" || (maker != "jlcpcb" && std::any_of(assemblers().begin(), assemblers().end(), [&](const Assembler& one) { return one.id == maker; }))) return numberedBom(board, maker);
     if (maker != "jlcpcb") return bomCsv(board);
     const auto lcsc = [](const Footprint& footprint) {
         std::string number = field(footprint, "lcsc");
@@ -1919,13 +2000,23 @@ std::string bomCsv(const Board& board, const std::string& maker) {
 
 std::string placementCsv(const Board& board, const std::string& maker) {
     if (maker == "pcbway") return pcbwayPlacement(board);
-    if (maker != "jlcpcb") return placementCsv(board);
+    if (std::none_of(assemblers().begin(), assemblers().end(), [&](const Assembler& one) { return one.id == maker; })) return placementCsv(board);
     std::ostringstream out;
+    // The turns and shifts kept with the board are those JLCPCB wants for its own drawings of the parts: not for others.
+    if (maker == "seeed" || maker == "elecrow" || maker == "eurocircuits") {
+        out << (maker == "seeed" ? "Designator,X (mm),Y (mm)" : maker == "elecrow" ? "Designator,X,Y" : "Reference Designator,X (mm),Y (mm)") << ",Rotation,Side\n";
+        for (const Footprint* part : placedParts(board)) {
+            out << csv(part->reference) << ',' << number(toMm(part->position.x)) << ',' << number(toMm(part->position.y)) << ',' << number(part->rotation) << ','
+                << (part->side == Side::Front ? "Top" : "Bottom") << '\n';
+        }
+        return out.str();
+    }
     out << "Designator,Mid X,Mid Y,Layer,Rotation\n";
+    const bool turned = maker == "jlcpcb";
     for (const Footprint* part : placedParts(board)) {
-        const Point at = placementPosition(board, *part);
+        const Point at = turned ? placementPosition(board, *part) : part->position;
         out << csv(part->reference) << ',' << number(toMm(at.x)) << ',' << number(toMm(at.y)) << ','
-            << (part->side == Side::Front ? "Top" : "Bottom") << ',' << number(placementRotation(board, *part)) << '\n';
+            << (part->side == Side::Front ? "Top" : "Bottom") << ',' << number(turned ? placementRotation(board, *part) : part->rotation) << '\n';
     }
     return out.str();
 }

@@ -35,7 +35,7 @@ One list of what is missing, limited or unverified in ctrlEDA. Every item has a 
 
 | Mark | Size | What |
 | --- | --- | --- |
-| V-01 | S | BOM templates of further manufacturers and suppliers. |
+| V-01 | S | Upload the tables for Seeed Fusion, NextPCB, Elecrow and Eurocircuits to these makers. They are made after what their pages say; the template files of NextPCB and Elecrow were not seen. |
 | V-07 | S | Verify IPC-2581 and ODB++ in a manufacturer's program; so far checked against the schema. |
 | T-03 | M | STEP export has surfaces of triangles, not the original curved ones, because the library keeps meshes. |
 

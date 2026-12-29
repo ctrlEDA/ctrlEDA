@@ -36,6 +36,9 @@ public:
 
     // The costing again, from the boards, spares, currency and rates of the window.
     void recompute();
+    // The bill of materials ("" ours, "order", or as an assembler of io::assemblers() wants it), its placement file
+    // ("jlcpcb/placement") or, with "prices", the costing; as a workbook when the file ends in .xlsx.
+    void writeTable(const QString& kind, const QString& path);
     // Offers of Mouser for every part number of the board, asked ten at a time; returns how many offers came.
     int fetchFromMouser();
     // The same from Farnell (element14 key and store), TME (token and secret of a TME API application) and
@@ -55,7 +58,7 @@ private:
     void keep(const std::vector<ctrleda::core::Offer>& found);
     void importOffers();
     void exportOffers();
-    // Writes the bill of materials ("" ours, "jlcpcb", "pcbway") or, with "prices", the costing.
+    // Asks for a file and writes the table there.
     void saveTable(const QString& kind);
     // The board the table is of: the chosen variant, or the schematic alone while nothing is on the board.
     ctrleda::core::Board listed() const;
