@@ -23,6 +23,7 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 
+#include "ctrleda/core/Length.h"
 #include "ctrleda/core/SchCheck.h"
 #include "ctrleda/drc/Drc.h"
 #include "RulesPage.h"
@@ -188,8 +189,8 @@ BoardSetup::BoardSetup(const Board& board, QWidget* parent)
                                "(GND*, +24V, ETH_*). An empty cell means: as the board rules."), classesPage);
     note->setWordWrap(true);
     classesLayout->addWidget(note);
-    m_classes = new QTableWidget(0, 9, classesPage);
-    m_classes->setHorizontalHeaderLabels({tr("Class"), tr("Nets"), tr("Clearance"), tr("Track width"), tr("Via diameter"), tr("Via drill"), tr("Impedance (Ω)"), tr("Pair impedance (Ω)"), tr("Coplanar gap"), tr("Pair width"), tr("Pair gap")});
+    m_classes = new QTableWidget(0, 12, classesPage);
+    m_classes->setHorizontalHeaderLabels({tr("Class"), tr("Nets"), tr("Clearance"), tr("Track width"), tr("Via diameter"), tr("Via drill"), tr("Impedance (Ω)"), tr("Pair impedance (Ω)"), tr("Coplanar gap"), tr("Pair width"), tr("Pair gap"), tr("Tuning profile")});
     m_classes->horizontalHeaderItem(8)->setToolTip(tr("The tracks of the class on the outer layers run between ground poured this far from their edges (a coplanar waveguide). The pours keep exactly this gap to them and the impedance is counted with it."));
     m_classes->horizontalHeaderItem(7)->setToolTip(tr("The differential impedance the pairs of the class should have. The pair tool lays the two tracks with the gap that gives it, and the rule check compares the gap."));
     m_classes->horizontalHeaderItem(6)->setToolTip(tr("The impedance the tracks of the class should have. The rule check compares each track with the build of the board on the page Layers."));
@@ -216,6 +217,7 @@ BoardSetup::BoardSetup(const Board& board, QWidget* parent)
         m_classes->setItem(at, 8, new QTableWidgetItem(cellLength(netClass.coplanarGap)));
         m_classes->setItem(at, 9, new QTableWidgetItem(cellLength(netClass.pairWidth)));
         m_classes->setItem(at, 10, new QTableWidgetItem(cellLength(netClass.pairGap)));
+        m_classes->setItem(at, 11, new QTableWidgetItem(QString::fromStdString(netClass.tuningProfile)));
     }
     auto* classButtons = new QHBoxLayout;
     auto* addButton = new QPushButton(tr("Add Class"), classesPage);
@@ -300,6 +302,140 @@ BoardSetup::BoardSetup(const Board& board, QWidget* parent)
     }
     checksLayout->addWidget(m_checks);
     tabs->addTab(scrolled(checksPage), tr("Rule Check"));
+
+    // How fast signals run and how wide their tracks are, a profile at a time.
+    auto* profilesPage = new QWidget(tabs);
+    auto* profilesLayout = new QVBoxLayout(profilesPage);
+    auto* profilesNote = new QLabel(tr("What a manufacturer or a field solver says of tracks: how wide, how far apart in a pair, and how fast a signal runs. A class of nets names its profile in the column Tuning Profile; what is left empty is counted from the build of the board."), profilesPage);
+    profilesNote->setWordWrap(true);
+    profilesLayout->addWidget(profilesNote);
+    m_profiles = rules.tuningProfiles;
+    m_profile = new QComboBox(profilesPage);
+    m_profile->setObjectName(QStringLiteral("tuningProfile"));
+    m_profile->setEditable(true);
+    m_profile->setInsertPolicy(QComboBox::NoInsert);
+    for (const TuningProfile& one : m_profiles) m_profile->addItem(QString::fromStdString(one.name));
+    auto* moreProfile = new QPushButton(tr("New Profile"), profilesPage);
+    moreProfile->setObjectName(QStringLiteral("addProfile"));
+    auto* lessProfile = new QPushButton(tr("Remove"), profilesPage);
+    auto* countProfile = new QPushButton(tr("Fill In from the Build"), profilesPage);
+    countProfile->setObjectName(QStringLiteral("countProfile"));
+    countProfile->setToolTip(tr("Writes the widths and the gaps that give the impedance on each layer, and how fast signals run there, by the layers of the board"));
+    auto* profileRow = new QHBoxLayout;
+    profileRow->addWidget(m_profile, 1);
+    for (QPushButton* button : {moreProfile, lessProfile, countProfile}) profileRow->addWidget(button);
+    profilesLayout->addLayout(profileRow);
+    m_profileTable = new QTableWidget(board.copperLayers, 4, profilesPage);
+    m_profileTable->setObjectName(QStringLiteral("profileLayers"));
+    m_profileTable->setHorizontalHeaderLabels({tr("Layer"), tr("Width") + QStringLiteral(" (") + LengthBox::units() + QLatin1Char(')'), tr("Gap") + QStringLiteral(" (") + LengthBox::units() + QLatin1Char(')'), tr("ps per mm")});
+    m_profileTable->verticalHeader()->hide();
+    m_profileTable->horizontalHeader()->setStretchLastSection(true);
+    profilesLayout->addWidget(m_profileTable, 1);
+    auto* profileForm = new QFormLayout;
+    m_profilePair = new QCheckBox(tr("Of differential pairs"), profilesPage);
+    m_profilePair->setObjectName(QStringLiteral("profilePair"));
+    profileForm->addRow(m_profilePair);
+    const auto number = [&](QDoubleSpinBox*& box, const char* name, const QString& label, const QString& unit) {
+        box = new QDoubleSpinBox(profilesPage);
+        box->setObjectName(QLatin1String(name));
+        box->setRange(0, 1000), box->setDecimals(3), box->setSuffix(QLatin1Char(' ') + unit);
+        profileForm->addRow(label, box);
+    };
+    number(m_profileNumbers[0], "profileImpedance", tr("Impedance"), QStringLiteral("\u03a9"));
+    number(m_profileNumbers[1], "profileVia", tr("Through a via"), tr("ps per mm"));
+    number(m_profileNumbers[2], "profileBridge", tr("Over a part in series"), tr("ps per mm"));
+    m_profileVias = new QLineEdit(profilesPage);
+    m_profileVias->setObjectName(QStringLiteral("profileVias"));
+    m_profileVias->setPlaceholderText(QStringLiteral("F.Cu - In1.Cu = 1.2; F.Cu - B.Cu = 9.5"));
+    m_profileVias->setToolTip(tr("Vias between two layers that take another time, in ps"));
+    profileForm->addRow(tr("Vias of their own (ps)"), m_profileVias);
+    profilesLayout->addLayout(profileForm);
+    for (int layer = 0; layer < board.copperLayers; ++layer) m_layerNames << QString::fromStdString(board.layerName(layer));
+    showProfile(m_profiles.empty() ? -1 : 0);
+    connect(m_profile, &QComboBox::activated, this, [this](int index) { keepProfile(), showProfile(index); });
+    connect(moreProfile, &QPushButton::clicked, this, [this] {
+        keepProfile();
+        TuningProfile one;
+        for (int n = 1; one.name.empty() || std::any_of(m_profiles.begin(), m_profiles.end(), [&](const TuningProfile& other) { return other.name == one.name; }); ++n) one.name = tr("Profile %1").arg(n).toStdString();
+        m_profiles.push_back(one);
+        m_profile->addItem(QString::fromStdString(one.name));
+        showProfile(static_cast<int>(m_profiles.size()) - 1);
+    });
+    connect(lessProfile, &QPushButton::clicked, this, [this] {
+        if (m_shownProfile < 0) return;
+        m_profiles.erase(m_profiles.begin() + m_shownProfile);
+        m_profile->removeItem(m_shownProfile);
+        const int next = std::min(m_shownProfile, static_cast<int>(m_profiles.size()) - 1);
+        m_shownProfile = -1;
+        showProfile(next);
+    });
+    connect(countProfile, &QPushButton::clicked, this, [this, board] {
+        if (m_shownProfile < 0) return;
+        const double ohms = m_profileNumbers[0]->value();
+        for (int layer = 0; layer < board.copperLayers; ++layer) {
+            const bool pair = m_profilePair->isChecked();
+            Coord width = lengthIn(m_profileTable, layer, 1);
+            // A pair takes the width it has, or the usual one, and gets its gap by it.
+            if (!pair && ohms > 0) if (const Coord fits = widthForImpedance(board, layer, ohms); fits > 0) width = fits;
+            if (width <= 0) width = board.rules.trackWidth;
+            m_profileTable->item(layer, 1)->setText(cellLength(width));
+            if (pair && ohms > 0) if (const Coord gap = pairGapForImpedance(board, layer, width, ohms, 0); gap > 0) m_profileTable->item(layer, 2)->setText(cellLength(gap));
+            m_profileTable->item(layer, 3)->setText(QString::number(delayPerMm(board, layer, width), 'f', 3));
+        }
+    });
+    tabs->addTab(scrolled(profilesPage), tr("Tuning Profiles"));
+
+    // Chains of nets through parts in series.
+    auto* chainsPage = new QWidget(tabs);
+    auto* chainsLayout = new QVBoxLayout(chainsPage);
+    auto* chainsNote = new QLabel(tr("Nets that carry one signal through resistors, capacitors or coils in series. Rules with conditions limit the whole of it: its length from end to end, what branches off, the copper under it. The ends are pads, such as U1.3."), chainsPage);
+    chainsNote->setWordWrap(true);
+    chainsLayout->addWidget(chainsNote);
+    m_chains = new QTableWidget(0, 7, chainsPage);
+    m_chains->setObjectName(QStringLiteral("netChains"));
+    m_chains->setHorizontalHeaderLabels({tr("Name"), tr("Nets"), tr("From"), tr("To"), tr("Class of chains"), tr("Net class"), tr("Now")});
+    m_chains->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    m_chains->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    const auto chainRow = [this, board](const NetChain& one) {
+        const int row = m_chains->rowCount();
+        m_chains->insertRow(row);
+        QStringList names;
+        for (const std::string& net : one.nets) names << QString::fromStdString(net);
+        const QString texts[] = {QString::fromStdString(one.name), names.join(QStringLiteral(", ")), QString::fromStdString(one.from), QString::fromStdString(one.to), QString::fromStdString(one.kind), QString::fromStdString(one.netClass)};
+        for (int column = 0; column < 6; ++column) m_chains->setItem(row, column, new QTableWidgetItem(texts[column]));
+        QString now;
+        if (!one.nets.empty()) {
+            const ChainPath path = chainPath(board, one);
+            now = tr("%1 mm, %2 ps").arg(path.length / 1e6, 0, 'f', 2).arg(path.delay, 0, 'f', 1);
+            if (path.status == ChainPath::Status::NoEnds) now += QStringLiteral(" - ") + tr("no ends");
+            if (path.status == ChainPath::Status::Open) now += QStringLiteral(" - ") + tr("not joined yet");
+            if (path.status == ChainPath::Status::Loop) now += QStringLiteral(" - ") + tr("runs in a ring");
+            if (!path.stubs.empty()) now += QStringLiteral(", ") + tr("branches: %1").arg(path.stubs.size());
+        }
+        auto* measured = new QTableWidgetItem(now);
+        measured->setFlags(Qt::ItemIsEnabled);
+        m_chains->setItem(row, 6, measured);
+    };
+    for (const NetChain& one : rules.netChains) chainRow(one);
+    chainsLayout->addWidget(m_chains, 1);
+    auto* chainButtons = new QHBoxLayout;
+    auto* moreChain = new QPushButton(tr("Add a Chain"), chainsPage);
+    moreChain->setObjectName(QStringLiteral("addChain"));
+    connect(moreChain, &QPushButton::clicked, this, [chainRow] { chainRow({}); });
+    auto* findChains = new QPushButton(tr("Find Chains"), chainsPage);
+    findChains->setObjectName(QStringLiteral("findChains"));
+    findChains->setToolTip(tr("Adds the signals that go on through a part in series and are in no chain yet"));
+    connect(findChains, &QPushButton::clicked, this, [this, board, chainRow] {
+        Board now = board;
+        now.rules.netChains = chains();
+        for (const NetChain& one : possibleChains(now)) chainRow(one);
+    });
+    auto* lessChain = new QPushButton(tr("Remove"), chainsPage);
+    connect(lessChain, &QPushButton::clicked, this, [this] { if (m_chains->currentRow() >= 0) m_chains->removeRow(m_chains->currentRow()); });
+    for (QPushButton* button : {moreChain, findChains, lessChain}) chainButtons->addWidget(button);
+    chainButtons->addStretch(1);
+    chainsLayout->addLayout(chainButtons);
+    tabs->addTab(scrolled(chainsPage), tr("Net Chains"));
 
     // Classes of parts, for rules with conditions.
     auto* partsPage = new QWidget(tabs);
@@ -526,6 +662,64 @@ void BoardSetup::addClass() {
     m_classes->setCurrentCell(at, 0);
 }
 
+std::vector<NetChain> BoardSetup::chains() const {
+    std::vector<NetChain> list;
+    for (int row = 0; row < m_chains->rowCount(); ++row) {
+        const auto of = [&](int column) { return m_chains->item(row, column) ? m_chains->item(row, column)->text().trimmed() : QString(); };
+        NetChain one{of(0).toStdString(), of(4).toStdString(), of(5).toStdString(), {}, of(2).toStdString(), of(3).toStdString()};
+        for (const QString& net : of(1).split(QRegularExpression(QStringLiteral("\\s*[,;]\\s*")), Qt::SkipEmptyParts)) one.nets.push_back(net.toStdString());
+        if (one.nets.empty()) continue;
+        if (one.name.empty()) one.name = one.nets.front();
+        list.push_back(std::move(one));
+    }
+    return list;
+}
+
+// What the page says goes into the profile it shows.
+void BoardSetup::keepProfile() {
+    if (m_shownProfile < 0 || m_shownProfile >= static_cast<int>(m_profiles.size())) return;
+    TuningProfile& one = m_profiles[static_cast<std::size_t>(m_shownProfile)];
+    if (const std::string name = m_profile->currentText().trimmed().toStdString(); !name.empty() && m_profile->currentIndex() == m_shownProfile) {
+        one.name = name;
+        m_profile->setItemText(m_shownProfile, QString::fromStdString(name));
+    }
+    one.pair = m_profilePair->isChecked(), one.impedance = m_profileNumbers[0]->value(), one.viaDelay = m_profileNumbers[1]->value(), one.bridgeDelay = m_profileNumbers[2]->value();
+    one.layers.clear();
+    for (int layer = 0; layer < m_profileTable->rowCount(); ++layer) {
+        const TuningProfile::Layer there{layer, lengthIn(m_profileTable, layer, 1), lengthIn(m_profileTable, layer, 2), std::max(0.0, m_profileTable->item(layer, 3)->text().trimmed().replace(',', '.').toDouble())};
+        if (there.width > 0 || there.gap > 0 || there.delay > 0) one.layers.push_back(there);
+    }
+    one.vias.clear();
+    for (const QString& entry : m_profileVias->text().split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+        const QRegularExpressionMatch said = QRegularExpression(QStringLiteral("^\\s*(\\S+)\\s+-\\s+(\\S+)\\s*=\\s*([0-9.,]+)")).match(entry);
+        const int from = static_cast<int>(m_layerNames.indexOf(said.captured(1))), to = static_cast<int>(m_layerNames.indexOf(said.captured(2)));
+        if (said.hasMatch() && from >= 0 && to >= 0) one.vias.push_back({from, to, said.captured(3).replace(',', '.').toDouble()});
+    }
+}
+
+void BoardSetup::showProfile(int index) {
+    m_shownProfile = index;
+    const TuningProfile one = index >= 0 ? m_profiles[static_cast<std::size_t>(index)] : TuningProfile{};
+    const QSignalBlocker quiet(m_profile);
+    m_profile->setCurrentIndex(index);
+    if (index < 0) m_profile->setEditText(QString());
+    for (QWidget* widget : std::initializer_list<QWidget*>{m_profile, m_profileTable, m_profilePair, m_profileNumbers[0], m_profileNumbers[1], m_profileNumbers[2], m_profileVias}) widget->setEnabled(index >= 0);
+    for (int layer = 0; layer < m_profileTable->rowCount(); ++layer) {
+        const TuningProfile::Layer* there = one.on(layer);
+        auto* name = new QTableWidgetItem(m_layerNames.value(layer));
+        name->setFlags(Qt::ItemIsEnabled);
+        m_profileTable->setItem(layer, 0, name);
+        m_profileTable->setItem(layer, 1, new QTableWidgetItem(cellLength(there ? there->width : 0)));
+        m_profileTable->setItem(layer, 2, new QTableWidgetItem(cellLength(there ? there->gap : 0)));
+        m_profileTable->setItem(layer, 3, new QTableWidgetItem(there && there->delay > 0 ? QString::number(there->delay) : QString()));
+    }
+    m_profilePair->setChecked(one.pair);
+    m_profileNumbers[0]->setValue(one.impedance), m_profileNumbers[1]->setValue(one.viaDelay), m_profileNumbers[2]->setValue(one.bridgeDelay);
+    QStringList vias;
+    for (const TuningProfile::Via& via : one.vias) vias << QStringLiteral("%1 - %2 = %3").arg(m_layerNames.value(via.from), m_layerNames.value(via.to)).arg(via.delay);
+    m_profileVias->setText(vias.join(QStringLiteral("; ")));
+}
+
 Rules BoardSetup::rules(QString* problem) const {
     Rules rules = m_before;
     const auto value = [&](const char* name) { return fromMm(length(QString::fromLatin1(name))->value()); };
@@ -625,6 +819,7 @@ Rules BoardSetup::rules(QString* problem) const {
         netClass.coplanarGap = lengthIn(m_classes, at, 8);
         netClass.pairWidth = lengthIn(m_classes, at, 9);
         netClass.pairGap = lengthIn(m_classes, at, 10);
+        netClass.tuningProfile = m_classes->item(at, 11) ? m_classes->item(at, 11)->text().trimmed().toStdString() : std::string();
         if (netClass.name.empty()) {
             if (problem) *problem = tr("A class of nets needs a name.");
             continue;
@@ -638,6 +833,15 @@ Rules BoardSetup::rules(QString* problem) const {
     }
 
     rules.pinPairs = m_pinPairs;
+    const_cast<BoardSetup*>(this)->keepProfile();
+    rules.tuningProfiles = m_profiles;
+    rules.netChains = chains();
+    if (problem) {
+        for (const NetClass& netClass : rules.classes) {
+            if (netClass.tuningProfile.empty() || std::any_of(m_profiles.begin(), m_profiles.end(), [&](const TuningProfile& one) { return one.name == netClass.tuningProfile; })) continue;
+            *problem = tr("Class %1: there is no tuning profile %2.").arg(QString::fromStdString(netClass.name), QString::fromStdString(netClass.tuningProfile));
+        }
+    }
     rules.partClasses.clear();
     for (int row = 0; row < m_partClasses->rowCount(); ++row) {
         const auto of = [&](int column) { return m_partClasses->item(row, column) ? m_partClasses->item(row, column)->text().trimmed().toStdString() : std::string(); };

@@ -39,6 +39,18 @@ private:
     QTableWidget* m_checks = nullptr;
     std::map<std::pair<std::string, std::string>, ctrleda::core::Severity> m_pinPairs;   // Rules::pinPairs
     QTableWidget* m_partClasses = nullptr;
+    std::vector<ctrleda::core::NetChain> chains() const;
+    void keepProfile();
+    void showProfile(int index);
+    QTableWidget* m_chains = nullptr;
+    std::vector<ctrleda::core::TuningProfile> m_profiles;
+    int m_shownProfile = -1;
+    QStringList m_layerNames;
+    class QComboBox* m_profile = nullptr;
+    QTableWidget* m_profileTable = nullptr;
+    class QCheckBox* m_profilePair = nullptr;
+    class QDoubleSpinBox* m_profileNumbers[3] = {};
+    class QLineEdit* m_profileVias = nullptr;
     class QCheckBox* m_sheetClasses = nullptr;
     RulesPage* m_custom = nullptr;
     QTableWidget* m_stack = nullptr;

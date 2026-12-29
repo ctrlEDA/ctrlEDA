@@ -28,6 +28,9 @@ Versions are numbered MAJOR.MINOR.PATCH. Before version 1.0, MINOR means new fea
 - **Stacked micro vias and back drills**, with drill files of their own for the manufacturer.
 - **Table of All Parts**: values, footprints and fields of the whole design in one table, equal parts in one row, copying, pasting and CSV.
 - **Pins, Pads and Swapping**: two pins or two alike units change places in the schematic and on the board; a pin gets pads of other names.
+- **Net chains**: Board Setup → Net Chains. Nets that carry one signal through resistors, capacitors or coils in series are one chain from pad to pad; Find Chains offers them. Rules with conditions hold a chain to a length or a time, keep its branches short and ask for copper under it, all of it or that of a net. The chains and their rules come with an imported KiCad project.
+- **Tuning profiles**: how wide tracks are on each layer, how far apart in a pair, and how fast a signal runs in them, through vias and over parts in series, as the manufacturer or a field solver says. A net class names its profile; a button fills one in from the layers of the board.
+- **Lengths inside the package**: a pad can say how far, or how long in picoseconds, it is from it to the chip, and the length of its net counts it.
 - **Reusable blocks**: a piece of a schematic with its placement and tracks is kept and inserted into other designs.
 - **Lengths matched by delay** in picoseconds, and through parts in series.
 - **Two versions of a board put together**: Git → Merge the Board with Another Version, `ctrleda-cli merge`, and as the merge driver of git. What both changed differently is chosen in a table.

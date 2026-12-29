@@ -1026,6 +1026,16 @@ struct Server::Impl {
         return layer;
     }
 
+    json chainJson(const NetChain& chain) const {
+        json entry = {{"name", chain.name}, {"nets", chain.nets}};
+        for (const auto& [key, content] : {std::pair<const char*, const std::string*>{"from", &chain.from}, {"to", &chain.to}, {"kind", &chain.kind}, {"net_class", &chain.netClass}}) if (!content->empty()) entry[key] = *content;
+        const ChainPath path = chainPath(board, chain);
+        static const char* const words[] = {"through", "no_ends", "open", "loop"};
+        entry["runs"] = words[static_cast<int>(path.status)], entry["length"] = toMm(static_cast<Coord>(path.length)), entry["delay_ps"] = path.delay;
+        for (const ChainPath::Stub& stub : path.stubs) entry["branches"].push_back({{"at", mmPoint(stub.at)}, {"layer", board.layerName(std::max(0, stub.layer))}, {"length", toMm(static_cast<Coord>(stub.length))}, {"delay_ps", stub.delay}});
+        return entry;
+    }
+
     json footprintJson(const Footprint& footprint) const {
         json pads = json::array();
         for (const Pad& pad : footprint.pads) {
@@ -1318,6 +1328,7 @@ struct Server::Impl {
             if (netClass.impedance > 0) entry["impedance"] = netClass.impedance;
             if (netClass.diffImpedance > 0) entry["diff_impedance"] = netClass.diffImpedance;
             if (netClass.coplanarGap > 0) entry["coplanar_gap"] = toMm(netClass.coplanarGap);
+            if (!netClass.tuningProfile.empty()) entry["tuning_profile"] = netClass.tuningProfile;
             if (netClass.pairWidth > 0) entry["pair_width"] = toMm(netClass.pairWidth);
             if (netClass.pairGap > 0) entry["pair_gap"] = toMm(netClass.pairGap);
             classes.push_back(entry);
@@ -1335,6 +1346,12 @@ struct Server::Impl {
             rules["part_classes"].push_back(entry);
         }
         if (board.rules.sheetsAreClasses) rules["sheets_are_part_classes"] = true;
+        for (const TuningProfile& one : board.rules.tuningProfiles) {
+            json entry = {{"name", one.name}, {"pair", one.pair}, {"impedance", one.impedance}, {"via_ps_per_mm", one.viaDelay}, {"bridge_ps_per_mm", one.bridgeDelay}, {"layers", json::array()}};
+            for (const TuningProfile::Layer& layer : one.layers) entry["layers"].push_back({{"layer", board.layerName(layer.layer)}, {"width", toMm(layer.width)}, {"gap", toMm(layer.gap)}, {"ps_per_mm", layer.delay}});
+            for (const TuningProfile::Via& via : one.vias) entry["vias"].push_back({{"from", board.layerName(via.from)}, {"to", board.layerName(via.to)}, {"ps", via.delay}});
+            rules["tuning_profiles"].push_back(entry);
+        }
         for (const auto& [pair, weight] : board.rules.pinPairs) rules["pin_pairs"].push_back({pair.first, pair.second, severityName(weight)});
         return rules;
     }
@@ -2122,7 +2139,8 @@ struct Server::Impl {
                                   "waveguide): the pours keep exactly this gap to them, their width and impedance are counted with it, and "
                                   "the rule check (coplanar) tells where no ground stands beside them. 0 = no.")},
              {"pair_width", num("Width of the two tracks of a differential pair of the class, in mm")},
-             {"pair_gap", num("Gap between the two tracks of a differential pair of the class, in mm; it goes before a wider clearance")}},
+             {"pair_gap", num("Gap between the two tracks of a differential pair of the class, in mm; it goes before a wider clearance")},
+             {"tuning_profile", str("Name of a tuning profile (tuning_profile_set); empty = none")}},
             {"name"}, true, [this](const json& args) {
                 if (args.contains("diff_impedance") && number(args, "diff_impedance") < 0) throw ParamError("'diff_impedance' must not be negative");
                 const std::string name = text(args, "name");
@@ -2160,6 +2178,7 @@ struct Server::Impl {
                 set("coplanar_gap", netClass.coplanarGap);
                 set("pair_width", netClass.pairWidth);
                 set("pair_gap", netClass.pairGap);
+                if (args.contains("tuning_profile")) netClass.tuningProfile = text(args, "tuning_profile");
                 if (args.contains("impedance")) {
                     if (number(args, "impedance") < 0) throw ParamError("'impedance' must not be negative");
                     netClass.impedance = number(args, "impedance");
@@ -2515,6 +2534,8 @@ struct Server::Impl {
                                                   {"corner_ratio", {{"type", "number"}, {"description", "roundrect: corner radius as a part of the shorter side, 0 to 0.5 (default 0.25)"}}},
                                                   {"mask_expansion", num("mask opening larger than this pad by, mm (default: the rules of the board)")},
                                                   {"paste_shrink", num("paste opening smaller than this pad by, mm (default: the rules of the board)")},
+                                                  {"die_length", {{"type", "number"}, {"description", "from the pad to the chip inside the package, mm: counts with the length of the net"}}},
+                                                  {"die_delay_ps", {{"type", "number"}, {"description", "the time a signal takes there, ps"}}},
                                                   {"use", {{"type", "string"}, {"enum", {"bga", "fiducial_of_part", "fiducial_of_board", "test_point", "heat", "castellated", "mechanical", "press_fit"}}, {"description", "what the pad is for beside being soldered; castellated: a plated hole the edge of the board cuts through"}}},
                                                   {"no_paste", {{"type", "boolean"}, {"description", "no opening in the paste stencil: a test point, a pad soldered by hand"}}},
                                                   {"other_layers", {{"type", "array"}, {"items", {{"type", "object"}}}, {"description", "for a through_hole pad: layers where its copper is another, [{\"layer\": \"inner\", \"shape\": \"circle\", \"diameter\": 1.2}, {\"layer\": \"far\", \"shape\": \"oval\", \"width\": 2, \"height\": 1.4}]; \"inner\" = all inner layers, \"far\" = the other side, a number = that inner layer; a size of 0 = no copper there"}}},
@@ -2580,6 +2601,8 @@ struct Server::Impl {
                     if (entry.contains("mask_expansion")) pad.maskExpansion = fromMm(number(entry, "mask_expansion"));
                     if (entry.contains("paste_shrink")) pad.pasteShrink = fromMm(number(entry, "paste_shrink"));
                     pad.noPaste = entry.value("no_paste", false);
+                    pad.dieLength = entry.contains("die_length") ? std::max<Coord>(0, length(entry, "die_length")) : 0;
+                    pad.dieDelay = std::max(0.0, entry.value("die_delay_ps", 0.0));
                     pad.use = padUseFromName(entry.value("use", std::string()));
                     if (entry.contains("clearance")) pad.clearance = length(entry, "clearance");
                     if (const std::string pour = entry.value("pour", std::string()); !pour.empty()) {
@@ -3409,6 +3432,79 @@ struct Server::Impl {
                 if (index >= 0) board.lengthGroups[static_cast<std::size_t>(index)] = group;
                 else board.lengthGroups.push_back(group);
                 return json{{"groups", board.lengthGroups.size()}, {"nets", lengthGroupNets(board, group).size()}};
+            }});
+
+        add("net_chain_set", {"Name nets that carry one signal one after the other, through resistors, capacitors or coils in series. Rules with "
+                              "conditions can then limit the whole: net_chain_length (from end to end), stub_length (what branches off), return_path "
+                              "(copper under it), for A.inNetChain('NAME'), A.hasNetChain(), A.inNetChainClass('KIND'). A chain of the same name is replaced; empty 'nets' removes it.",
+            {{"name", str("Name of the chain")}, {"nets", strings("Names of its nets")}, {"from", str("Pad it begins at, such as U1.3")}, {"to", str("Pad it ends at")},
+             {"kind", str("The class of chains it belongs to")}, {"net_class", str("Net class of all its nets")}},
+            {"name"}, true, [this](const json& args) {
+                NetChain chain;
+                chain.name = text(args, "name");
+                if (chain.name.empty()) throw ToolError("'name' must not be empty");
+                std::vector<NetChain>& chains = board.rules.netChains;
+                const auto there = std::find_if(chains.begin(), chains.end(), [&](const NetChain& one) { return one.name == chain.name; });
+                if (args.contains("nets")) for (const std::string& net : args["nets"].get<std::vector<std::string>>()) chain.nets.push_back(board.nets[static_cast<std::size_t>(netOf(net))].name);
+                if (chain.nets.empty()) {
+                    if (there == chains.end()) throw ToolError("There is no chain '" + chain.name + "' to remove; give 'nets' to make one");
+                    chains.erase(there);
+                    return json{{"chains", chains.size()}};
+                }
+                chain.kind = text(args, "kind", ""), chain.netClass = text(args, "net_class", ""), chain.from = text(args, "from", ""), chain.to = text(args, "to", "");
+                if (!chain.netClass.empty() && std::none_of(board.rules.classes.begin(), board.rules.classes.end(), [&](const NetClass& one) { return one.name == chain.netClass; })) throw ToolError("There is no net class '" + chain.netClass + "'");
+                if (there == chains.end()) chains.push_back(chain);
+                else *there = chain;
+                return json{{"chains", chains.size()}, {"chain", chainJson(chain)}};
+            }});
+
+        add("net_chain_list", {"The chains of nets with how they run now: \"through\" from end to end (length, delay and the branches), else the sum of their "
+                               "tracks and why: \"no_ends\", \"open\" (not routed yet) or \"loop\". 'possible' lists signals through parts in series that are in no chain.",
+            {{"possible", boolean("Also what could be a chain. Default false.")}}, {}, false, [this](const json& args) {
+                json list = json::array(), possible = json::array();
+                for (const NetChain& chain : board.rules.netChains) list.push_back(chainJson(chain));
+                json result = {{"chains", list}};
+                if (args.value("possible", false)) {
+                    for (const NetChain& chain : possibleChains(board)) possible.push_back({{"name", chain.name}, {"nets", chain.nets}, {"from", chain.from}, {"to", chain.to}});
+                    result["possible"] = possible;
+                }
+                return result;
+            }});
+
+        add("tuning_profile_set", {"Say how fast signals run and how wide their tracks are, layer by layer, as the manufacturer or a field solver gives it; net classes name the "
+                                   "profile (net_class_set, 'tuning_profile'). New tracks take its width, pairs its gap, and every delay is counted by it. A profile of the same name is replaced; without 'layers' it is removed.",
+            {{"name", str("Name, such as USB90")}, {"impedance", num("Ohms, for the reader")}, {"pair", boolean("Of differential pairs. Default false.")},
+             {"layers", {{"type", "array"}, {"items", {{"type", "object"}}}, {"description", "[{\"layer\": \"F.Cu\", \"width\": mm, \"gap\": mm, \"ps_per_mm\": 6.1}]; what is left out is counted from the build of the board"}}},
+             {"via_ps_per_mm", num("Through a millimetre of a via")}, {"bridge_ps_per_mm", num("Over a millimetre of a part in series of a chain")},
+             {"vias", {{"type", "array"}, {"items", {{"type", "object"}}}, {"description", "[{\"from\": \"F.Cu\", \"to\": \"In1.Cu\", \"ps\": 1.2}]: a via between these two layers"}}}},
+            {"name"}, true, [this](const json& args) {
+                TuningProfile one;
+                one.name = text(args, "name");
+                if (one.name.empty()) throw ToolError("'name' must not be empty");
+                std::vector<TuningProfile>& profiles = board.rules.tuningProfiles;
+                const auto there = std::find_if(profiles.begin(), profiles.end(), [&](const TuningProfile& other) { return other.name == one.name; });
+                if (!args.contains("layers")) {
+                    if (there == profiles.end()) throw ToolError("There is no tuning profile '" + one.name + "' to remove; give 'layers' to make one");
+                    profiles.erase(there);
+                    return json{{"profiles", profiles.size()}};
+                }
+                const auto positive = [](const json& from, const char* key) {
+                    if (!from.contains(key)) return 0.0;
+                    if (!from[key].is_number() || from[key].get<double>() < 0) throw ParamError(std::string("'") + key + "' must be a number that is not negative");
+                    return from[key].get<double>();
+                };
+                one.impedance = positive(args, "impedance"), one.pair = args.value("pair", false), one.viaDelay = positive(args, "via_ps_per_mm"), one.bridgeDelay = positive(args, "bridge_ps_per_mm");
+                for (const json& layer : args["layers"]) {
+                    if (!layer.is_object() || !layer.contains("layer")) throw ParamError("Every layer needs its name in 'layer'");
+                    one.layers.push_back({layerOf(layer["layer"].get<std::string>()), fromMm(positive(layer, "width")), fromMm(positive(layer, "gap")), positive(layer, "ps_per_mm")});
+                }
+                for (const json& via : args.value("vias", json::array())) {
+                    if (!via.is_object() || !via.contains("from") || !via.contains("to")) throw ParamError("Every via needs 'from' and 'to'");
+                    one.vias.push_back({layerOf(via["from"].get<std::string>()), layerOf(via["to"].get<std::string>()), positive(via, "ps")});
+                }
+                if (there == profiles.end()) profiles.push_back(one);
+                else *there = one;
+                return json{{"profiles", profiles.size()}};
             }});
 
         add("length_group_list", {"The length groups of the board with what their nets measure now.", json::object(), {}, false, [this](const json&) {

@@ -836,7 +836,9 @@ void LibraryEditor::labelColumns() {
         m_graphics->horizontalHeaderItem(5)->setToolTip(tr("Of a polygon: its corners, as x y; x y; x y"));
     } else {
         m_rows->setHorizontalHeaderLabels({tr("Pad"), tr("Type"), tr("Shape"), in(QStringLiteral("X")), in(QStringLiteral("Y")), in(tr("Width")), in(tr("Height")),
-                                           tr("Rotation"), in(tr("Drill")), tr("Corners %"), in(tr("Mask +")), in(tr("Paste -")), tr("No paste"), in(tr("Outline of a polygon")), in(tr("Clearance")), tr("Pour"), tr("Use")});
+                                           tr("Rotation"), in(tr("Drill")), tr("Corners %"), in(tr("Mask +")), in(tr("Paste -")), tr("No paste"), in(tr("Outline of a polygon")), in(tr("Clearance")), tr("Pour"), tr("Use"), in(tr("In the package")), tr("In the package (ps)")});
+        m_rows->horizontalHeaderItem(17)->setToolTip(tr("From the pad to the chip inside the package, as its maker says: it counts with the length of the net"));
+        m_rows->horizontalHeaderItem(18)->setToolTip(tr("The time a signal takes from the pad to the chip inside the package, in picoseconds"));
         m_rows->horizontalHeaderItem(16)->setToolTip(tr("What the pad is for beside being soldered. The edge of the board may go through a castellated one; one for heat or of the mechanics does not say how the part is soldered"));
         m_rows->horizontalHeaderItem(14)->setToolTip(tr("The clearance around this pad alone, in place of every other rule; empty = by the rules"));
         m_rows->horizontalHeaderItem(15)->setToolTip(tr("How a copper pour of its net meets this pad; empty = as the pour says"));
@@ -911,7 +913,7 @@ void LibraryEditor::setKind(Kind kind) {
         m_graphics->setItemDelegateForColumn(6, new ChoiceDelegate(yesNo(), m_graphics));
         m_graphics->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     } else {
-        m_rows->setColumnCount(17);
+        m_rows->setColumnCount(19);
         m_rows->setItemDelegateForColumn(16, new ChoiceDelegate(padUses(), m_rows));
         m_rows->setItemDelegateForColumn(15, new ChoiceDelegate(pourChoices(), m_rows));
         m_rows->setItemDelegateForColumn(1, new ChoiceDelegate(padTypes(), m_rows));
@@ -1316,6 +1318,8 @@ void LibraryEditor::fillRows() {
             put(row, 14, pad.clearance ? mmText(*pad.clearance) : QString());
             put(row, 15, pourChoices()[pad.pour ? static_cast<int>(*pad.pour) + 1 : 0]);
             put(row, 16, padUses()[static_cast<int>(pad.use)]);
+            put(row, 17, pad.dieLength > 0 ? mmText(pad.dieLength) : QString());
+            put(row, 18, pad.dieDelay > 0 ? QString::number(pad.dieDelay) : QString());
         }
     } else {
         m_rows->setRowCount(static_cast<int>(m_symbol.pins.size()));
@@ -1560,6 +1564,8 @@ void LibraryEditor::readTables() {
             pad.pasteShrink = own(11);
             pad.noPaste = !cell(m_rows, row, 12).trimmed().isEmpty();
             pad.clearance = own(14);
+            pad.dieLength = std::max<Coord>(0, mmValue(m_rows, row, 17));
+            pad.dieDelay = std::max(0.0, cell(m_rows, row, 18).replace(',', '.').toDouble());
             pad.use = static_cast<PadUse>(std::max(0, choice(m_rows, row, 16, padUses())));
             const int pour = choice(m_rows, row, 15, pourChoices());
             pad.pour = pour > 0 ? std::optional<PadConnection>(static_cast<PadConnection>(pour - 1)) : std::nullopt;

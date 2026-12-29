@@ -80,6 +80,9 @@ struct Pad {
     std::optional<Coord> clearance;
     std::optional<PadConnection> pour;
     PadUse use = PadUse::Usual;
+    // From the pad to the chip inside the package, as its maker says: it counts with the length and the time of the net.
+    Coord dieLength = 0;
+    double dieDelay = 0;  // ps
     int net = 0;          // index into Board::nets, 0 = not connected
 };
 
@@ -462,7 +465,44 @@ struct NetClass {
     // The two tracks of a differential pair of the class: how wide, and how far from each other. 0 = as the board says.
     Coord pairWidth = 0;
     Coord pairGap = 0;
+    std::string tuningProfile;   // the name of one of Rules::tuningProfiles
     bool operator==(const NetClass&) const = default;
+};
+
+// Nets that carry one signal one after the other, through resistors, capacitors and coils in series; from a pad
+// to a pad when the ends are said ("U1.3"). See chainPath() in Length.h.
+struct NetChain {
+    std::string name;
+    std::string kind;      // the class of chains it belongs to, for rules with conditions
+    std::string netClass;  // the net class of all its nets, unless the schematic gives one
+    std::vector<std::string> nets;
+    std::string from, to;
+    bool operator==(const NetChain&) const = default;
+};
+
+// How fast signals run and how wide their tracks are, layer by layer, as a manufacturer or a field solver says: in place
+// of what is counted from the build of the board. A net class names it.
+struct TuningProfile {
+    struct Layer {
+        int layer = 0;
+        Coord width = 0, gap = 0;      // of its tracks, and between the two of a pair; 0 = not said
+        double delay = 0;              // ps for a millimetre; 0 = counted from the build
+        bool operator==(const Layer&) const = default;
+    };
+    struct Via {                       // through a via from one layer to another
+        int from = 0, to = 0;
+        double delay = 0;              // ps
+        bool operator==(const Via&) const = default;
+    };
+    std::string name;
+    double impedance = 0;              // ohms, for the reader
+    bool pair = false;                 // of differential pairs
+    std::vector<Layer> layers;
+    double viaDelay = 0;               // ps for a millimetre of a via; 0 = counted
+    std::vector<Via> vias;
+    double bridgeDelay = 0;            // ps for a millimetre between the pads of a part in series (see NetChain); 0 = as the tracks
+    const Layer* on(int layer) const;
+    bool operator==(const TuningProfile&) const = default;
 };
 
 // Parts that belong to a class of parts ("POWER"), for rules with conditions. What is said must all be so; what is empty
@@ -581,6 +621,8 @@ struct Rules {
     Coord minTextPen = fromMm(0.08);
     std::vector<NetClass> classes;
     std::vector<PartClass> partClasses;
+    std::vector<TuningProfile> tuningProfiles;
+    std::vector<NetChain> netChains;
     bool sheetsAreClasses = false;   // the parts of every sheet inside are a class with the name of the sheet
     // Findings whose weight differs from the usual one, by the type of finding.
     std::map<std::string, Severity> severity;
@@ -741,6 +783,9 @@ public:
     const NetClass* classOf(int net) const;
     // By the name of a class: whether the net is in it, also when another class of the net comes first.
     bool inClass(int net, const std::string& pattern) const;
+    // What the class of the net says of its speed, or nullptr.
+    const TuningProfile* tuningProfileOf(int net) const;
+    const NetChain* chainOf(int net) const;   // the chain a net is in, or nullptr
     // The gap copper of this net keeps from other copper; between two nets the larger one counts.
     Coord clearanceOf(int net) const;
     // On a copper layer: rules for some layers only count there. Without one (-1) such a rule counts when it asks for

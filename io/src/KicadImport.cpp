@@ -981,6 +981,8 @@ Footprint footprintFromNode(const Node& root, bool onBack, double placedAt) {
         if (const Node* margin = item.child("solder_mask_margin")) pad.maskExpansion = fromMm(margin->number(0));
         if (const Node* margin = item.child("solder_paste_margin")) pad.pasteShrink = -fromMm(margin->number(0));
         pad.innerWhereUsed = pad.type == PadType::ThroughHole && onlyUsedInner(item);
+        if (const Node* die = item.child("die_length")) pad.dieLength = std::max<Coord>(0, fromMm(die->number(0)));
+        if (const Node* die = item.child("die_delay")) pad.dieDelay = std::max(0.0, die->number(0));
         if (const Node* property = item.child("property")) {
             static const std::map<std::string, PadUse> uses = {{"pad_prop_bga", PadUse::Bga}, {"pad_prop_fiducial_loc", PadUse::FiducialOfPart}, {"pad_prop_fiducial_glob", PadUse::FiducialOfBoard}, {"pad_prop_testpoint", PadUse::TestPoint},
                                                                 {"pad_prop_heatsink", PadUse::Heat}, {"pad_prop_castellated", PadUse::Castellated}, {"pad_prop_mechanical", PadUse::Mechanical}, {"pad_prop_pressfit", PadUse::PressFit}};
@@ -2613,7 +2615,19 @@ struct KicadPlaces {
 };
 
 static void readKicadBoard(const std::string& text, Board& board, KicadProjectReport* report, KicadPlaces* places = nullptr) {
-    const Node root = Parser(text).parse("board");
+    Node root = Parser(text).parse("board");
+    // KiCad 11 says where a footprint is with (transform (translate X Y) (rotate A) ...) instead of (at X Y A).
+    for (Node& item : root.items) {
+        if (item.head() != "footprint" || item.child("at") || !item.child("transform")) continue;
+        const Node transform = *item.child("transform");
+        Node at;
+        at.isList = true;
+        const auto word = [&](const std::string& text) { Node one; one.text = text; at.items.push_back(one); };
+        word("at");
+        const Node *move = transform.child("translate"), *turn = transform.child("rotate");
+        word(move ? move->value(0) : "0"), word(move ? move->value(1) : "0"), word(turn ? turn->value(0) : "0");
+        item.items.push_back(std::move(at));
+    }
     if (root.head() != "kicad_pcb") {
         throw std::runtime_error("This is not a KiCad board");
     }
@@ -3376,6 +3390,31 @@ static void readKicadBoard(const std::string& text, Board& board, KicadProjectRe
         note("Teardrops were laid anew.");
     }
     fillZones(board);
+
+    // Chains of nets; their ends are pads, named by number.
+    if (const Node* chains = root.child("net_chains")) {
+        std::map<std::string, std::string> pads;
+        for (const Node& part : root.items) {
+            if (part.head() != "footprint" && part.head() != "module") continue;
+            std::string reference;
+            for (const Node& property : part.items) if (property.head() == "property" && property.value(0) == "Reference") reference = property.value(1);
+            for (const Node& pad : part.items) {
+                if (pad.head() != "pad") continue;
+                for (const char* key : {"uuid", "tstamp"}) if (const Node* id = pad.child(key)) pads[id->value(0)] = reference + "." + pad.value(0);
+            }
+        }
+        for (const Node& one : chains->items) {
+            if (one.head() != "net_chain" || !one.child("name")) continue;
+            NetChain chain;
+            chain.name = one.child("name")->value(0);
+            if (const Node* members = one.child("members")) for (const Node& net : members->items) if (net.head() == "net" && board.findNet(net.value(0)) > 0) chain.nets.push_back(net.value(0));
+            for (const Node& end : one.items) {
+                if (end.head() != "terminal_pad" || !pads.count(end.value(0))) continue;
+                (chain.from.empty() ? chain.from : chain.to) = pads[end.value(0)];
+            }
+            if (!chain.nets.empty()) board.rules.netChains.push_back(std::move(chain));
+        }
+    }
 }
 
 namespace {
@@ -3539,6 +3578,7 @@ void readKicadProjectRules(const std::string& text, Board& board, KicadProjectRe
 
     const nlohmann::json settings = project.value("net_settings", nlohmann::json::object());
     std::map<std::string, NetClass> others;
+    std::string usual;   // the tuning profile of the nets in no class
     for (const nlohmann::json& kicad : settings.value("classes", nlohmann::json::array())) {
         const std::string name = kicad.value("name", std::string());
         NetClass netClass;
@@ -3549,7 +3589,9 @@ void readKicadProjectRules(const std::string& text, Board& board, KicadProjectRe
         mm(kicad, "via_drill", netClass.viaDrill);
         mm(kicad, "diff_pair_width", netClass.pairWidth);
         mm(kicad, "diff_pair_gap", netClass.pairGap);
+        if (kicad.contains("tuning_profile") && kicad["tuning_profile"].is_string()) netClass.tuningProfile = kicad["tuning_profile"].get<std::string>();
         if (name == "Default") {
+            if (!netClass.tuningProfile.empty()) usual = netClass.tuningProfile;
             if (netClass.clearance > 0) rules.clearance = netClass.clearance;
             if (netClass.trackWidth > 0) rules.trackWidth = netClass.trackWidth;
             if (netClass.viaDiameter > 0) rules.viaDiameter = netClass.viaDiameter;
@@ -3575,7 +3617,35 @@ void readKicadProjectRules(const std::string& text, Board& board, KicadProjectRe
         if (others.count(className) && rule.contains("pattern") && rule["pattern"].is_string()) others[className].patterns.push_back(rule["pattern"].get<std::string>());
     }
     for (auto& [name, netClass] : others) {
-        if (!netClass.patterns.empty()) rules.classes.push_back(netClass);
+        if (netClass.tuningProfile.empty()) netClass.tuningProfile = usual;
+        rules.classes.push_back(netClass);   // one without nets too: the schematic may name it
+    }
+    if (!usual.empty()) {
+        NetClass all;
+        all.name = "Default", all.patterns = {"*"}, all.tuningProfile = usual;
+        rules.classes.push_back(all);
+    }
+    if (project.contains("tuning_profiles") && project["tuning_profiles"].is_object()) {
+        for (const nlohmann::json& entry : project["tuning_profiles"].value("tuning_profiles_impedance_geometric", nlohmann::json::array())) {
+            if (!entry.is_object() || !entry.contains("profile_name") || !entry["profile_name"].is_string()) continue;
+            const auto number = [](const nlohmann::json& from, const char* key) { return from.is_object() && from.contains(key) && from[key].is_number() ? std::max(0.0, from[key].get<double>()) : 0.0; };
+            const auto layer = [&](const nlohmann::json& from, const char* key) { return from.is_object() && from.contains(key) && from[key].is_string() ? board.findLayer(from[key].get<std::string>()) : -1; };
+            TuningProfile one;
+            one.name = entry["profile_name"].get<std::string>();
+            one.pair = number(entry, "type") > 0, one.impedance = number(entry, "target_impedance");
+            // The times are in attoseconds.
+            one.viaDelay = number(entry, "via_prop_delay") / 1e6, one.bridgeDelay = number(entry, "net_chain_bridge_prop_delay") / 1e6;
+            for (const nlohmann::json& there : entry.value("layer_entries", nlohmann::json::array())) {
+                if (const int index = layer(there, "signal_layer"); index >= 0) {
+                    one.layers.push_back({index, static_cast<Coord>(number(there, "width")), static_cast<Coord>(number(there, "diff_pair_gap")), number(there, "delay") / 1e6});
+                }
+            }
+            for (const nlohmann::json& via : entry.value("via_overrides", nlohmann::json::array())) {
+                const int from = layer(via, "signal_layer_from"), to = layer(via, "signal_layer_to");
+                if (from >= 0 && to >= 0) one.vias.push_back({from, to, number(via, "delay") / 1e6});
+            }
+            rules.tuningProfiles.push_back(std::move(one));
+        }
     }
     // No clearance on the board under the smallest KiCad allows anywhere.
     rules.clearance = std::max(rules.clearance, smallestClearance);
@@ -3633,6 +3703,23 @@ Board importKicadProject(const std::string& path, KicadProjectReport* report) {
     }
     if (fs::exists(schematic)) {
         board.schematic = importKicadSchematic(schematic.string(), report);
+        // Chains of nets the schematic has and the board file does not.
+        if (const std::string text = board.rules.netChains.empty() ? readFile(schematic) : std::string(); text.find("(net_chain ") != std::string::npos) {
+            const Node root = Parser(text).parse("schematic");
+            for (const Node& one : root.items) {
+                if (one.head() != "net_chain" || one.value(0).empty() || !one.child("nets")) continue;
+                NetChain chain;
+                chain.name = one.value(0);
+                const auto end = [&](const char* key) { const Node* there = one.child(key); return there && !there->value(0).empty() ? there->value(0) + "." + there->value(1) : std::string(); };
+                chain.from = end("from"), chain.to = end("to");
+                if (one.child("net_class")) chain.netClass = one.child("net_class")->value(0);
+                for (std::size_t i = 0; i + 1 < one.child("nets")->items.size(); ++i) {
+                    const std::string& net = one.child("nets")->value(i);
+                    chain.nets.push_back(board.findNet(net) > 0 || net.empty() || net[0] != '/' ? net : net.substr(1));
+                }
+                if (!chain.nets.empty()) board.rules.netChains.push_back(std::move(chain));
+            }
+        }
         // What the schematic says beside the circuit. Its nets are called otherwise than those of the board file: found by their pins.
         const Netlist drawn = schematicNetlist(board.schematic);
         for (const NetlistNet& net : drawn.nets) {
@@ -3652,6 +3739,20 @@ Board importKicadProject(const std::string& path, KicadProjectReport* report) {
         }
     } else if (report) {
         report->notes.push_back("The project has no schematic file.");
+    }
+    // The classes of the chains, kept by their names.
+    if (!board.rules.netChains.empty() && fs::exists(base.string() + ".kicad_pro")) {
+        const nlohmann::json project = nlohmann::json::parse(readFile(base.string() + ".kicad_pro"), nullptr, false);
+        if (project.is_object() && project.contains("net_settings") && project["net_settings"].is_object()) {
+            for (NetChain& chain : board.rules.netChains) {
+                const auto of = [&](const char* key) {
+                    const nlohmann::json& settings = project["net_settings"];
+                    return settings.contains(key) && settings[key].is_object() && settings[key].contains(chain.name) && settings[key][chain.name].is_string() ? settings[key][chain.name].get<std::string>() : std::string();
+                };
+                if (const std::string kind = of("net_chain_classes"); !kind.empty()) chain.kind = kind;
+                if (const std::string netClass = of("net_chain_netclasses"); !netClass.empty()) chain.netClass = netClass;
+            }
+        }
     }
     if (board.name.empty()) board.name = given.stem().string();
     return board;

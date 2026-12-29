@@ -208,7 +208,7 @@ private:
             }
             static const std::set<std::string> known = {"intersectscourtyard", "insidecourtyard", "intersectsfrontcourtyard", "insidefrontcourtyard", "intersectsbackcourtyard",
                 "insidebackcourtyard", "intersectsarea", "insidearea", "enclosedbyarea", "memberof", "memberofgroup", "memberoffootprint", "memberofsheet", "existsonlayer", "isplated",
-                "intersectskeepout", "isstackedvia", "memberofsheetorchildren", "indiffpair", "iscoupleddiffpair", "isblindburiedvia", "isblindvia", "isburiedvia", "ismicrovia", "hasnetclass", "hascomponentclass", "hasexactnetclass", "getfield", "fromto"};
+                "intersectskeepout", "isstackedvia", "memberofsheetorchildren", "indiffpair", "iscoupleddiffpair", "isblindburiedvia", "isblindvia", "isburiedvia", "ismicrovia", "hasnetclass", "innetchain", "hasnetchain", "innetchainclass", "hascomponentclass", "hasexactnetclass", "getfield", "fromto"};
             if (!known.count(lower(test.name))) fail("there is no function " + test.name);
             return test;
         }
@@ -418,6 +418,11 @@ Value call(const Asked& asked, const RuleTest& test, const RuleItem& item, const
     if (name == "hasnetclass" || name == "hasexactnetclass") {
         const Value is = property(board, item, "NetClass");
         return Value::of(is.known && (name == "hasnetclass" ? board.inClass(item.net, first) : matchesPattern(is.text, first)));
+    }
+    if (name == "innetchain" || name == "hasnetchain" || name == "innetchainclass") {
+        const NetChain* chain = item.net > 0 ? board.chainOf(item.net) : nullptr;
+        if (!chain) return Value::of(false);
+        return Value::of(name == "hasnetchain" || matchesPattern(name == "innetchain" ? chain->name : chain->kind, first));
     }
     if (name == "getfield") return property(board, item, first);
     if (name == "hascomponentclass") {
@@ -676,6 +681,9 @@ const std::vector<ConstraintType>& constraintTypes() {
         {"annular_width", "Copper ring around a hole", V::Length, true, true, true, false},
         {"hole_size", "Size of a drilled hole", V::Length, true, false, true, false},
         {"length", "Length of a net", V::LengthOrTime, true, true, true, false},
+        {"net_chain_length", "Length of a chain of nets from its beginning to its end", V::LengthOrTime, true, true, true, false},
+        {"stub_length", "Length of what branches off a chain of nets", V::LengthOrTime, true, false, true, false},
+        {"return_path", "Copper that must lie under a chain of nets", V::Items, false, false, false, false},
         {"skew", "Difference in length to the longest of the nets that fit", V::LengthOrTime, true, true, true, false},
         {"diff_pair_gap", "Gap between the two tracks of a differential pair", V::Length, true, true, true, false},
         {"diff_pair_uncoupled", "How far the two tracks of a pair may run apart", V::Length, false, false, true, false},
@@ -750,6 +758,10 @@ CustomRules::CustomRules(const std::string& text) {
                         constraint.items.push_back(say.head());
                         continue;
                     }
+                    if (constraint.type == "return_path" && (say.head() == "layer" || say.head() == "net") && say.parts.size() == 2 && !say.parts[1].isList) {
+                        constraint.items.push_back(say.head() + "=" + say.parts[1].word);
+                        continue;
+                    }
                     if (say.parts.size() < 2 || say.parts[1].isList) fail(say, "(" + say.head() + ") has no value");
                     std::string given = say.parts[1].word;
                     if (say.parts.size() > 2 && !say.parts[2].isList) given += say.parts[2].word;   // "0.2 mm"
@@ -761,6 +773,7 @@ CustomRules::CustomRules(const std::string& text) {
                     else fail(say, "a constraint has (min), (opt) and (max), not (" + say.head() + ")");
                 }
                 if (constraint.type == "disallow" && constraint.items.empty()) fail(part, "disallow names nothing: track, via, pad, zone, text, graphic, hole, footprint");
+                if (constraint.type == "return_path" && std::none_of(constraint.items.begin(), constraint.items.end(), [](const std::string& one) { return one.rfind("layer=", 0) == 0; })) fail(part, "return_path names no (layer)");
                 if (constraint.type == "assertion") {
                     try {
                         (void)TestReader(constraint.test).read();
@@ -1067,7 +1080,10 @@ std::string customRuleText(const CustomRules::Rule& rule) {
             return number + (c.time ? "ps" : plain ? "" : "mm");
         };
         out += "  (constraint " + c.type;
-        for (const std::string& item : c.items) out += " " + item;
+        for (const std::string& item : c.items) {
+            const std::size_t is = c.type == "return_path" ? item.find('=') : std::string::npos;
+            out += is == std::string::npos ? " " + item : " (" + item.substr(0, is) + " " + quoted(item.substr(is + 1)) + ")";
+        }
         if (!c.test.empty()) out += " " + quoted(c.test);
         if (c.min) out += " (min " + value(*c.min) + ")";
         if (c.opt) out += " (opt " + value(*c.opt) + ")";
