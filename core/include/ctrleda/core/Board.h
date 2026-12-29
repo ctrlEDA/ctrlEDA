@@ -953,7 +953,7 @@ struct PlacedGraphic {
     double rotation = 0;     // of a text, on the board
     std::string text;
 };
-struct Board;
+class Board;
 std::vector<PlacedGraphic> placedGraphics(const Board& board);
 // A text on the board with the fields of the title block filled in: ${REVISION}, ${DATE}, ${TITLE}, ${COMMENT1}...
 std::string boardText(const Board& board, const std::string& text);
