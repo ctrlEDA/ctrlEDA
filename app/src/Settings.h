@@ -42,6 +42,9 @@ struct Settings {
     // comes with the program wherever that was put; a copy of the program on a stick or in
     // another place finds its parts without being told.
     QStringList libraryFolders = {QStringLiteral("libraries")};
+    // Databases and servers parts come from (see PartSources): the files that say where and how. Fetched anew at the start.
+    QStringList partSources;
+    bool partSourcesAtStart = true;
     // A folder of the list as a full path.
     static QString libraryFolderPath(const QString& folder);
     // A folder as it is kept in the list: relative when it lies where the program is installed.

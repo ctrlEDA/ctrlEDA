@@ -17,6 +17,7 @@ add_library(ctrleda_ui STATIC
   src/RulesPage.cpp
   src/Stitchings.cpp
   src/JobsDialog.cpp
+  src/PartSources.cpp
   src/LayerForms.cpp
   src/PartsTableDialog.cpp
   src/PartPins.cpp
@@ -102,6 +103,7 @@ target_link_libraries(ctrleda_ui PUBLIC
   Qt6::Widgets
   Qt6::Svg
   Qt6::Network
+  Qt6::Sql
   Qt6::PrintSupport
   Qt6::OpenGL
   Qt6::OpenGLWidgets

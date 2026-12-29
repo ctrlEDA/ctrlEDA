@@ -51,6 +51,19 @@ else
   echo "Qt has no Wayland platform plugin here: the AppImage runs on X11 (and XWayland)."
   export EXTRA_PLATFORM_PLUGINS="libqoffscreen.so"
 fi
+# Of the database drivers of Qt only SQLite and ODBC are used; the others ask for clients of databases this machine
+# does not have, and linuxdeploy ends there. ODBC only where its library is.
+if [ -n "$plugins" ] && [ -d "$plugins/sqldrivers" ]; then
+  aside=$(mktemp -d "$plugins/aside.XXXXXX")
+  trap 'mv "$aside"/* "$plugins/sqldrivers/" 2>/dev/null; rmdir "$aside" 2>/dev/null || true' EXIT
+  for driver in "$plugins"/sqldrivers/*.so; do
+    case $(basename "$driver") in
+      libqsqlite.so) ;;
+      libqsqlodbc.so) if ldd "$driver" | grep -q "not found"; then mv "$driver" "$aside/"; fi ;;
+      *) mv "$driver" "$aside/" ;;
+    esac
+  done
+fi
 export EXTRA_QT_MODULES="svg"
 export LDAI_OUTPUT="appimage-out/ctrlEDA-$version-linux-x86_64.AppImage"
 export OUTPUT="$LDAI_OUTPUT"

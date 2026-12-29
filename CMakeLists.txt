@@ -54,9 +54,9 @@ add_subdirectory(cli)    # headless command line tool, hosts the MCP server
 
 if(NOT CTRLEDA_BUILD_APP STREQUAL "OFF")
   if(CTRLEDA_BUILD_APP STREQUAL "ON")
-    find_package(Qt6 REQUIRED COMPONENTS Widgets Svg Network PrintSupport OpenGL OpenGLWidgets)
+    find_package(Qt6 REQUIRED COMPONENTS Widgets Svg Network Sql PrintSupport OpenGL OpenGLWidgets)
   else()
-    find_package(Qt6 QUIET COMPONENTS Widgets Svg Network PrintSupport OpenGL OpenGLWidgets)
+    find_package(Qt6 QUIET COMPONENTS Widgets Svg Network Sql PrintSupport OpenGL OpenGLWidgets)
   endif()
   if(Qt6_FOUND)
     # PDF files of a project on a tab of the program; without this module they open in their own program.

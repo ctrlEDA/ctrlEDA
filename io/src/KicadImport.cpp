@@ -1882,6 +1882,8 @@ std::vector<SymbolDef> importKicadSymbolFolder(const std::vector<std::string>& t
     return importKicadSymbols(body + ")\n");
 }
 
+std::string kicadFieldName(const std::string& name) { return symbolFieldName(name); }
+
 std::string writeKicadNetlist(const Netlist& netlist, const std::string& source) {
     const auto quoted = [](const std::string& text) {
         std::string made = "\"";

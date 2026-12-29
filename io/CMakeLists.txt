@@ -27,6 +27,7 @@ add_library(ctrleda_io STATIC
   src/OrcadSchematic.cpp
   src/AltiumImport.cpp
   src/Outputs.cpp
+  src/PartSource.cpp
   src/SheetLayout.cpp
   src/Blocks.cpp
   src/Merge.cpp

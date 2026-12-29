@@ -264,6 +264,9 @@ private:
     std::vector<std::pair<QAction*, int>> m_pageActions;
     std::vector<std::pair<QDockWidget*, int>> m_pagePanels;
     void readLibraries();
+    void partSources();
+    void fetchPartSources();   // beside the window, once after the start
+    bool m_partSourcesFetched = false;
     // The parts read from the library folders (a list per folder, in their order) become the library.
     void librariesRead(std::vector<std::vector<ctrleda::mcp::Session::LibraryFile>>&& read, const QStringList& missing);
     int m_libraryReading = 0;

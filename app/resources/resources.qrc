@@ -37,6 +37,7 @@
     <file alias="import.svg">icons/import.svg</file>
     <file alias="export.svg">icons/export.svg</file>
     <file alias="books.svg">icons/books.svg</file>
+    <file alias="database.svg">icons/database.svg</file>
     <file alias="contrast.svg">icons/contrast.svg</file>
     <file alias="view-2d.svg">icons/view-2d.svg</file>
     <file alias="window.svg">icons/window.svg</file>
