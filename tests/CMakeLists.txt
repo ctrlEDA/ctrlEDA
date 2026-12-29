@@ -30,6 +30,7 @@ add_executable(ctrleda_tests
   test_orcad.cpp
   test_diptrace.cpp
   test_cadstar.cpp
+  test_easypc.cpp
   test_pads_binary.cpp
   test_fabrication.cpp
   test_router.cpp

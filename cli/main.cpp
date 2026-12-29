@@ -26,6 +26,7 @@
 #include "ctrleda/io/AllegroImport.h"
 #include "ctrleda/io/Cadstar.h"
 #include "ctrleda/io/Diptrace.h"
+#include "ctrleda/io/EasyPc.h"
 #include "ctrleda/io/EagleImport.h"
 #include "ctrleda/io/OrcadSchematic.h"
 #include "ctrleda/io/TextBoards.h"
@@ -54,7 +55,8 @@ void printUsage(std::ostream& out) {
         << "                            Bring a whole project over, its schematic with all sheets and its board: KiCad\n"
         << "                            (.kicad_pro .pro .kicad_sch .sch .kicad_pcb), Altium Designer (.PrjPcb .PcbDoc\n"
         << "                            .SchDoc), EAGLE (.brd .sch), Allegro (.brd), OrCAD Capture (.dsn),\n"
-        << "                            DipTrace (.dip .dch), CADSTAR (.cpa .csa), EasyEDA (.json .epro .epro2 .zip),\n"
+        << "                            DipTrace (.dip .dch), CADSTAR (.cpa .csa), Easy-PC and DesignSpark PCB\n"
+        << "                            (.prj .pcb .sch), EasyEDA (.json .epro .epro2 .zip),\n"
         << "                            PADS (.pcb .sch .asc .txt), or what P-CAD and gEDA keep as text (.pcb .sch); --board names\n"
         << "                            one of several boards in a project of EasyEDA Pro. import-kicad is the same.\n"
         << "  ctrleda-cli footprint-graphics <folder or file>... --into <library.ctrllib>\n"
@@ -77,6 +79,11 @@ ctrleda::core::Board importProject(const std::string& path, ctrleda::io::KicadPr
     std::transform(ending.begin(), ending.end(), ending.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     if (ending == ".prjpcb" || ending == ".schdoc" || ending == ".pcbdoc") return ctrleda::io::importAltiumProject(path, report);
     if (ending == ".json" || ending == ".zip" || ending == ".epro" || ending == ".epro2") return ctrleda::io::importEasyEdaProject(path, report, which);
+    if (ending == ".prj") return ctrleda::io::importEasyPcProject(path, report);
+    if (ending == ".pcb" || ending == ".sch") {
+        const std::string bytes = ctrleda::io::readTextFile(path);
+        if (ctrleda::io::isEasyPcBoard(bytes) || ctrleda::io::isEasyPcSchematic(bytes)) return ctrleda::io::importEasyPcProject(path, report);
+    }
     if (ending == ".asc" || ending == ".txt" || ending == ".pcb" || (ending == ".sch" && ctrleda::io::isTextBoard(ctrleda::io::readTextFile(path)))) return ctrleda::io::importTextBoard(path, report);
     if (ending == ".brd" && ctrleda::io::isAllegroBoard(ctrleda::io::readTextFile(path).substr(0, 512))) return ctrleda::io::importCadenceProject(path, report);
     if (ending == ".cpa" || ending == ".csa") return ctrleda::io::importCadstarProject(path, report);

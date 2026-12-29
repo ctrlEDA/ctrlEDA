@@ -446,12 +446,15 @@ std::string renderSvg(const Board& board, const SvgOptions& options) {
                     for (Point p : placed.points) svg << X(toVec(p).x) << "," << Y(toVec(p).y) << " ";
                     svg << "\"/>\n";
                 } else if (!placed.text.empty()) {
-                    const std::string x = X(toVec(placed.points[0]).x), y = Y(toVec(placed.points[0]).y);
-                    svg << "<text class=\"" << layer << "\" fill=\"" << colour << "\" stroke=\"none\" font-family=\"" << style.fontFamily()
-                        << "\" font-size=\"" << number(static_cast<double>(g.size) / 1e6) << "\" text-anchor=\"middle\" dominant-baseline=\"central\""
-                        << opacity << " x=\"" << x << "\" y=\"" << y << "\"";
-                    if (placed.rotation != 0) svg << " transform=\"rotate(" << number(-placed.rotation) << " " << x << " " << y << ")\"";
-                    svg << ">" << xml(placed.text) << "</text>\n";
+                    // As it will be on the board: where it begins, how wide its letters are, all as strokes of its pen.
+                    const std::vector<std::pair<Point, Point>> strokes = placedTextStrokes(placed);
+                    if (strokes.empty()) continue;
+                    svg << "<path class=\"" << layer << "\" stroke=\"" << colour << "\" stroke-width=\"" << number(static_cast<double>(textPenWidth(g)) / 1e6) << "\" stroke-linecap=\"round\" fill=\"none\"" << opacity << " d=\"";
+                    for (std::size_t i = 0; i < strokes.size(); ++i) {
+                        if (i == 0 || strokes[i - 1].second != strokes[i].first) svg << "M" << X(toVec(strokes[i].first).x) << " " << Y(toVec(strokes[i].first).y);
+                        svg << "L" << X(toVec(strokes[i].second).x) << " " << Y(toVec(strokes[i].second).y);
+                    }
+                    svg << "\"><title>" << xml(placed.text) << "</title></path>\n";
                 }
             }
         }

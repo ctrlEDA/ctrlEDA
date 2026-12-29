@@ -16,6 +16,7 @@
 
 #include "ctrleda/core/Geometry.h"
 #include "ctrleda/core/Schematic.h"
+#include "Pieces.h"
 #include "TextBoard.h"
 
 namespace ctrleda::io::cadstar {
@@ -113,15 +114,6 @@ inline std::map<std::string, const Node*> byName(const Node* list, const char* k
 
 // ---- lines ----
 
-struct Piece {   // of a line: straight, or round `centre` by `sweep` degrees
-    Point a, b, centre;
-    double sweep = 0;
-    Point middle() const {
-        if (sweep == 0) return {(a.x + b.x) / 2, (a.y + b.y) / 2};
-        return core::Point(TextBoard::arc(a, centre, sweep / 2).back());
-    }
-    Coord bow() const { return sweep == 0 ? 0 : core::arcBow(a, b, middle()); }
-};
 inline bool isVertex(const Node& one) { return one.name == "PT" || one.name == "ACWARC" || one.name == "CWARC" || one.name == "ACWSEMI" || one.name == "CWSEMI"; }
 // The piece from `from` to such a corner.
 inline Piece pieceTo(Point from, const Node& to) {
@@ -154,16 +146,6 @@ inline std::vector<Piece> piecesOf(const Node& shape) {
     }
     return made;
 }
-inline std::vector<Point> runOf(const std::vector<Piece>& pieces) {
-    std::vector<Point> run;
-    for (const Piece& one : pieces) {
-        if (run.empty()) run.push_back(one.a);
-        if (one.sweep == 0) { if (run.back() != one.b) run.push_back(one.b); continue; }
-        const std::vector<Point> round = TextBoard::arc(one.a, one.centre, one.sweep, &one.b);
-        run.insert(run.end(), round.begin() + 1, round.end());
-    }
-    return run;
-}
 inline std::vector<Point> ringOf(const Node& shape) {
     std::vector<Point> ring = runOf(piecesOf(shape));
     while (ring.size() > 1 && ring.front() == ring.back()) ring.pop_back();
@@ -179,23 +161,7 @@ inline std::vector<std::vector<Point>> cutoutsOf(const Node& shape) {
     return made;
 }
 
-// A symbol put on a sheet or a board: mirrored about its origin, made larger, turned, moved.
-struct Placed {
-    Point origin, at;
-    double scale = 1, turn = 0;
-    bool mirror = false;
-
-    Point operator()(Point p) const {
-        double x = static_cast<double>(p.x - origin.x) * (mirror ? -scale : scale), y = static_cast<double>(p.y - origin.y) * scale;
-        const double t = turn * 3.14159265358979323846 / 180, c = std::cos(t), s = std::sin(t);
-        return {at.x + static_cast<Coord>(std::llround(x * c - y * s)), at.y + static_cast<Coord>(std::llround(x * s + y * c))};
-    }
-    Piece operator()(Piece p) const {
-        p.a = (*this)(p.a), p.b = (*this)(p.b), p.centre = (*this)(p.centre);
-        if (mirror) p.sweep = -p.sweep;
-        return p;
-    }
-};
+// How a thing of the file is put there.
 inline Placed placedAs(const Node& thing, Point origin) {
     Placed made;
     made.origin = origin, made.at = thing.place(), made.turn = thing.angle(), made.mirror = thing.has("MIRROR");
