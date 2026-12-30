@@ -96,6 +96,11 @@ constexpr std::array<std::string_view, 3> kProtocolVersions = {
     "2025-06-18", "2025-03-26", "2024-11-05"};
 
 // JSON-RPC error codes.
+// Told when a search in the libraries finds nothing.
+constexpr const char* kMorePacks =
+    "Only basic and common parts come with the program. Libraries of STM32, Espressif, NXP, GaN, Würth Elektronik and others are packs the user "
+    "installs in the program: File > Library Packs... Its search finds a part in all packs.";
+
 constexpr int kParseError = -32700;
 constexpr int kInvalidRequest = -32600;
 constexpr int kMethodNotFound = -32601;
@@ -2890,7 +2895,9 @@ struct Server::Impl {
                     }
                     result.push_back(entry);
                 }
-                return json{{"footprints", result}, {"total", total}};
+                json answer = {{"footprints", result}, {"total", total}};
+                if (total == 0) answer["hint"] = kMorePacks;
+                return answer;
             }});
 
         add("library_categories", {"What the session library holds, by category: parts (schematic symbols), footprints "
@@ -5507,7 +5514,9 @@ struct Server::Impl {
                     }
                     result.push_back(entry);
                 }
-                return json{{"symbols", result}, {"total", total}};
+                json answer = {{"symbols", result}, {"total", total}};
+                if (total == 0) answer["hint"] = kMorePacks;
+                return answer;
             }});
 
         add("symbol_define", {"Make a rectangular schematic symbol from a list of pins, for a part that has no "

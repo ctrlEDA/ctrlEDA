@@ -62,7 +62,7 @@ The schematic is part of the board file, so one file holds the whole design and 
   parameters, licence, source. A new part in the schematic takes the fields of its symbol and carries them into the BOM.
 - **The basic library** is computed in the program and always there. Its pad sizes are typical; verify them against the datasheet.
 - **Libraries of manufacturers** are converted from their KiCad libraries with `convert-kicad`, with origin, change and licence in the
-  fields of every part. Only a few come with the program; large ones are **library packs** from
+  fields of every part. Only the basic and common ones come with the program; all others are **library packs** from
   [ctrlEDA_library](https://github.com/ctrlEDA/ctrlEDA_library), downloaded in the program.
 - **3D models** are in the file `.ctrlmodels` beside the library: shared vertices, 16-bit coordinates, colours by runs. A model is read
   when the part is placed.

@@ -275,7 +275,7 @@ bool lacksModels(const QString& librariesFolder, const QString& id) {
 }
 
 bool comesWithProgram(const QString& id) {
-    return plainName(id) && QDir(QCoreApplication::applicationDirPath() + QStringLiteral("/libraries/ctrlLIBRARY/packs/") + id).exists();
+    return plainName(id) && !QDir(QCoreApplication::applicationDirPath() + QStringLiteral("/libraries/ctrlLIBRARY/packs/") + id).isEmpty();
 }
 
 bool anyInstalled(const QString& librariesFolder) {
@@ -291,6 +291,14 @@ bool lookForUpdates() {
 
 void setLookForUpdates(bool on) {
     QSettings().setValue(QStringLiteral("libraries/lookForUpdates"), on);
+}
+
+bool seen() {
+    return QSettings().value(QStringLiteral("libraries/packsSeen"), false).toBool();
+}
+
+void setSeen() {
+    QSettings().setValue(QStringLiteral("libraries/packsSeen"), true);
 }
 
 }  // namespace packs
@@ -390,8 +398,8 @@ LibraryPacksDialog::LibraryPacksDialog(const QString& librariesFolder, QWidget* 
     setWindowTitle(tr("Library Packs"));
     resize(860, wanted.isEmpty() ? 480 : 640);
     auto* layout = new QVBoxLayout(this);
-    auto* about = new QLabel(tr("Libraries of manufacturers with their 3D models are too large to come with the program. "
-                                "A pack is fetched from the net into the folder of your libraries."),
+    auto* about = new QLabel(tr("The basic and common parts come with the program. Choose here which libraries you want besides them, several at "
+                                "once with Ctrl or Shift. They are fetched from the net into the folder of your libraries."),
                              this);
     about->setWordWrap(true);
     layout->addWidget(about);
@@ -417,7 +425,12 @@ LibraryPacksDialog::LibraryPacksDialog(const QString& librariesFolder, QWidget* 
     m_list->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_list->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
     m_list->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    m_list->setSelectionMode(QAbstractItemView::ExtendedSelection);
     layout->addWidget(m_list, 1);
+    m_about = new QLabel(this);
+    m_about->setObjectName(QStringLiteral("aboutPack"));
+    m_about->setWordWrap(true);
+    layout->addWidget(m_about);
     m_message = new QLabel(this);
     m_message->setObjectName(QStringLiteral("message"));
     m_message->setWordWrap(true);
@@ -427,7 +440,9 @@ LibraryPacksDialog::LibraryPacksDialog(const QString& librariesFolder, QWidget* 
     layout->addWidget(m_progress);
     auto* buttons = new QHBoxLayout;
     m_install = new QPushButton(tr("Install or Update"), this);
+    m_install->setObjectName(QStringLiteral("installPacks"));
     m_remove = new QPushButton(tr("Remove"), this);
+    m_remove->setObjectName(QStringLiteral("removePacks"));
     auto* close = new QPushButton(tr("Close"), this);
     buttons->addWidget(m_install);
     buttons->addWidget(m_remove);
@@ -466,10 +481,10 @@ LibraryPacksDialog::LibraryPacksDialog(const QString& librariesFolder, QWidget* 
     });
     connect(m_lists, &PackLists::ready, this, [this] { showPacks(); });
     connect(m_lists, &PackLists::partsReady, this, [this] { showFound(); });
-    connect(m_install, &QPushButton::clicked, this, [this] { install(chosen()); });
-    connect(m_remove, &QPushButton::clicked, this, [this] { removePack(chosen()); });
+    connect(m_install, &QPushButton::clicked, this, [this] { installChosen(); });
+    connect(m_remove, &QPushButton::clicked, this, [this] { removeChosen(); });
     connect(close, &QPushButton::clicked, this, &QDialog::accept);
-    connect(m_list, &QTreeWidget::currentItemChanged, this, [this] { fill(); });
+    connect(m_list, &QTreeWidget::itemSelectionChanged, this, [this] { fill(); });
     fetchIndex();
 }
 
@@ -488,8 +503,12 @@ QString LibraryPacksDialog::message() const {
     return m_message->text();
 }
 
-int LibraryPacksDialog::chosen() const {
-    return m_list->currentItem() ? m_list->indexOfTopLevelItem(m_list->currentItem()) : -1;
+std::vector<int> LibraryPacksDialog::chosen() const {
+    std::vector<int> rows;
+    for (int row = 0; row < m_list->topLevelItemCount() && row < packCount(); ++row) {
+        if (m_list->topLevelItem(row)->isSelected()) rows.push_back(row);
+    }
+    return rows;
 }
 
 void LibraryPacksDialog::say(const QString& text) {
@@ -612,7 +631,22 @@ void LibraryPacksDialog::updateAll() {
     for (const packs::Pack& pack : m_packs) {
         if (packs::hasUpdate(m_folder, pack)) m_waiting.push_back(pack.id);
     }
+    m_together = static_cast<int>(m_waiting.size());
     finishInstall(true, {});
+}
+
+void LibraryPacksDialog::installChosen() {
+    if (busy() || m_installing >= 0) return;
+    m_waiting.clear();
+    for (const int row : chosen()) m_waiting.push_back(m_packs[row].id);
+    m_together = static_cast<int>(m_waiting.size());
+    finishInstall(true, {});
+}
+
+void LibraryPacksDialog::removeChosen() {
+    for (const int row : chosen()) {
+        if (!packs::installedVersion(m_folder, m_packs[row].id).isEmpty()) removePack(row);
+    }
 }
 
 // The column of installed versions and what the buttons may do.
@@ -628,10 +662,15 @@ void LibraryPacksDialog::fill() {
         m_list->topLevelItem(row)->setFont(3, font);
     }
     m_updateAll->setEnabled(updates && !busy() && m_installing < 0);
-    const int index = chosen();
-    const bool free = !busy() && m_installing < 0 && index >= 0;
+    const std::vector<int> rows = chosen();
+    const bool free = !busy() && m_installing < 0 && !rows.empty();
     m_install->setEnabled(free);
-    m_remove->setEnabled(free && !packs::installedVersion(m_folder, m_packs[index].id).isEmpty());
+    m_remove->setEnabled(free && std::any_of(rows.begin(), rows.end(), [&](int row) { return !packs::installedVersion(m_folder, m_packs[row].id).isEmpty(); }));
+    qint64 size = 0;
+    for (const int row : rows) {
+        for (const packs::File& file : m_packs[row].files) size += packs::modelsWhenNeeded() && isModels(file) && !file.url.isLocalFile() ? 0 : file.size;
+    }
+    m_about->setText(rows.empty() ? QString() : rows.size() == 1 ? m_packs[rows[0]].description : tr("Packs chosen: %1, to fetch: %2").arg(rows.size()).arg(QLocale().formattedDataSize(size)));
 }
 
 void LibraryPacksDialog::install(int index) {
@@ -814,7 +853,11 @@ void LibraryPacksDialog::finishInstall(bool ok, const QString& text) {
         say(text);
     }
     fill();
-    if (m_waiting.empty()) return;
+    if (m_waiting.empty()) {
+        if (ok && m_together > 1) say(tr("Installed packs: %1").arg(m_together));
+        m_together = 0;
+        return;
+    }
     const QString id = m_waiting.front();
     m_waiting.erase(m_waiting.begin());
     for (int row = 0; row < packCount(); ++row) {

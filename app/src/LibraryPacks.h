@@ -15,7 +15,7 @@ class QProgressBar;
 class QPushButton;
 class QTreeWidget;
 
-// Library packs are the libraries of manufacturers that are too large to come with the program.
+// Library packs are all libraries but the basic ones, which come with the program: everybody fetches those they want.
 // A list of them is kept on the net; a pack is a handful of library files that are fetched into a
 // folder of their own inside the folder of the user's libraries.
 namespace packs {
@@ -83,6 +83,9 @@ bool anyInstalled(const QString& librariesFolder);
 // Looks for new versions of the installed packs at the start of the program, once a day; can be turned off.
 bool lookForUpdates();
 void setLookForUpdates(bool on);
+// Whether the window of the packs was opened once: until then the program says that there are more libraries.
+bool seen();
+void setSeen();
 
 }  // namespace packs
 
@@ -131,6 +134,8 @@ public:
     void install(int index);
     void removePack(int index);
     void updateAll();
+    void installChosen();   // all packs marked in the list, one after the other
+    void removeChosen();
 
 private:
     void fetchIndex();
@@ -142,7 +147,7 @@ private:
     void fetchNextFile();
     void fetchModelList(qint64 bytes);
     void finishInstall(bool ok, const QString& text);
-    int chosen() const;
+    std::vector<int> chosen() const;
 
     QString m_folder;
     PackLists* m_lists;
@@ -151,12 +156,14 @@ private:
     QLineEdit* m_search;
     QTreeWidget* m_found;   // the parts the search finds
     QTreeWidget* m_list;
+    QLabel* m_about;        // what the pack in question holds
     QLabel* m_message;
     QProgressBar* m_progress;
     QPushButton* m_install;
     QPushButton* m_remove;
     QPushButton* m_updateAll;
-    std::vector<QString> m_waiting;   // packs to be updated after the one being fetched
+    std::vector<QString> m_waiting;   // packs to be fetched after the one being fetched
+    int m_together = 0;               // how many packs were asked for at once
     int m_installing = -1;
     bool m_far = false;      // the pack being fetched comes without its 3D models
     bool m_farRefused = false;   // its server sends no parts of a file

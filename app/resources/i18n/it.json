@@ -1,4 +1,8 @@
 {
+ "The basic and common parts come with the program. Choose here which libraries you want besides them, several at once with Ctrl or Shift. They are fetched from the net into the folder of your libraries.": "I componenti di base e comuni sono inclusi nel programma. Scegliete qui quali librerie volete in più, diverse insieme con Ctrl o Maiusc. Vengono scaricate dalla rete nella cartella delle vostre librerie.",
+ "Packs chosen: %1, to fetch: %2": "Pacchetti scelti: %1, da scaricare: %2",
+ "Installed packs: %1": "Pacchetti installati: %1",
+ "More libraries: STM32, Espressif, Würth and others": "Altre librerie: STM32, Espressif, Würth e altre",
  "Board Setup": "Impostazioni della scheda",
  "New copper": "Nuovo rame",
  "Track width": "Larghezza pista",
@@ -832,7 +836,6 @@
  "Midnight": "Mezzanotte",
  "Sand": "Sabbia",
  "Library Packs": "Pacchetti di librerie",
- "Libraries of manufacturers with their 3D models are too large to come with the program. A pack is fetched from the net into the folder of your libraries.": "Le librerie dei produttori con i loro modelli 3D sono troppo grandi per essere fornite con il programma. Un pacchetto viene scaricato dalla rete nella cartella delle proprie librerie.",
  "Pack": "Pacchetto",
  "Version": "Versione",
  "Installed": "Installato",

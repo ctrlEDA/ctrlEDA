@@ -6,7 +6,7 @@
 #   tools/import_vendor_libraries.sh <ctrleda-cli> wurth     <checkout> <output folder>
 #
 # The checkouts are
-#   https://github.com/espressif/kicad-libraries          (comes with the program: libraries/Espressif)
+#   https://github.com/espressif/kicad-libraries          (the pack Espressif of ctrlEDA_library)
 #   https://github.com/WurthElektronik/KiCad-Library      (a library pack, see .github/workflows/library-packs.yml)
 #
 # ctrleda-cli must be built with Open CASCADE, which reads the STEP files.

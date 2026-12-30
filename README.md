@@ -14,7 +14,7 @@ Up to version 0.8.0 the program was called ctrlBOARD. Its files keep their exten
 
 | Folder | What it holds | Depends on |
 | --- | --- | --- |
-| `libraries/` | Libraries that come with the program: the basic one with 3D models, Espressif, ctrlLIBRARY ([ctrlEDA_library](https://github.com/ctrlEDA/ctrlEDA_library)), a git submodule, as `examples` is: clone with `--recurse-submodules`. Würth Elektronik is a separate library pack. | – |
+| `libraries/` | Libraries that come with the program: the basic one with 3D models and the common parts of ctrlLIBRARY ([ctrlEDA_library](https://github.com/ctrlEDA/ctrlEDA_library)), a git submodule, as `examples` is: clone with `--recurse-submodules`. All other libraries are packs to download. | – |
 | `core/` | The board (layers, nets, footprints, tracks, vias, copper pours, rules), exact copper outlines, connectivity; solids, mechanical parts, dimensions and collisions; the schematic and its nets. Plain C++20. | nothing |
 | `io/` | `.ctrlboard` and `.ctrllib` files (JSON), project import from KiCad, Altium, EAGLE and EasyEDA, boards of Allegro, schematics of OrCAD Capture, boards and schematics of DipTrace, CADSTAR, Easy-PC, DesignSpark PCB, PADS, P-CAD and gEDA, DXF, SVG, 3D pictures and PNG, STL, Gerber and Excellon (writing and reading), ODB++, IPC-2581, Specctra, BOM, placement files, simulation with ngspice. | `core` |
 | `step/` | Reading and writing STEP (Open CASCADE), reading VRML, finding 3D models. | `core`, Open CASCADE |
@@ -199,8 +199,8 @@ The usual way of an agent: `board_new` → `library_import_kicad` → schematic 
 ctrlEDA has its own library format (`.ctrllib`: footprints and symbols, one line per part). Every part has fields, and more can be added: manufacturer, order number, datasheet, parameters, licence.
 
 - The **basic library** is in the program itself: chip parts, SOT, SOIC, TSSOP, QFN, pin headers, mounting holes.
-- With the program come the basic library with 3D models, **ctrlLIBRARY** (the author's own library: 809 footprints, 1,156 symbols, 665 with a 3D model) and **Espressif** (65 symbols, 68 footprints, 42 with a 3D model).
-- **Würth Elektronik** (about 18,000 symbols and 7,500 footprints with 3D models) is a **library pack**, installed in the program with File → Library Packs from [ctrlEDA_library](https://github.com/ctrlEDA/ctrlEDA_library).
+- With the program come the basic library with 3D models and the **common parts** (1,220 symbols, 470 footprints).
+- Everything else is a **library pack**, and everybody downloads those they want with File → Library Packs from [ctrlEDA_library](https://github.com/ctrlEDA/ctrlEDA_library): STM32, Espressif, NXP MCX, power modules, GaN, DIL and hybrid modules, open hardware projects and Würth Elektronik (about 18,000 symbols and 7,500 footprints).
 - Licences and origin: [libraries/README.md](libraries/README.md).
 - Other KiCad libraries are converted with `ctrleda-cli convert-kicad <folder> -o library.ctrllib`.
 - Search: `symbol_list` and `library_list` take several words and look in the parameters too (for example "0603 green" or "WE-PD 10uH").

@@ -9957,6 +9957,7 @@ void MainWindow::libraryPacks(const QString& wanted) {
     const QString folder = QFileInfo(LibraryEditor::ownLibraryPath()).absolutePath();
     QDir().mkpath(folder);
     m_packNews->hide();
+    packs::setSeen();
     LibraryPacksDialog dialog(folder, this, wanted);
     dialog.exec();
     if (dialog.changed()) readLibraries();
@@ -9999,6 +10000,12 @@ void MainWindow::fetchPartSources() {
 // The installed packs against the lists of their sources, quietly and once a day.
 void MainWindow::lookForPackUpdates(bool now) {
     const QString folder = QFileInfo(LibraryEditor::ownLibraryPath()).absolutePath();
+    // With the program come only the basic libraries. Said until the window of the packs was opened once.
+    if (!packs::seen() && !packs::anyInstalled(folder)) {
+        m_packNews->setText(QStringLiteral("<a href=\"packs\">%1</a>").arg(tr("More libraries: STM32, Espressif, Würth and others")));
+        m_packNews->show();
+        return;
+    }
     QSettings settings;
     const QString key = QStringLiteral("libraries/lastLook"), today = QDate::currentDate().toString(Qt::ISODate);
     if (!packs::lookForUpdates() || !packs::anyInstalled(folder) || (!now && settings.value(key).toString() == today)) return;

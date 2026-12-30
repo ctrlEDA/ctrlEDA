@@ -11476,6 +11476,58 @@ private slots:
         QTRY_COMPARE(packs::installedVersion(home.path(), "Net"), QStringLiteral("2"));
         QTRY_VERIFY(!again.findChild<QPushButton*>("updateAll")->isEnabled());
 
+        // Several packs marked in the list are installed one after the other, and removed together.
+        QTemporaryDir many, empty;
+        QByteArray rows;
+        for (const char* id : {"One", "Two", "Three"}) {
+            const QString file = QStringLiteral("files/%1.ctrllib").arg(QLatin1String(id));
+            put(many.filePath(file), other);
+            rows += (rows.isEmpty() ? "" : ",") + QStringLiteral("{\"id\":\"%1\",\"title\":\"Pack %1\",\"description\":\"What %1 holds\",\"version\":\"1\",\"license\":\"x\",\"files\":[{\"name\":\"%1.ctrllib\",\"url\":\"%2\",\"size\":%3,\"sha256\":\"%4\"}]}")
+                        .arg(QLatin1String(id), file).arg(other.size()).arg(QString::fromLatin1(QCryptographicHash::hash(other, QCryptographicHash::Sha256).toHex())).toUtf8();
+        }
+        put(many.filePath("index.json"), "{\"packs\":[" + rows + "]}");
+        qputenv("CTRLEDA_PACK_INDEX", many.filePath("index.json").toUtf8());
+        {
+            LibraryPacksDialog several(empty.path());
+            several.show();
+            QTRY_COMPARE(several.packCount(), 3);
+            auto* list = several.findChild<QTreeWidget*>("packs");
+            auto* about = several.findChild<QLabel*>("aboutPack");
+            QCOMPARE(about->text(), QStringLiteral("What One holds"));
+            list->topLevelItem(2)->setSelected(true);
+            QVERIFY(about->text() != QStringLiteral("What One holds"));
+            if (qEnvironmentVariableIsSet("CTRLEDA_SAVE_PICTURES")) several.grab().save(qEnvironmentVariable("CTRLEDA_SAVE_PICTURES") + QStringLiteral("/packs-several.png"));
+            QVERIFY(!several.findChild<QPushButton*>("removePacks")->isEnabled());
+            several.findChild<QPushButton*>("installPacks")->click();
+            QTRY_COMPARE(packs::installedVersion(empty.path(), "Three"), QStringLiteral("1"));
+            QCOMPARE(packs::installedVersion(empty.path(), "One"), QStringLiteral("1"));
+            QVERIFY(packs::installedVersion(empty.path(), "Two").isEmpty());
+            QTRY_VERIFY(several.findChild<QPushButton*>("removePacks")->isEnabled());
+            QVERIFY(several.message().contains(QLatin1Char('2')));
+            several.findChild<QPushButton*>("removePacks")->click();
+            QVERIFY(!packs::anyInstalled(empty.path()));
+        }
+        // Until the window was opened once, the status bar says that there are more libraries.
+        {
+            const QByteArray mine = qgetenv("CTRLEDA_USER_LIBRARY");
+            const bool sawThem = packs::seen();
+            qputenv("CTRLEDA_USER_LIBRARY", empty.filePath("own.ctrllib").toUtf8());
+            QSettings().remove("libraries/packsSeen");
+            MainWindow window;
+            window.show();
+            auto* news = window.findChild<QLabel*>("packNews");
+            window.lookForPackUpdates(true);
+            QVERIFY(!news->isHidden());
+            packs::setSeen();
+            news->hide();
+            window.lookForPackUpdates(true);
+            QVERIFY(news->isHidden());
+            if (!sawThem) QSettings().remove("libraries/packsSeen");
+            if (mine.isNull()) qunsetenv("CTRLEDA_USER_LIBRARY");
+            else qputenv("CTRLEDA_USER_LIBRARY", mine);
+        }
+        qputenv("CTRLEDA_PACK_INDEX", net.filePath("index.json").toUtf8());
+
         // The status bar says so at the start, unless it is not wanted.
         const QByteArray user = qgetenv("CTRLEDA_USER_LIBRARY");
         qputenv("CTRLEDA_USER_LIBRARY", home.filePath("own.ctrllib").toUtf8());

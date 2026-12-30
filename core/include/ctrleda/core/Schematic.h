@@ -412,6 +412,12 @@ SchSymbol makeSchSymbol(const Schematic& schematic, const SymbolDef& symbol, int
 // The usual footprint of a plain resistor, capacitor, coil, diode or LED whose symbol names none (as the symbols of
 // KiCad do not): the 0603 chip of its kind, as with the built-in symbols. Empty for every other symbol.
 std::string usualFootprint(const SymbolDef& symbol);
+// KiCad 10 writes several pins drawn on one spot as one with the number "[1,2,36-53]" or "[A1-A4,B2]". These are the numbers
+// in it; empty when the text is anything else.
+std::vector<std::string> stackedNumbers(const std::string& number);
+// Makes a pin of its own of every such number, all on the same spot: the first is drawn, the others are hidden and passive,
+// as stacked pins have always been.
+void splitStackedPins(SymbolDef& symbol);
 // One unit of a symbol of several units: its pins and its drawing, and what all units share.
 SymbolDef symbolUnit(const SymbolDef& symbol, int unit);
 // The reference as it is written: "U1", or "U1B" for the second unit of a part of several.

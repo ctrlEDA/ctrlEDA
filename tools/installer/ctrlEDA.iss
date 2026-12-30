@@ -51,8 +51,9 @@ Source: "..\..\dist\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs
 
 ; Up to 0.8.0 the program was called ctrlBOARD: what would be left of it.
 [InstallDelete]
-; Libraries that are called otherwise now would stay beside the new ones. The user's own are not here.
+; Libraries that are called otherwise now, or are packs to download now, would stay beside the new ones. The user's own are not here.
 Type: filesandordirs; Name: "{app}\libraries\ctrlLIBRARY"
+Type: filesandordirs; Name: "{app}\libraries\Espressif"
 Type: filesandordirs; Name: "{app}\libraries\Enclosures"
 Type: files; Name: "{app}\ctrlBOARD.exe"
 Type: files; Name: "{app}\ctrlboard-cli.exe"

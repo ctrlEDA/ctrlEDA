@@ -1,4 +1,8 @@
 {
+ "The basic and common parts come with the program. Choose here which libraries you want besides them, several at once with Ctrl or Shift. They are fetched from the net into the folder of your libraries.": "Základné a bežné súčiastky prichádzajú s programom. Tu si vyberte, ktoré knižnice chcete navyše, viac naraz s Ctrl alebo Shift. Stiahnu sa z internetu do priečinka vašich knižníc.",
+ "Packs chosen: %1, to fetch: %2": "Vybrané balíky: %1, na stiahnutie: %2",
+ "Installed packs: %1": "Nainštalované balíky: %1",
+ "More libraries: STM32, Espressif, Würth and others": "Ďalšie knižnice: STM32, Espressif, Würth a iné",
  "Track: click a pad, a via or the end of a track to start. V places a via, Esc ends.": "Cesta: začni kliknutím na vývod, prekov alebo koniec cesty. V vloží prekov, Esc ukončí.",
  "A track starts on a pad, a via or the end of a track that has a net.": "Cesta začína na vývode, prekove alebo konci cesty, ktoré majú sieť.",
  "Untitled": "Bez názvu",
@@ -902,7 +906,6 @@
  "Move Texts off the Pads": "Odsunúť texty z plôšok",
  "%1 texts of the silkscreen moved off pads; %2 found no free place near.": "%1 textov potlače odsunutých z plôšok; %2 nenašlo voľné miesto nablízku.",
  "Library Packs": "Balíky knižníc",
- "Libraries of manufacturers with their 3D models are too large to come with the program. A pack is fetched from the net into the folder of your libraries.": "Knižnice výrobcov s 3D modelmi sú príliš veľké, aby boli pribalené k programu. Balík sa stiahne zo siete do priečinka tvojich knižníc.",
  "Pack": "Balík",
  "Version": "Verzia",
  "Installed": "Nainštalované",

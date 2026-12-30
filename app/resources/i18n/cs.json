@@ -1,4 +1,8 @@
 {
+ "The basic and common parts come with the program. Choose here which libraries you want besides them, several at once with Ctrl or Shift. They are fetched from the net into the folder of your libraries.": "Základní a běžné součástky přicházejí s programem. Zde si vyberte, které knihovny chcete navíc, více najednou s Ctrl nebo Shift. Stáhnou se z internetu do složky vašich knihoven.",
+ "Packs chosen: %1, to fetch: %2": "Vybrané balíky: %1, ke stažení: %2",
+ "Installed packs: %1": "Nainstalované balíky: %1",
+ "More libraries: STM32, Espressif, Würth and others": "Další knihovny: STM32, Espressif, Würth a jiné",
  "Board Setup": "Nastavení desky",
  "New copper": "Nová měď",
  "Track width": "Šířka spoje",
@@ -832,7 +836,6 @@
  "Midnight": "Půlnoc",
  "Sand": "Písek",
  "Library Packs": "Balíky knihoven",
- "Libraries of manufacturers with their 3D models are too large to come with the program. A pack is fetched from the net into the folder of your libraries.": "Knihovny výrobců s 3D modely jsou příliš velké, aby byly přibaleny k programu. Balík se stáhne ze sítě do složky tvých knihoven.",
  "Pack": "Balík",
  "Version": "Verze",
  "Installed": "Nainstalováno",

@@ -1,4 +1,8 @@
 {
+ "The basic and common parts come with the program. Choose here which libraries you want besides them, several at once with Ctrl or Shift. They are fetched from the net into the folder of your libraries.": "Базові та поширені компоненти входять до програми. Виберіть тут, які бібліотеки ви хочете додатково, кілька одразу з Ctrl або Shift. Вони завантажуються з мережі до теки ваших бібліотек.",
+ "Packs chosen: %1, to fetch: %2": "Вибрано пакетів: %1, завантажити: %2",
+ "Installed packs: %1": "Встановлено пакетів: %1",
+ "More libraries: STM32, Espressif, Würth and others": "Інші бібліотеки: STM32, Espressif, Würth та інші",
  "Board Setup": "Налаштування плати",
  "New copper": "Нова мідь",
  "Track width": "Ширина доріжки",
@@ -832,7 +836,6 @@
  "Midnight": "Північ",
  "Sand": "Пісок",
  "Library Packs": "Пакети бібліотек",
- "Libraries of manufacturers with their 3D models are too large to come with the program. A pack is fetched from the net into the folder of your libraries.": "Бібліотеки виробників із 3D-моделями завеликі, щоб постачатися з програмою. Пакет завантажується з мережі в теку ваших бібліотек.",
  "Pack": "Пакет",
  "Version": "Версія",
  "Installed": "Встановлено",
