@@ -4,6 +4,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <regex>
 #include <iterator>
 #include <tuple>
 
@@ -901,6 +902,25 @@ TEST_CASE("A STEP file whose relations have no name is read", "[3d][step]") {
     std::ofstream(file, std::ios::binary | std::ios::trunc) << text;
     const auto mesh = step::readStep(file.string());
     CHECK(mesh->vertices.size() == step::readStep(std::string(CTRLEDA_TEST_DATA) + "/R_0603.step")->vertices.size());
+    std::filesystem::remove(file);
+}
+
+TEST_CASE("A STEP file whose product has no context, or whose solid has no name, is read", "[3d][step]") {
+    if (!step::available()) return;
+    // As in some models of Würth Elektronik; the shapes are whole.
+    std::ifstream in(std::filesystem::path(CTRLEDA_TEST_DATA) / "R_0603.step", std::ios::binary);
+    const std::string text{std::istreambuf_iterator<char>(in), {}};
+    const std::size_t corners = step::readStep(std::string(CTRLEDA_TEST_DATA) + "/R_0603.step")->vertices.size();
+    const std::filesystem::path file = std::filesystem::temp_directory_path() / "ctrleda-no-context.step";
+    const auto with = [&](const std::string& pattern, const std::string& put) {
+        const std::string changed = std::regex_replace(text, std::regex(pattern), put);
+        REQUIRE(changed != text);
+        std::ofstream(file, std::ios::binary | std::ios::trunc) << changed;
+        return step::readStep(file.string())->vertices.size();
+    };
+    CHECK(with("(= *PRODUCT\\([^;]*)\\(#[0-9]+\\)\\)", "$1(#1))") == corners);
+    CHECK(with("(= *PRODUCT\\([^;]*)\\(#[0-9]+\\)\\)", "$1(#999999))") == corners);
+    CHECK(with("MANIFOLD_SOLID_BREP\\('[^']*'", "MANIFOLD_SOLID_BREP($$") == corners);
     std::filesystem::remove(file);
 }
 
