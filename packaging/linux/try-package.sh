@@ -17,8 +17,8 @@ QT_QPA_PLATFORM=offscreen CTRLEDA_LIBRARIES=none timeout 120 ctrlEDA --screensho
 test -s /tmp/check.png
 # The plugin for a screen finds its libraries as well, though there is no screen here.
 if ldd /opt/ctrleda/plugins/platforms/libqxcb.so | grep "not found"; then echo "The window could not open on X11"; exit 1; fi
-echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"symbol_list","arguments":{"filter":"lm317","limit":1}}}' |
-  ctrleda-cli mcp | grep -qi lm317
+echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"symbol_list","arguments":{"filter":"ams1117","limit":1}}}' |
+  ctrleda-cli mcp | grep -qi ams1117
 $take_away >/dev/null 2>&1
 if [ -e /opt/ctrleda ] || [ -e /usr/bin/ctrlEDA ]; then echo "Something was left behind"; exit 1; fi
 echo "installed, started and removed"
