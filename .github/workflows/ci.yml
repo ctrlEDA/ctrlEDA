@@ -238,8 +238,9 @@ jobs:
           retention-days: 30
 
       # Linux: one AppImage with Qt and Open CASCADE inside; runs on most distributions.
+      # Made on every pull request too, as the disk image for macOS.
       - name: AppImage (Linux)
-        if: runner.os == 'Linux' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
+        if: runner.os == 'Linux' && (github.event_name != 'push' || startsWith(github.ref, 'refs/tags/v'))
         run: |
           sudo apt-get -o Acquire::Retries=5 install -y libfuse2t64 desktop-file-utils || true
           # ngspice goes into the AppImage when it can be had (packaging/linux/appimage.sh).
@@ -253,12 +254,35 @@ jobs:
             timeout 120 "$image" --screenshot appimage-out/check.png
           test -s appimage-out/check.png
           rm appimage-out/check.png
+      # The same files as packages for Debian, Ubuntu, Fedora and openSUSE.
+      - name: .deb and .rpm (Linux)
+        if: runner.os == 'Linux' && (github.event_name != 'push' || startsWith(github.ref, 'refs/tags/v'))
+        run: |
+          sudo apt-get -o Acquire::Retries=5 install -y rpm
+          packaging/linux/packages.py
+      # Installed on clean systems by their own package managers; the programs start there, found through PATH.
+      - name: The packages install and start (Linux)
+        if: runner.os == 'Linux' && (github.event_name != 'push' || startsWith(github.ref, 'refs/tags/v'))
+        run: |
+          for system in ubuntu:24.04 debian:trixie fedora:latest opensuse/tumbleweed:latest; do
+            echo "::group::$system"
+            docker run --rm -v "$PWD/packages-out:/packages:ro" -v "$PWD/packaging/linux/try-package.sh:/try-package.sh:ro" "$system" sh /try-package.sh
+            docker image rm "$system" >/dev/null
+            echo "::endgroup::"
+          done
       - name: Upload AppImage (Linux)
         if: runner.os == 'Linux' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
         uses: actions/upload-artifact@v4
         with:
           name: ctrlEDA-linux-x86_64-appimage
           path: appimage-out
+          retention-days: 30
+      - name: Upload .deb and .rpm (Linux)
+        if: runner.os == 'Linux' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
+        uses: actions/upload-artifact@v4
+        with:
+          name: ctrlEDA-linux-x86_64-packages
+          path: packages-out
           retention-days: 30
 
       # macOS: a disk image with the bundle; Qt and Open CASCADE inside.
@@ -285,19 +309,20 @@ jobs:
           path: dmg-out
           retention-days: 30
 
-      # On a version tag the AppImage and the disk image join the release that the
+      # On a version tag the AppImage, the Linux packages and the disk image join the release that the
       # Windows job makes (it may come later: wait for it up to 30 minutes).
       - name: Add to release (Linux, macOS, version tags)
         if: runner.os != 'Windows' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          file=$(ls appimage-out/*.AppImage dmg-out/*.dmg 2>/dev/null | head -1)
+          files=$(ls appimage-out/*.AppImage packages-out/*.deb packages-out/*.rpm dmg-out/*.dmg 2>/dev/null || true)
+          [ -n "$files" ] || { echo "There is nothing to add"; exit 1; }
           for i in $(seq 1 60); do
             gh release view "${{ github.ref_name }}" >/dev/null 2>&1 && break
             sleep 30
           done
-          gh release upload "${{ github.ref_name }}" "$file" --clobber
+          gh release upload "${{ github.ref_name }}" $files --clobber
 
       # A version tag publishes the Windows build as a release. The tag must
       # be the version in CMakeLists.txt, and the notes come from CHANGELOG.md.

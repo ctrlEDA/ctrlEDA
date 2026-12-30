@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-ctrleda-board">
+    <comment>ctrlEDA board</comment>
+    <comment xml:lang="sk">Doska ctrlEDA</comment>
+    <comment xml:lang="cs">Deska ctrlEDA</comment>
+    <comment xml:lang="de">ctrlEDA-Platine</comment>
+    <icon name="ctrleda"/>
+    <glob pattern="*.ctrlboard"/>
+  </mime-type>
+</mime-info>

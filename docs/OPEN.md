@@ -62,7 +62,7 @@ One list of what is missing, limited or unverified in ctrlEDA. Every item has a 
 | Mark | Size | What |
 | --- | --- | --- |
 | O-05 | M | Translations other than Slovak have not been read by native speakers. |
-| O-06 | M | Signing and notarization for macOS, a package for Intel Macs, .deb/.rpm and Flathub. |
+| O-06 | M | Signing and notarization for macOS, a package for Intel Macs, Flathub; the .deb and .rpm are not signed and in no repository, so they do not update themselves. |
 | O-07 | M | Click through the program by hand on Windows: panels, the separate 3D window, recovery after a crash. |
 
 ## Project ctrl32 eval

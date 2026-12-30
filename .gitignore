@@ -1,6 +1,10 @@
 build/
 dist/
 installer-out/
+/packages-out/
+/appimage-out/
+/AppDir/
+/.appimage-tools/
 out/
 vcpkg_installed/
 .vcpkg-cache/

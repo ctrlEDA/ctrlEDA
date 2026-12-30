@@ -53,6 +53,8 @@ CI makes the packages when started by hand (Actions → CI → Run workflow) and
 
 - **Windows** – a folder (zip) and the installer `ctrlEDA-<version>-windows-x64-setup.exe`.
 - **Linux** – `ctrlEDA-<version>-linux-x86_64.AppImage`: one file with Qt and Open CASCADE; `chmod +x` and run it.
+- **Debian 13, Ubuntu 24.04 and newer** – `ctrleda_<version>_amd64.deb`: `sudo apt install ./ctrleda_<version>_amd64.deb`.
+- **Fedora, openSUSE Tumbleweed** – `ctrleda-<version>-1.x86_64.rpm`: `sudo dnf install ./ctrleda-<version>-1.x86_64.rpm` or `sudo zypper install --allow-unsigned-rpm ./ctrleda-<version>-1.x86_64.rpm`. Both packages hold the same files as the AppImage, in `/opt/ctrleda`; they add the menu entry, the file type `.ctrlboard` and the commands `ctrlEDA` and `ctrleda-cli`. They are not signed.
 - **macOS** – `ctrlEDA-<version>-macos-arm64.dmg`: drag ctrlEDA.app to Applications. It is not signed with an Apple account, so open it the first time with a right click → Open.
 
 ## The window
