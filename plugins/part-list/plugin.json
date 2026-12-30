@@ -1,0 +1,12 @@
+{
+  "id": "part-list",
+  "name": "Part List on the Sheet",
+  "description": "Puts a table of the parts on the open sheet of the schematic: how many, value, footprint and references. With parts selected it lists only those. Run again, it brings the table up to date where it stands.",
+  "version": "1.0",
+  "author": "ctrlEDA",
+  "license": "GPL-3.0",
+  "homepage": "https://github.com/ctrlEDA/ctrlEDA/tree/main/plugins/part-list",
+  "works_on": "schematic",
+  "command": ["python3", "part_list.py"],
+  "command_windows": ["python", "part_list.py"]
+}

@@ -2348,3 +2348,47 @@ TEST_CASE("Looking through the libraries reads no parts, using one reads that on
     (void)session.symbolFor(like);
     CHECK(session.symbols.read() <= symbols + 2);
 }
+
+TEST_CASE("A program is told what the person at the window has selected") {
+    ctrleda::mcp::Session session;
+    Server server(session);
+    json none = call(server, "selection_get");
+    CHECK(none["window"] == false);
+    CHECK(none["parts"].empty());
+
+    session.symbols = ctrleda::core::basicSymbols();
+    call(server, "sch_sheet_add", {{"name", "power"}, {"x", 20}, {"y", 20}});
+    server.workOnSheet({0});   // the sheet open in the window
+    CHECK(call(server, "sch_info")["sheet"] == "power");
+    for (int i = 0; i < 3; ++i) call(server, "sch_place", {{"symbol", "R"}, {"x", 20 + 15 * i}, {"y", 40}, {"value", "10k"}});
+    call(server, "sch_wire", {{"points", {{20, 60}, {30, 60}}}});
+    call(server, "sch_label", {{"net", "SDA"}, {"x", 20}, {"y", 60}});
+    ctrleda::mcp::Session::Shown shown;
+    shown.page = "schematic";
+    shown.sheet = {0};
+    // An index that is out of date takes nothing with it.
+    shown.selected = {{"part", 2}, {"part", 0}, {"part", 2}, {"wire", 0}, {"label", 0}, {"part", 99}, {"text", 4}};
+    session.shown = [&] { return shown; };
+    const json chosen = call(server, "selection_get");
+    CHECK(chosen["window"] == true);
+    CHECK(chosen["page"] == "schematic");
+    CHECK(chosen["sheet"] == "power");
+    CHECK(chosen["parts"] == json({"R3", "R1"}));
+    REQUIRE(chosen["others"].size() == 3);
+    CHECK(chosen["others"][0]["kind"] == "wire");
+    CHECK(chosen["others"][0]["to"][0].get<double>() > chosen["others"][0]["from"][0].get<double>());
+    CHECK(chosen["others"][1]["net"] == "SDA");
+
+    session.board.footprints = {test::chip("C7", 10, 10)};
+    session.board.nets = {{""}, {"GND"}};
+    session.board.tracks.push_back({1, 0, {0, 0}, {ctrleda::core::fromMm(5), 0}, ctrleda::core::fromMm(0.2)});
+    session.board.vias.push_back({1, {ctrleda::core::fromMm(5), 0}, ctrleda::core::fromMm(0.6), ctrleda::core::fromMm(0.3)});
+    shown.page = "board";
+    shown.selected = {{"part", 0}, {"track", 0}, {"via", 0}};
+    const json copper = call(server, "selection_get");
+    CHECK(copper["parts"] == json({"C7"}));
+    REQUIRE(copper["others"].size() == 2);
+    CHECK(copper["others"][0]["net"] == "GND");
+    CHECK(copper["others"][0]["layer"] == "F.Cu");
+    CHECK(copper["others"][1]["at"] == json({5.0, 0.0}));
+}

@@ -115,6 +115,19 @@ public:
     // Called after the board, the library or the undo history changed.
     std::function<void()> onChange;
 
+    // What the person at the window looks at and has selected. A session without a window has none.
+    struct Shown {
+        struct Item {
+            std::string kind;   // of the schematic: part, wire, label, text, no_connect, sheet, drawing, image, table;
+                                // of the board: part, track, via, body, drawing, zone, keepout, cutout, rule_area, dimension, outline
+            int index = -1;     // in the list of its kind on the sheet or the board
+        };
+        std::string page;         // "schematic", "board" or "library"
+        std::vector<int> sheet;   // the sheet of the schematic that is open, also while another page is shown
+        std::vector<Item> selected;
+    };
+    std::function<Shown()> shown;
+
     // Remembers the board as it is now as an undo step. Call before an edit.
     void checkpoint();
     // The edit since the last checkpoint() is given up (Esc in the middle of a drag): the board is as it was

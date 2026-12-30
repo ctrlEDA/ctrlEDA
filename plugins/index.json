@@ -1,0 +1,31 @@
+{
+ "format": 1,
+ "plugins": [
+  {
+   "id": "board-stamp",
+   "name": "Board Stamp",
+   "description": "Writes the name of the board and today's date on the front silkscreen, in the lower left corner of the outline.",
+   "version": "1.1",
+   "author": "ctrlEDA",
+   "license": "GPL-3.0",
+   "homepage": "https://github.com/ctrlEDA/ctrlEDA/tree/main/plugins/board-stamp",
+   "works_on": "board",
+   "url": "board-stamp-1.1.zip",
+   "size": 1471,
+   "sha256": "701a73d7067e27a6d9eedb395bf16560131ee4c33a6ecb810285ce976f937df3"
+  },
+  {
+   "id": "part-list",
+   "name": "Part List on the Sheet",
+   "description": "Puts a table of the parts on the open sheet of the schematic: how many, value, footprint and references. With parts selected it lists only those. Run again, it brings the table up to date where it stands.",
+   "version": "1.0",
+   "author": "ctrlEDA",
+   "license": "GPL-3.0",
+   "homepage": "https://github.com/ctrlEDA/ctrlEDA/tree/main/plugins/part-list",
+   "works_on": "schematic",
+   "url": "part-list-1.0.zip",
+   "size": 1968,
+   "sha256": "f533409bca48dde261f0bf926f537e66e1e058ba8d5166fe0e8f5cc581ace11a"
+  }
+ ]
+}

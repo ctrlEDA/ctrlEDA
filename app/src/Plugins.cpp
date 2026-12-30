@@ -13,18 +13,30 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLocale>
 #include <QMessageBox>
+#include <QNetworkAccessManager>
+#include <QNetworkProxyFactory>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QPlainTextEdit>
 #include <QProcess>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QTabWidget>
+#include <QTemporaryDir>
 #include <QTreeWidget>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QVersionNumber>
 #include <algorithm>
+#include <array>
+#include <map>
 
+#include "ctrleda/io/Outputs.h"
 #include "ctrleda/mcp/Server.h"
 #include "ctrleda/mcp/Session.h"
 
@@ -62,6 +74,28 @@ bool copyFolder(const QString& from, const QString& to) {
     return true;
 }
 
+constexpr qint64 kLargestArchive = 256 * 1024 * 1024;
+
+QString pageWord(const QJsonObject& object) {
+    const QString word = object.value(QStringLiteral("works_on")).toString();
+    return word == QLatin1String("board") || word == QLatin1String("schematic") ? word : QString();
+}
+
+// Whether a name in an archive stays inside the folder it is unpacked into, on every system.
+bool staysInside(const QString& name) {
+    if (name.isEmpty() || name.startsWith(QLatin1Char('/')) || name.contains(QLatin1Char(':')) || name.contains(QLatin1Char('\\'))) return false;
+    for (const QChar sign : name) if (sign.unicode() < 32) return false;
+    const QStringList steps = name.split(QLatin1Char('/'));
+    return std::none_of(steps.begin(), steps.end(), [](const QString& step) { return step.isEmpty() || step == QLatin1String(".") || step == QLatin1String(".."); });
+}
+
+// An archive does not say reliably which files are programs: those that begin like one are.
+bool looksRunnable(const std::string& bytes) {
+    static const std::array<std::string, 6> beginnings = {std::string("#!"), std::string("\x7f" "ELF"), std::string("\xcf\xfa\xed\xfe"), std::string("\xce\xfa\xed\xfe"),
+                                                          std::string("\xca\xfe\xba\xbe"), std::string("\xfe\xed\xfa\xcf")};
+    return std::any_of(beginnings.begin(), beginnings.end(), [&](const std::string& begin) { return bytes.rfind(begin, 0) == 0; });
+}
+
 }  // namespace
 
 QString folder() {
@@ -85,6 +119,8 @@ Plugin parseManifest(const QByteArray& json, QString* problem) {
     plugin.description = object.value(QStringLiteral("description")).toString();
     plugin.version = object.value(QStringLiteral("version")).toString();
     plugin.author = object.value(QStringLiteral("author")).toString();
+    plugin.worksOn = pageWord(object);
+    plugin.needs = object.value(QStringLiteral("needs")).toString();
     const QJsonValue command = object.value(QStringLiteral("command"));
     if (command.isString()) {
         plugin.command = QProcess::splitCommand(command.toString());
@@ -156,6 +192,115 @@ Plugin install(const QString& source, const QString& pluginsFolder, QString* pro
     return done;
 }
 
+Plugin installZip(const QByteArray& archive, const QString& pluginsFolder, QString* problem, const Plugin* promised) {
+    const auto fail = [&](const QString& why) {
+        if (problem) *problem = why;
+        return Plugin{};
+    };
+    std::map<std::string, std::string> files;
+    try {
+        files = ctrleda::io::readZipArchive(archive.toStdString());
+    } catch (const std::exception& error) {
+        return fail(QObject::tr("The archive cannot be read: %1").arg(QString::fromUtf8(error.what())));
+    }
+    // The plugin.json nearest the top; what lies beside its folder does not belong to the plugin.
+    QString top;
+    bool found = false;
+    for (const auto& [name, bytes] : files) {
+        const QString path = QString::fromStdString(name);
+        if (path != QLatin1String("plugin.json") && !path.endsWith(QLatin1String("/plugin.json"))) continue;
+        const QString here = path.left(path.size() - 11);
+        if (!found || here.count(QLatin1Char('/')) < top.count(QLatin1Char('/'))) top = here;
+        found = true;
+    }
+    if (!found || top.count(QLatin1Char('/')) > 1) return fail(QObject::tr("The archive has no plugin.json."));
+    QString why;
+    const Plugin inside = parseManifest(QByteArray::fromStdString(files[(top + QStringLiteral("plugin.json")).toStdString()]), &why);
+    if (inside.id.isEmpty()) return fail(why);
+    if (promised && (inside.id != promised->id || inside.version != promised->version)) {
+        return fail(QObject::tr("The archive holds %1 %2, not %3 %4; nothing was installed.").arg(inside.id, inside.version, promised->id, promised->version));
+    }
+    const QTemporaryDir unpacked;
+    if (!unpacked.isValid()) return fail(unpacked.errorString());
+    for (const auto& [name, bytes] : files) {
+        const QString path = QString::fromStdString(name);
+        if (!path.startsWith(top)) continue;
+        const QString relative = path.mid(top.size());
+        if (!staysInside(relative)) return fail(QObject::tr("The archive has a file with a name that is not allowed (%1); nothing was installed.").arg(path));
+        const QString target = unpacked.filePath(relative);
+        QFile file(target);
+        if (!QDir().mkpath(QFileInfo(target).absolutePath()) || !file.open(QIODevice::WriteOnly) ||
+            file.write(bytes.data(), static_cast<qint64>(bytes.size())) != static_cast<qint64>(bytes.size()) || !file.flush()) {
+            return fail(QObject::tr("%1 cannot be written.").arg(relative));
+        }
+        if (looksRunnable(bytes)) file.setPermissions(file.permissions() | QFileDevice::ExeOwner | QFileDevice::ExeUser | QFileDevice::ExeGroup | QFileDevice::ExeOther);
+    }
+    return install(unpacked.path(), pluginsFolder, problem);
+}
+
+QUrl catalogueAddress() {
+    if (qEnvironmentVariableIsSet("CTRLEDA_PLUGIN_INDEX")) {
+        const QString given = qEnvironmentVariable("CTRLEDA_PLUGIN_INDEX");
+        return given.contains(QStringLiteral("://")) ? QUrl(given) : QUrl::fromLocalFile(given);
+    }
+    return QUrl(QStringLiteral("https://raw.githubusercontent.com/ctrlEDA/ctrlEDA/main/plugins/index.json"));
+}
+
+std::vector<Offer> parseCatalogue(const QByteArray& json, const QUrl& from, QString* problem) {
+    std::vector<Offer> found;
+    QJsonParseError error;
+    const QJsonDocument document = QJsonDocument::fromJson(json, &error);
+    if (problem) *problem = document.isObject() ? QString() : error.errorString();
+    for (const QJsonValue& entry : document.object().value(QStringLiteral("plugins")).toArray()) {
+        const QJsonObject object = entry.toObject();
+        const auto text = [&](const char* key) { return object.value(QLatin1String(key)).toString(); };
+        Offer offer;
+        offer.plugin.id = text("id");
+        offer.plugin.name = object.value(QStringLiteral("name")).toString(offer.plugin.id);
+        offer.plugin.description = text("description");
+        offer.plugin.version = text("version");
+        offer.plugin.author = text("author");
+        offer.plugin.worksOn = pageWord(object);
+        offer.plugin.needs = text("needs");
+        offer.licence = text("license");
+        offer.homepage = QUrl(text("homepage"));
+        if (offer.homepage.scheme() != QLatin1String("https")) offer.homepage.clear();
+        for (const QJsonValue& system : object.value(QStringLiteral("systems")).toArray()) offer.systems << system.toString();
+        offer.url = from.resolved(QUrl(text("url")));
+        offer.size = static_cast<qint64>(object.value(QStringLiteral("size")).toDouble());
+        offer.sha256 = text("sha256").toLower();
+        // A list on the disk may also name a server on this computer (tried out before it is published).
+        const bool reached = offer.url.scheme() == QLatin1String("https") || (from.isLocalFile() && offer.url.isLocalFile()) ||
+                             (from.isLocalFile() && offer.url.scheme() == QLatin1String("http") && offer.url.host() == QLatin1String("127.0.0.1"));
+        const bool twice = std::any_of(found.begin(), found.end(), [&](const Offer& other) { return other.plugin.id == offer.plugin.id; });
+        if (!plainId(offer.plugin.id) || offer.plugin.version.isEmpty() || !reached || twice || offer.sha256.size() != 64 || offer.size <= 0 || offer.size > kLargestArchive) continue;
+        found.push_back(std::move(offer));
+    }
+    std::sort(found.begin(), found.end(), [](const Offer& a, const Offer& b) { return a.plugin.name.compare(b.plugin.name, Qt::CaseInsensitive) < 0; });
+    return found;
+}
+
+bool matches(const Offer& offer, const QByteArray& bytes) {
+    return bytes.size() == offer.size && QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex()) == offer.sha256;
+}
+
+bool newEnough(const Plugin& plugin) {
+    return plugin.needs.isEmpty() || QVersionNumber::fromString(QStringLiteral(CTRLEDA_VERSION)) >= QVersionNumber::fromString(plugin.needs);
+}
+
+QString unfit(const Offer& offer) {
+#if defined(Q_OS_WIN)
+    const QString here = QStringLiteral("windows");
+#elif defined(Q_OS_MACOS)
+    const QString here = QStringLiteral("macos");
+#else
+    const QString here = QStringLiteral("linux");
+#endif
+    if (!offer.systems.isEmpty() && !offer.systems.contains(here)) return QObject::tr("It does not work on this system, only on: %1.").arg(offer.systems.join(QStringLiteral(", ")));
+    if (!newEnough(offer.plugin)) return QObject::tr("It needs ctrlEDA %1 or newer.").arg(offer.plugin.needs);
+    return {};
+}
+
 bool remove(const QString& pluginsFolder, const QString& id) {
     if (!plainId(id)) return false;
     const QString path = QDir(pluginsFolder).filePath(id);
@@ -183,7 +328,7 @@ QString fingerprint(const Plugin& plugin) {
 }
 
 Runner::Runner(ctrleda::mcp::Session& session, QObject* parent)
-    : QObject(parent), m_server(std::make_unique<ctrleda::mcp::Server>(session)) {}
+    : QObject(parent), m_session(session), m_server(std::make_unique<ctrleda::mcp::Server>(session)) {}
 
 Runner::~Runner() { stop(); }
 
@@ -205,6 +350,8 @@ bool Runner::start(const Plugin& plugin) {
         note(tr("The plugin does not say what to start."));
         return false;
     }
+    // The sch_ tools begin on the sheet that is open in the window.
+    m_server->workOnSheet(m_session.shown ? m_session.shown().sheet : std::vector<int>());
     delete m_process;
     m_process = new QProcess(this);
     m_process->setWorkingDirectory(plugin.folder);
@@ -263,9 +410,14 @@ void Runner::stop() {
 PluginsDialog::PluginsDialog(ctrleda::mcp::Session& session, const QString& pluginsFolder, QWidget* parent)
     : QDialog(parent), m_folder(pluginsFolder), m_runner(new plugins::Runner(session, this)) {
     setWindowTitle(tr("Plugins"));
-    resize(760, 520);
-    auto* layout = new QVBoxLayout(this);
-    auto* about = new QLabel(tr("A plugin is a program of yours that works on the open board through the same tools as AI agents "
+    resize(820, 560);
+    auto* whole = new QVBoxLayout(this);
+    m_tabs = new QTabWidget(this);
+    whole->addWidget(m_tabs);
+    auto* mine = new QWidget(this);
+    auto* layout = new QVBoxLayout(mine);
+    m_tabs->addTab(mine, tr("Installed"));
+    auto* about = new QLabel(tr("A plugin is a program of yours that works on the open board and its schematic through the same tools as AI agents "
                                 "(MCP). What it changes shows at once and can be undone. A plugin is a folder with a "
                                 "plugin.json; see docs/PLUGINS.md."),
                              this);
@@ -273,7 +425,7 @@ PluginsDialog::PluginsDialog(ctrleda::mcp::Session& session, const QString& plug
     layout->addWidget(about);
     m_list = new QTreeWidget(this);
     m_list->setObjectName(QStringLiteral("plugins"));
-    m_list->setHeaderLabels({tr("Plugin"), tr("Version"), tr("Author")});
+    m_list->setHeaderLabels({tr("Plugin"), tr("Version"), tr("Works on"), tr("Author")});
     m_list->setRootIsDecorated(false);
     m_list->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     layout->addWidget(m_list, 2);
@@ -290,13 +442,62 @@ PluginsDialog::PluginsDialog(ctrleda::mcp::Session& session, const QString& plug
     m_run = new QPushButton(tr("Run"), this);
     m_stop = new QPushButton(tr("Stop"), this);
     auto* add = new QPushButton(tr("Install from a Folder..."), this);
+    auto* addZip = new QPushButton(tr("Install from a ZIP..."), this);
     m_remove = new QPushButton(tr("Remove"), this);
     auto* open = new QPushButton(tr("Open the Plugins Folder"), this);
     auto* close = new QPushButton(tr("Close"), this);
-    for (QPushButton* button : {m_run, m_stop, add, m_remove, open}) buttons->addWidget(button);
+    for (QPushButton* button : {m_run, m_stop, addZip, add, m_remove, open}) buttons->addWidget(button);
     buttons->addStretch();
-    buttons->addWidget(close);
     layout->addLayout(buttons);
+
+    auto* net = new QWidget(this);
+    auto* offers = new QVBoxLayout(net);
+    m_tabs->addTab(net, tr("Catalogue"));
+    m_catalogue = new QTreeWidget(this);
+    m_catalogue->setObjectName(QStringLiteral("pluginCatalogue"));
+    m_catalogue->setRootIsDecorated(false);
+    m_catalogue->setHeaderLabels({tr("Plugin"), tr("Version"), tr("Installed"), tr("Works on"), tr("Author"), tr("Licence"), tr("Size")});
+    m_catalogue->header()->setStretchLastSection(false);
+    m_catalogue->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    m_catalogue->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    offers->addWidget(m_catalogue, 1);
+    m_offerAbout = new QLabel(this);
+    m_offerAbout->setObjectName(QStringLiteral("offerAbout"));
+    m_offerAbout->setWordWrap(true);
+    m_offerAbout->setTextFormat(Qt::RichText);
+    m_offerAbout->setOpenExternalLinks(true);
+    offers->addWidget(m_offerAbout);
+    m_message = new QLabel(this);
+    m_message->setWordWrap(true);
+    offers->addWidget(m_message);
+    m_progress = new QProgressBar(this);
+    m_progress->setVisible(false);
+    offers->addWidget(m_progress);
+    auto* offerButtons = new QHBoxLayout;
+    m_fetch = new QPushButton(tr("Install or Update"), this);
+    m_fetch->setObjectName(QStringLiteral("fetchPlugin"));
+    m_fetch->setEnabled(false);
+    auto* again = new QPushButton(tr("Read Again"), this);
+    offerButtons->addWidget(m_fetch);
+    offerButtons->addWidget(again);
+    offerButtons->addStretch();
+    offers->addLayout(offerButtons);
+    auto* last = new QHBoxLayout;
+    last->addStretch();
+    last->addWidget(close);
+    whole->addLayout(last);
+    QNetworkProxyFactory::setUseSystemConfiguration(true);  // offices reach the net through a proxy
+    m_net = new QNetworkAccessManager(this);
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int tab) {
+        if (tab == 1 && !m_read && !fetching()) openCatalogue();
+    });
+    connect(m_catalogue, &QTreeWidget::currentItemChanged, this, [this] { showOffer(); });
+    connect(m_fetch, &QPushButton::clicked, this, [this] { fetch(chosenOffer()); });
+    connect(again, &QPushButton::clicked, this, [this] { openCatalogue(); });
+    connect(addZip, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(this, tr("ZIP Archive of the Plugin"), QString(), tr("ZIP archives (*.zip)"));
+        if (!path.isEmpty()) installFromZip(path);
+    });
 
     connect(m_list, &QTreeWidget::currentItemChanged, this, [this] {
         const int index = chosen();
@@ -338,11 +539,31 @@ PluginsDialog::PluginsDialog(ctrleda::mcp::Session& session, const QString& plug
     fill();
 }
 
+PluginsDialog::~PluginsDialog() { cancelFetch(); }
+
+void PluginsDialog::cancelFetch() {
+    if (!m_reply) return;
+    m_reply->disconnect(this);
+    m_reply->abort();
+    m_reply->deleteLater();
+    m_reply = nullptr;
+}
+
+namespace {
+
+QString pageName(const QString& worksOn) {
+    if (worksOn == QLatin1String("board")) return PluginsDialog::tr("Board");
+    if (worksOn == QLatin1String("schematic")) return PluginsDialog::tr("Schematic");
+    return PluginsDialog::tr("Board and schematic");
+}
+
+}  // namespace
+
 void PluginsDialog::fill() {
     m_plugins = plugins::installed(m_folder);
     m_list->clear();
     for (const plugins::Plugin& plugin : m_plugins) {
-        auto* item = new QTreeWidgetItem({plugin.name, plugin.version, plugin.author});
+        auto* item = new QTreeWidgetItem({plugin.name, plugin.version, pageName(plugin.worksOn), plugin.author});
         item->setToolTip(0, QDir::toNativeSeparators(plugin.folder));
         m_list->addTopLevelItem(item);
     }
@@ -362,17 +583,162 @@ bool PluginsDialog::busy() const { return m_runner->running(); }
 
 QString PluginsDialog::log() const { return m_output->toPlainText(); }
 
+QString PluginsDialog::catalogueMessage() const { return m_message->text(); }
+
+QString PluginsDialog::installedVersion(const QString& id) const {
+    for (const plugins::Plugin& plugin : m_plugins) if (plugin.id == id) return plugin.version.isEmpty() ? QStringLiteral("?") : plugin.version;
+    return {};
+}
+
+int PluginsDialog::chosenOffer() const {
+    QTreeWidgetItem* item = m_catalogue->currentItem();
+    return item ? m_catalogue->indexOfTopLevelItem(item) : -1;
+}
+
+void PluginsDialog::openCatalogue() {
+    if (fetching()) return;
+    m_message->setText(tr("Reading the catalogue..."));
+    const QUrl address = plugins::catalogueAddress();
+    QNetworkRequest request(address);
+    request.setTransferTimeout(20000);
+    m_reply = m_net->get(request);
+    showOffer();
+    connect(m_reply, &QNetworkReply::finished, this, [this, address] {
+        QNetworkReply* reply = m_reply;
+        m_reply = nullptr;
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            m_message->setText(tr("The catalogue cannot be read: %1").arg(reply->errorString()));
+            showOffer();
+            return;
+        }
+        QString problem;
+        m_offers = plugins::parseCatalogue(reply->readAll(), address, &problem);
+        m_read = true;
+        fillOffers();
+        m_message->setText(m_offers.empty() ? tr("The catalogue has no plugins.") + QLatin1Char(' ') + problem : tr("Plugins in the catalogue: %1").arg(offerCount()));
+    });
+}
+
+void PluginsDialog::fillOffers() {
+    const int before = chosenOffer();
+    const QString chosenId = before >= 0 ? m_catalogue->topLevelItem(before)->data(0, Qt::UserRole).toString() : QString();
+    m_catalogue->clear();
+    for (const plugins::Offer& offer : m_offers) {
+        const QString have = installedVersion(offer.plugin.id);
+        auto* item = new QTreeWidgetItem({offer.plugin.name, offer.plugin.version, have, pageName(offer.plugin.worksOn), offer.plugin.author, offer.licence,
+                                          QLocale().formattedDataSize(offer.size)});
+        item->setData(0, Qt::UserRole, offer.plugin.id);
+        if (!have.isEmpty() && have != offer.plugin.version) {   // another version is on offer
+            QFont bold = item->font(1);
+            bold.setBold(true);
+            item->setFont(1, bold);
+        }
+        if (!plugins::unfit(offer).isEmpty()) for (int column = 0; column < m_catalogue->columnCount(); ++column) item->setForeground(column, palette().placeholderText());
+        m_catalogue->addTopLevelItem(item);
+        if (offer.plugin.id == chosenId) m_catalogue->setCurrentItem(item);
+    }
+    if (!m_catalogue->currentItem() && !m_offers.empty()) m_catalogue->setCurrentItem(m_catalogue->topLevelItem(0));
+    showOffer();
+}
+
+void PluginsDialog::showOffer() {
+    const int index = chosenOffer();
+    if (index < 0 || index >= offerCount()) {
+        m_offerAbout->clear();
+        m_fetch->setEnabled(false);
+        return;
+    }
+    const plugins::Offer& offer = m_offers[static_cast<std::size_t>(index)];
+    const QString why = plugins::unfit(offer);
+    QString text = offer.plugin.description.toHtmlEscaped();
+    if (!why.isEmpty()) text += QStringLiteral("<br><b>") + why.toHtmlEscaped() + QStringLiteral("</b>");
+    if (!offer.homepage.isEmpty()) {
+        const QString address = offer.homepage.toString(QUrl::FullyEncoded).toHtmlEscaped();
+        text += QStringLiteral("<br><a href=\"%1\">%1</a>").arg(address);
+    }
+    m_offerAbout->setText(text);
+    m_fetch->setEnabled(why.isEmpty() && !fetching() && !busy());
+}
+
+void PluginsDialog::fetch(int index) {
+    if (index < 0 || index >= offerCount() || fetching() || busy()) return;
+    const plugins::Offer offer = m_offers[static_cast<std::size_t>(index)];
+    if (const QString why = plugins::unfit(offer); !why.isEmpty()) {
+        m_message->setText(why);
+        return;
+    }
+    m_message->setText(tr("Fetching %1...").arg(offer.plugin.name));
+    m_progress->setRange(0, 1000);
+    m_progress->setValue(0);
+    m_progress->setVisible(true);
+    QNetworkRequest request(offer.url);
+    request.setTransferTimeout(60000);
+    m_reply = m_net->get(request);
+    showOffer();
+    connect(m_reply, &QNetworkReply::downloadProgress, this, [this, offer](qint64 done, qint64) {
+        m_progress->setValue(static_cast<int>(1000 * std::min(done, offer.size) / offer.size));
+        if (done > offer.size && m_reply) m_reply->abort();   // more than the list promises: it is not that file
+    });
+    connect(m_reply, &QNetworkReply::finished, this, [this, offer] {
+        QNetworkReply* reply = m_reply;
+        m_reply = nullptr;
+        reply->deleteLater();
+        m_progress->setVisible(false);
+        const QByteArray bytes = reply->readAll();
+        QString problem;
+        if (reply->error() != QNetworkReply::NoError && reply->error() != QNetworkReply::OperationCanceledError) {
+            problem = tr("%1 cannot be fetched: %2").arg(offer.plugin.name, reply->errorString());
+        } else if (!plugins::matches(offer, bytes)) {
+            problem = tr("%1 is not the file the list promises; nothing was installed.").arg(offer.plugin.name);
+        } else {
+            QDir().mkpath(m_folder);
+            const plugins::Plugin done = plugins::installZip(bytes, m_folder, &problem, &offer.plugin);
+            if (!done.id.isEmpty()) {
+                took(done, {});
+                m_message->setText(tr("%1 %2 is installed.").arg(done.name, done.version));
+                return;
+            }
+        }
+        m_message->setText(problem);
+        showOffer();
+    });
+}
+
+bool PluginsDialog::installFromZip(const QString& path) {
+    QString problem;
+    QFile file(path);
+    plugins::Plugin done;
+    if (!file.open(QIODevice::ReadOnly)) {
+        problem = tr("%1 cannot be read.").arg(QDir::toNativeSeparators(path));
+    } else if (file.size() > plugins::kLargestArchive) {
+        problem = tr("%1 is too large for a plugin.").arg(QDir::toNativeSeparators(path));
+    } else {
+        QDir().mkpath(m_folder);
+        done = plugins::installZip(file.readAll(), m_folder, &problem);
+    }
+    return took(done, problem);
+}
+
 bool PluginsDialog::installFrom(const QString& source) {
     QString problem;
     QDir().mkpath(m_folder);
     const plugins::Plugin done = plugins::install(source, m_folder, &problem);
+    return took(done, problem);
+}
+
+// After an attempt to install: the lists and what is said of it.
+bool PluginsDialog::took(const plugins::Plugin& done, const QString& problem) {
     if (done.id.isEmpty()) {
         m_output->appendPlainText(problem);
         if (isVisible()) QMessageBox::warning(this, tr("Install Plugin"), problem);
         return false;
     }
     m_changed = true;
+    // Other files than those allowed before: it is asked about again.
+    QSettings().remove(QStringLiteral("plugins/trusted/") + done.id);
     fill();
+    fillOffers();
     for (int i = 0; i < pluginCount(); ++i) {
         if (m_plugins[static_cast<std::size_t>(i)].id == done.id) m_list->setCurrentItem(m_list->topLevelItem(i));
     }
@@ -382,15 +748,22 @@ bool PluginsDialog::installFrom(const QString& source) {
 
 void PluginsDialog::removePlugin(int index) {
     if (index < 0 || index >= pluginCount() || busy()) return;
-    if (plugins::remove(m_folder, m_plugins[static_cast<std::size_t>(index)].id)) {
+    const QString id = m_plugins[static_cast<std::size_t>(index)].id;
+    if (plugins::remove(m_folder, id)) {
         m_changed = true;
+        QSettings().remove(QStringLiteral("plugins/trusted/") + id);
         fill();
+        fillOffers();
     }
 }
 
 void PluginsDialog::run(int index, bool trusted) {
-    if (index < 0 || index >= pluginCount() || busy()) return;
-    const plugins::Plugin& plugin = m_plugins[static_cast<std::size_t>(index)];
+    if (index < 0 || index >= pluginCount() || busy() || fetching()) return;
+    const plugins::Plugin plugin = m_plugins[static_cast<std::size_t>(index)];
+    if (!plugins::newEnough(plugin)) {
+        m_output->appendPlainText(tr("%1 needs ctrlEDA %2 or newer.").arg(plugin.name, plugin.needs));
+        return;
+    }
     QSettings settings;
     const QString key = QStringLiteral("plugins/trusted/") + plugin.id;
     const QString print = plugins::fingerprint(plugin);
@@ -407,6 +780,7 @@ void PluginsDialog::run(int index, bool trusted) {
         if (ask.clickedButton() == always) settings.setValue(key, print);
         else if (ask.clickedButton() != once) return;
     }
+    emit aboutToRun(plugin.worksOn);
     m_output->clear();
     m_output->appendPlainText(tr("Running %1...").arg(plugin.name));
     if (m_runner->start(plugin)) {

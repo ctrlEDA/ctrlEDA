@@ -12705,6 +12705,183 @@ private slots:
         QVERIFY(!QDir(home.filePath("writer")).exists());
     }
 
+    void aPluginComesFromAZipOrTheCatalogue() {
+        using ctrleda::io::zipArchive;
+        QTemporaryDir home, net;
+        QVERIFY(home.isValid() && net.isValid());
+        const auto put = [&](const QString& name, const QByteArray& bytes) {
+            QFile file(net.filePath(name));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(bytes);
+        };
+        const auto zip = [](const std::map<std::string, std::string>& files) { return QByteArray::fromStdString(zipArchive(files)); };
+        const auto manifest = [](const std::string& id, const std::string& version) {
+            return "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"version\":\"" + version + "\",\"command\":[\"run.sh\"],\"works_on\":\"schematic\"}";
+        };
+        // As GitHub packs a repository: everything in one folder. What lies beside it is no part of the plugin.
+        QString problem;
+        const plugins::Plugin done = plugins::installZip(
+            zip({{"tool-main/plugin.json", manifest("tool", "1.0")}, {"tool-main/run.sh", "#!/bin/sh\n"}, {"tool-main/data/a.txt", "a"}, {"other/b.txt", "b"}}), home.path(), &problem);
+        QCOMPARE(done.id, QStringLiteral("tool"));
+        QCOMPARE(done.worksOn, QStringLiteral("schematic"));
+        QVERIFY(QFile::exists(home.filePath("tool/data/a.txt")));
+        QVERIFY(!QFile::exists(home.filePath("tool/b.txt")) && !QDir(home.filePath("other")).exists());
+#ifndef Q_OS_WIN
+        QVERIFY(QFileInfo(home.filePath("tool/run.sh")).isExecutable());
+        QVERIFY(!QFileInfo(home.filePath("tool/data/a.txt")).isExecutable());
+#endif
+        // Nothing is written outside the folder of the plugin, and nothing at all from such an archive.
+        for (const char* name : {"../out.txt", "a/../../out.txt", "/out.txt", "C:/out.txt", "a//out.txt"}) {
+            QVERIFY(plugins::installZip(zip({{"plugin.json", manifest("bad", "1")}, {name, "x"}}), home.path(), &problem).id.isEmpty());
+            QVERIFY(!problem.isEmpty());
+        }
+        QVERIFY(!QDir(home.filePath("bad")).exists());
+        QVERIFY(plugins::installZip(zip({{"readme.txt", "x"}}), home.path(), &problem).id.isEmpty());
+        QVERIFY(problem.contains(QStringLiteral("plugin.json")));
+        QVERIFY(plugins::installZip("no archive", home.path(), &problem).id.isEmpty());
+
+        // A list: one sound plugin, one whose file is another than promised, one that is another plugin inside, one for
+        // another system, one for a program of the future, and entries that are not shown at all.
+        const QByteArray sound = zip({{"tool/plugin.json", manifest("tool", "2.0")}, {"tool/run.sh", "#!/bin/sh\nexit 0\n"}});
+        put("tool.zip", sound);
+        const auto entry = [&](const QString& id, const QString& version, const QString& url, const QString& more = {}, const QByteArray& of = {}) {
+            const QByteArray& bytes = of.isEmpty() ? sound : of;
+            return QStringLiteral("{\"id\":\"%1\",\"name\":\"%1\",\"version\":\"%2\",\"url\":\"%3\",\"size\":%4,\"sha256\":\"%5\"%6}")
+                .arg(id, version, url).arg(bytes.size()).arg(QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex()), more);
+        };
+        const QStringList entries = {entry("tool", "2.0", "tool.zip"), entry("altered", "1", "tool.zip", {}, sound + "x"), entry("masked", "2.0", "tool.zip"),
+                                     entry("elsewhere", "1", "tool.zip", ",\"systems\":[\"amiga\"]"), entry("later", "1", "tool.zip", ",\"needs\":\"999.0\""),
+                                     entry("../up", "1", "tool.zip"), entry("plain", "1", "http://example.com/tool.zip"), entry("unversioned", "", "tool.zip"), entry("tool", "9", "tool.zip")};
+        const QByteArray list = "{\"format\":1,\"plugins\":[" + entries.join(QLatin1Char(',')).toUtf8() + "]}";
+        put("index.json", list);
+        const std::vector<plugins::Offer> offers = plugins::parseCatalogue(list, QUrl::fromLocalFile(net.filePath("index.json")));
+        QCOMPARE(offers.size(), std::size_t(5));
+        // A list from the net does not name files of this computer.
+        QVERIFY(plugins::parseCatalogue("{\"plugins\":[" + entry("tool", "2.0", QUrl::fromLocalFile(net.filePath("tool.zip")).toString()).toUtf8() + "]}", QUrl("https://example.com/index.json")).empty());
+        QVERIFY(plugins::parseCatalogue("nonsense", QUrl("https://example.com/index.json"), &problem).empty());
+        QVERIFY(!problem.isEmpty());
+
+        qputenv("CTRLEDA_PLUGIN_INDEX", net.filePath("index.json").toUtf8());
+        ctrleda::mcp::Session session;
+        session.board = sample();
+        PluginsDialog dialog(session, home.path());
+        QCOMPARE(dialog.pluginCount(), 1);
+        QSettings().setValue("plugins/trusted/tool", "tool@1.0#0123");
+        dialog.findChild<QTabWidget*>()->setCurrentIndex(1);   // read when it is opened first
+        QTRY_COMPARE(dialog.offerCount(), 5);
+        auto* catalogue = dialog.findChild<QTreeWidget*>("pluginCatalogue");
+        auto* button = dialog.findChild<QPushButton*>("fetchPlugin");
+        const auto offer = [&](const QString& id) {
+            for (int i = 0; i < catalogue->topLevelItemCount(); ++i) {
+                if (catalogue->topLevelItem(i)->text(0) != id) continue;
+                catalogue->setCurrentItem(catalogue->topLevelItem(i));
+                return i;
+            }
+            return -1;
+        };
+        QVERIFY(offer("elsewhere") >= 0 && !button->isEnabled());
+        QVERIFY(offer("later") >= 0 && !button->isEnabled());
+        dialog.fetch(offer("later"));
+        QVERIFY(!dialog.fetching());
+        for (const char* wrong : {"altered", "masked"}) {
+            dialog.fetch(offer(wrong));
+            QTRY_VERIFY(!dialog.fetching());
+            QVERIFY(dialog.catalogueMessage().contains(QStringLiteral("nothing was installed")));
+            QVERIFY(!QDir(home.filePath(wrong)).exists());
+        }
+        QVERIFY(!dialog.changed());
+        QCOMPARE(catalogue->topLevelItem(offer("tool"))->text(2), QStringLiteral("1.0"));
+        QVERIFY(button->isEnabled());
+        dialog.fetch(offer("tool"));
+        QTRY_COMPARE(catalogue->topLevelItem(offer("tool"))->text(2), QStringLiteral("2.0"));
+        QVERIFY(dialog.changed());
+        QVERIFY(!QFile::exists(home.filePath("tool/data/a.txt")));
+        // The files are others than those allowed to run before.
+        QVERIFY(!QSettings().contains("plugins/trusted/tool"));
+        // A ZIP from the disk.
+        put("other.zip", zip({{"plugin.json", manifest("other", "3")}}));
+        QVERIFY(dialog.installFromZip(net.filePath("other.zip")));
+        QCOMPARE(dialog.pluginCount(), 2);
+        QVERIFY(!dialog.installFromZip(net.filePath("missing.zip")));
+        qunsetenv("CTRLEDA_PLUGIN_INDEX");
+    }
+
+    void thePluginsOfTheRepositoryWork() {
+        QTemporaryDir home;
+        qputenv("CTRLEDA_PLUGINS", home.path().toUtf8());
+        qputenv("CTRLEDA_PLUGIN_INDEX", CTRLEDA_EXAMPLES "/../plugins/index.json");
+        MainWindow window;
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        ctrleda::mcp::Session& session = window.session();
+        session.board = sample();
+        ctrleda::mcp::Server server(session);
+        const auto tool = [&](const std::string& name, const std::string& arguments) {
+            return QString::fromStdString(server.handleMessage("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"" + name + "\",\"arguments\":" + arguments + "}}"));
+        };
+        tool("sch_sheet_add", "{\"name\":\"power\",\"x\":20,\"y\":20}");
+        tool("sch_sheet_enter", "{\"sheet\":\"power\"}");
+        tool("sch_place", "{\"symbol\":\"R\",\"x\":30,\"y\":40,\"value\":\"10k\"}");
+        tool("sch_place", "{\"symbol\":\"R\",\"x\":45,\"y\":40,\"value\":\"10k\"}");
+        tool("sch_place", "{\"symbol\":\"C\",\"x\":60,\"y\":40,\"value\":\"100n\"}");
+        auto* schematic = window.findChild<SchematicView*>();
+        window.showSchematic();
+        schematic->openSheet({static_cast<int>(session.board.schematic.boxes.size()) - 1});
+        QCOMPARE(schematic->sheet().symbols.size(), std::size_t(3));
+
+        PluginsDialog dialog(session, plugins::folder());
+        dialog.findChild<QTabWidget*>()->setCurrentIndex(1);
+        QTRY_VERIFY(dialog.offerCount() >= 2);
+        auto* catalogue = dialog.findChild<QTreeWidget*>("pluginCatalogue");
+        for (int i = 0; i < dialog.offerCount(); ++i) {
+            dialog.fetch(i);
+            QTRY_VERIFY(!dialog.fetching());
+            QCOMPARE(catalogue->topLevelItem(i)->text(2), catalogue->topLevelItem(i)->text(1));
+        }
+        if (qEnvironmentVariableIsSet("CTRLEDA_SAVE_PICTURES")) {
+            dialog.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+            dialog.grab().save(qEnvironmentVariable("CTRLEDA_SAVE_PICTURES") + QStringLiteral("/plugin-catalogue.png"));
+        }
+        const std::vector<plugins::Plugin> all = plugins::installed(plugins::folder());
+        const auto run = [&](const QString& id) {
+            for (std::size_t i = 0; i < all.size(); ++i) if (all[i].id == id) dialog.run(static_cast<int>(i), true);
+        };
+#ifdef Q_OS_WIN
+        const bool python = !QStandardPaths::findExecutable(QStringLiteral("python")).isEmpty();
+#else
+        const bool python = !QStandardPaths::findExecutable(QStringLiteral("python3")).isEmpty();
+#endif
+        if (python) {
+            // The whole sheet that is open, then only what is selected, in the same table.
+            run("part-list");
+            QTRY_VERIFY_WITH_TIMEOUT(dialog.log().contains(QStringLiteral("exit code 0")), 30000);
+            QCOMPARE(schematic->sheet().tables.size(), std::size_t(1));
+            QCOMPARE(schematic->sheet().tables[0].cells.size(), std::size_t(3));
+            QCOMPARE(schematic->sheet().tables[0].cells[2][0], std::string("2"));
+            QCOMPARE(schematic->sheet().tables[0].cells[2][3], schematic->sheet().symbols[0].reference + ", " + schematic->sheet().symbols[1].reference);
+            schematic->selectSymbols({2});
+            run("part-list");
+            QTRY_VERIFY_WITH_TIMEOUT(dialog.log().contains(QStringLiteral("exit code 0")), 30000);
+            QCOMPARE(schematic->sheet().tables.size(), std::size_t(1));
+            QCOMPARE(schematic->sheet().tables[0].cells.size(), std::size_t(2));
+            QCOMPARE(schematic->sheet().tables[0].cells[1][1], std::string("100n"));
+            const std::size_t before = session.board.drawings.size();
+            run("board-stamp");
+            QTRY_VERIFY_WITH_TIMEOUT(dialog.log().contains(QStringLiteral("exit code 0")), 30000);
+            QCOMPARE(session.board.drawings.size(), before + 1);
+        }
+        // What a program is told of the board.
+        window.showBoard();
+        const auto told = session.shown();
+        QCOMPARE(told.page, std::string("board"));
+        auto* board = window.findChild<BoardView*>();
+        board->selectFootprints({0, 1});
+        QCOMPARE(session.shown().selected.size(), std::size_t(2));
+        qunsetenv("CTRLEDA_PLUGIN_INDEX");
+        qunsetenv("CTRLEDA_PLUGINS");
+    }
+
     void anAgentWorksOnTheOpenBoardOverHttp() {
         ctrleda::mcp::Session session;
         session.board = sample();

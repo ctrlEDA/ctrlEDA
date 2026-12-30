@@ -94,6 +94,10 @@ jobs:
         if: runner.os == 'Linux'
         run: python3 tools/i18n.py check --strict
 
+      - name: The catalogue of plugins fits its files
+        if: runner.os == 'Linux'
+        run: python3 tools/plugins.py check
+
       # Windows gets Open CASCADE through vcpkg. The first run builds it and
       # is slow; later runs take it from the cache.
       - name: Get vcpkg (Windows)
