@@ -1926,6 +1926,7 @@ void readSymbolBody(const Node& node, SymbolDef& symbol, int unit = 0) {
         }
     }
     for (std::size_t i = pinsBefore; i < symbol.pins.size(); ++i) symbol.pins[i].unit = unit;
+    splitStackedPins(symbol);
     for (std::size_t i = graphicsBefore; i < symbol.graphics.size(); ++i) symbol.graphics[i].unit = unit;
 }
 

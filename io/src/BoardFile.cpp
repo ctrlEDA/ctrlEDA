@@ -577,6 +577,7 @@ SymbolDef symbolDefFrom(const json& j) {
         if (entry.contains("number_shift")) pin.numberShift = toPoint(entry.at("number_shift"));
         symbol.pins.push_back(pin);
     }
+    splitStackedPins(symbol);   // in parts converted from KiCad before this was known
     for (const json& entry : j.value("graphics", json::array())) {
         SymbolGraphic graphic;
         lookFromJson(entry, graphic.width, graphic.colour, graphic.stroke);

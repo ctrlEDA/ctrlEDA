@@ -3273,3 +3273,49 @@ TEST_CASE("The check of a schematic tells what KiCad's tells: units, names, pins
     CHECK(has("ground_pin") >= 1);
     CHECK(has("bus_no_shared") == 1);
 }
+
+TEST_CASE("Pins that KiCad writes as one with several numbers are pins of their own") {
+    using ctrleda::core::stackedNumbers;
+    CHECK(stackedNumbers("[1,2,5-7]") == std::vector<std::string>{"1", "2", "5", "6", "7"});
+    CHECK(stackedNumbers("[A1-A3, B2]") == std::vector<std::string>{"A1", "A2", "A3", "B2"});
+    CHECK(stackedNumbers("[A1-3]") == std::vector<std::string>{"A1", "A2", "A3"});
+    for (const char* other : {"12", "[]", "[1,,2]", "[5-1]", "[A1-B3]", "[1-99999999999]", "[1-90000]", "[[1]]", "1,2", "[x-y]"}) CHECK(stackedNumbers(other).empty());
+
+    const std::string kicad = R"((kicad_symbol_lib (version 20250901) (generator "test")
+      (symbol "MODULE" (property "Reference" "U") (property "Footprint" "Lib:MODULE")
+        (symbol "MODULE_1_1"
+          (pin power_in line (at 0 -10.16 90) (length 2.54) (name "GND") (number "[1,2,11,36-38]"))
+          (pin power_in line (at 0 10.16 270) (length 2.54) (name "3V3") (number "3"))))))";
+    const SymbolDef symbol = io::importKicadSymbols(kicad).at(0);
+    REQUIRE(symbol.pins.size() == 7);
+    int drawn = 0;
+    for (const SymbolPin& pin : symbol.pins) {
+        drawn += !pin.hidden;
+        if (pin.name == "GND") CHECK(pin.at == symbol.pins[0].at);
+        CHECK(pin.unit == symbol.pins[0].unit);
+    }
+    CHECK(drawn == 2);
+    CHECK(symbol.pins[0].type == PinType::PowerIn);
+    CHECK(symbol.pins[1].type == PinType::Passive);
+
+    // One wire at the drawn pin joins them all.
+    Schematic sheet;
+    SchSymbol placed;
+    placed.symbol = symbol;
+    placed.reference = "U1";
+    sheet.symbols = {placed};
+    sheet.labels.push_back({"GND", pinPosition(sheet.symbols[0], symbol.pins[0])});
+    std::set<std::string> ground;
+    for (const SchNet& net : findSchematicNets(sheet).nets) if (net.name == "GND") for (const auto& pin : net.pins) ground.insert(pin.second);
+    CHECK(ground == std::set<std::string>{"1", "2", "11", "36", "37", "38"});
+
+    // A library converted before keeps the one pin in its file: it is divided when it is read.
+    SymbolDef old = symbol;
+    old.pins.resize(1);
+    old.pins[0].number = "[1,2,11,36-38]";
+    std::vector<ctrleda::core::Footprint> footprints;
+    std::vector<SymbolDef> symbols;
+    io::readLibraryParts(io::writeLibrary({}, {old}, false), footprints, symbols);
+    REQUIRE(symbols.size() == 1);
+    CHECK(symbols[0].pins.size() == 6);
+}

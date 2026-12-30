@@ -189,6 +189,65 @@ SchSymbol makeSchSymbol(const Schematic& schematic, const SymbolDef& symbol, int
     return part;
 }
 
+std::vector<std::string> stackedNumbers(const std::string& number) {
+    if (number.size() < 3 || number.front() != '[' || number.back() != ']') return {};
+    std::vector<std::string> found;
+    std::set<std::string> told;
+    const auto add = [&](std::string one) {
+        if (told.insert(one).second) found.push_back(std::move(one));
+        return found.size() <= 5000;
+    };
+    // "A12" is the letters A and the number 12.
+    const auto parts = [](const std::string& text) {
+        std::size_t digits = text.size();
+        while (digits > 0 && text[digits - 1] >= '0' && text[digits - 1] <= '9') --digits;
+        return std::pair{text.substr(0, digits), text.substr(digits)};
+    };
+    std::string inside = number.substr(1, number.size() - 2);
+    inside += ',';
+    std::string piece;
+    for (const char sign : inside) {
+        if (sign == ' ') continue;
+        if (sign == '[' || sign == ']') return {};
+        if (sign != ',') {
+            piece += sign;
+            continue;
+        }
+        if (piece.empty()) return {};
+        const std::size_t dash = piece.find('-');
+        if (dash == std::string::npos) {
+            if (!add(piece)) return {};
+        } else {
+            const auto [letters, first] = parts(piece.substr(0, dash));
+            const auto [same, last] = parts(piece.substr(dash + 1));
+            if (first.empty() || last.empty() || first.size() > 6 || last.size() > 6 || (!same.empty() && same != letters)) return {};
+            const int from = std::stoi(first), to = std::stoi(last);
+            if (from > to) return {};
+            for (int n = from; n <= to; ++n) if (!add(letters + std::to_string(n))) return {};
+        }
+        piece.clear();
+    }
+    return found;
+}
+
+void splitStackedPins(SymbolDef& symbol) {
+    std::vector<SymbolPin> pins;
+    pins.reserve(symbol.pins.size());
+    for (SymbolPin& pin : symbol.pins) {
+        const std::vector<std::string> numbers = stackedNumbers(pin.number);
+        if (numbers.empty()) {
+            pins.push_back(std::move(pin));
+            continue;
+        }
+        for (std::size_t i = 0; i < numbers.size(); ++i) {
+            pins.push_back(pin);
+            pins.back().number = numbers[i];
+            if (i > 0) pins.back().hidden = true, pins.back().type = PinType::Passive;
+        }
+    }
+    symbol.pins = std::move(pins);
+}
+
 std::string usualFootprint(const SymbolDef& symbol) {
     if (symbol.power || symbol.units > 1 || symbol.pins.size() != 2) return {};
     const auto numbered = [&](const char* number) { return symbol.pins[0].number == number || symbol.pins[1].number == number; };
