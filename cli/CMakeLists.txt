@@ -1,4 +1,4 @@
-add_executable(ctrleda-cli main.cpp)
+add_executable(ctrleda-cli main.cpp ProgramFolder.cpp)
 target_link_libraries(ctrleda-cli PRIVATE ctrleda::mcp ctrleda::jobs)
 ctrleda_utf8_paths(ctrleda-cli)
 

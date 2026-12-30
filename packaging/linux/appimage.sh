@@ -12,6 +12,8 @@ rm -rf AppDir appimage-out && mkdir -p AppDir/usr/bin appimage-out
 cp build/qt/app/ctrlEDA build/qt/cli/ctrleda-cli AppDir/usr/bin/
 # The program looks for these beside itself.
 for data in libraries examples; do cmake -DFROM=$data -DTO=AppDir/usr/bin/$data -P cmake/CopyData.cmake; done
+# A clone of the private repository of enclosures, where there is one, is not for others.
+rm -rf AppDir/usr/bin/libraries/Enclosures
 packaging/licenses.sh AppDir/usr/bin/licenses
 mkdir -p AppDir/usr/bin/fonts
 

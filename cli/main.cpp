@@ -17,6 +17,7 @@
 #include <string_view>
 #include <vector>
 
+#include "ProgramFolder.h"
 #include "ctrleda/core/BasicLibrary.h"
 #include "ctrleda/core/Schematic.h"
 #include "ctrleda/io/AltiumImport.h"
@@ -615,7 +616,7 @@ int main(int argc, char* argv[]) {
         // The libraries that come with the program sit next to it.
         ctrleda::mcp::Session session;
         std::error_code error;
-        const std::filesystem::path beside = std::filesystem::weakly_canonical(std::filesystem::path(argv[0]), error).parent_path() / "libraries";
+        const std::filesystem::path beside = programFolder(argv[0]) / "libraries";
         if (const char* folder = std::getenv("CTRLEDA_LIBRARIES")) {
             session.loadLibraries(folder);
         } else {

@@ -10,5 +10,6 @@ Comment[sk]=Kreslenie schém a návrh plošných spojov
 Exec=ctrlEDA %f
 Icon=ctrleda
 Terminal=false
+MimeType=application/x-ctrleda-board;
 Categories=Development;Electronics;Engineering;
 Keywords=PCB;schematic;EDA;Gerber;KiCad;
