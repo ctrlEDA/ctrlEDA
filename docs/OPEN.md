@@ -2,7 +2,7 @@
 
 One list of what is missing, limited or unverified in ctrlEDA. Every item has a mark (such as `R-07`) so it can be referred to. Size:
 **S** small (hours), **M** medium (a day or two), **L** large (several days). A finished item is deleted here and written into
-[CHANGELOG.md](../CHANGELOG.md). As of 26 December 2026.
+[CHANGELOG.md](../CHANGELOG.md). As of 30 December 2026.
 
 ## Libraries
 
@@ -64,7 +64,6 @@ One list of what is missing, limited or unverified in ctrlEDA. Every item has a 
 | O-05 | M | Translations other than Slovak have not been read by native speakers. |
 | O-06 | M | Signing and notarization for macOS, a package for Intel Macs, .deb/.rpm and Flathub. |
 | O-07 | M | Click through the program by hand on Windows: panels, the separate 3D window, recovery after a crash. |
-| O-08 | M | A catalogue of plugins on the net and installing from a zip; plugins over the schematic. |
 
 ## Project ctrl32 eval
 

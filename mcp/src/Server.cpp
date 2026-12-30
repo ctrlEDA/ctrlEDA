@@ -7128,6 +7128,50 @@ struct Server::Impl {
                             {"parts", parts}, {"wires", wires}, {"labels", labels}, {"images", images}, {"tables", tables}, {"nets", nets}, {"problems", problems}};
             }});
 
+        add("selection_get", {"What the person at the window looks at and has selected: the page (schematic, board or library), the "
+                              "sheet of the schematic that is open, the references of the selected parts and the other things selected. "
+                              "On the schematic page everything is on that sheet: go there with sch_sheet_enter before you work on it. "
+                              "window is false when no window is open; then nothing is selected.",
+            json::object(), {}, false, [this](const json&) {
+                if (!session.shown) return json{{"window", false}, {"page", ""}, {"sheet", ""}, {"parts", json::array()}, {"others", json::array()}};
+                const Session::Shown shown = session.shown();
+                const Schematic* sheet = board.schematic.sheetAt(shown.sheet);
+                json parts = json::array(), others = json::array();
+                std::set<std::string> told;   // the units of one part
+                const auto part = [&](const std::string& reference) {
+                    if (!reference.empty() && told.insert(reference).second) parts.push_back(reference);
+                };
+                const auto in = [](const auto& list, int index) { return index >= 0 && index < static_cast<int>(list.size()); };
+                for (const Session::Shown::Item& item : shown.selected) {
+                    const std::size_t at = static_cast<std::size_t>(std::max(0, item.index));
+                    json other = {{"kind", item.kind}, {"index", item.index}};
+                    if (shown.page == "schematic") {
+                        if (!sheet) continue;
+                        if (item.kind == "part") {
+                            if (in(sheet->symbols, item.index)) part(sheet->symbols[at].reference);
+                            continue;
+                        }
+                        if (item.kind == "wire" && in(sheet->wires, item.index)) other["from"] = mmPoint(sheet->wires[at].a), other["to"] = mmPoint(sheet->wires[at].b);
+                        if (item.kind == "label" && in(sheet->labels, item.index)) other["net"] = sheet->labels[at].net, other["at"] = mmPoint(sheet->labels[at].at);
+                        if (item.kind == "sheet" && in(sheet->boxes, item.index)) other["name"] = sheet->boxes[at].name;
+                    } else {
+                        if (item.kind == "part") {
+                            if (in(board.footprints, item.index)) part(board.footprints[at].reference);
+                            continue;
+                        }
+                        if (item.kind == "track" && in(board.tracks, item.index)) {
+                            const Track& track = board.tracks[at];
+                            other["net"] = board.nets[track.net].name, other["layer"] = board.layerName(track.layer);
+                            other["from"] = mmPoint(track.a), other["to"] = mmPoint(track.b);
+                        }
+                        if (item.kind == "via" && in(board.vias, item.index)) other["net"] = board.nets[board.vias[at].net].name, other["at"] = mmPoint(board.vias[at].position);
+                    }
+                    others.push_back(std::move(other));
+                }
+                return json{{"window", true}, {"page", shown.page}, {"sheet", sheet ? sheetPathName(board.schematic, shown.sheet) : std::string()},
+                            {"parts", parts}, {"others", others}};
+            }});
+
         add("sch_to_board", {"Bring the board in line with the schematic. New parts get their footprint from the "
                              "session library and are parked in a row below the board: move them with "
                              "footprint_update. Parts already on the board keep their place; value, fields and "
@@ -7784,6 +7828,8 @@ json errorResponse(const json& id, int code, const std::string& message) {
 Server::Server() : m_impl(std::make_unique<Impl>()) {}
 Server::Server(Session& session) : m_impl(std::make_unique<Impl>(session)) {}
 Server::~Server() = default;
+
+void Server::workOnSheet(const std::vector<int>& path) { m_impl->sheetPath = path; }
 
 std::string Server::handleMessage(const std::string& message, bool* unreadable) {
     if (unreadable) *unreadable = false;

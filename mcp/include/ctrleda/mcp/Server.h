@@ -3,6 +3,7 @@
 #include <iosfwd>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace ctrleda::mcp {
 
@@ -30,6 +31,9 @@ public:
     // JSON, or an empty string when there were only notifications. Never throws. `unreadable`, if given,
     // is set when the text is no JSON at all.
     std::string handleMessage(const std::string& message, bool* unreadable = nullptr);
+
+    // The sheet the sch_ tools work on from now on: the boxes to go through from the top sheet.
+    void workOnSheet(const std::vector<int>& path);
 
     // stdio transport: one JSON message per line, until end of input.
     void run(std::istream& in, std::ostream& out);

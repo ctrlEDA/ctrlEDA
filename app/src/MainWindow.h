@@ -202,6 +202,7 @@ private:
     void printOrPdf();
     void addKeepout();
     bool onSchematic() const;
+    ctrleda::mcp::Session::Shown shownToPrograms();
     // The 3D view in its own window has the keys: the commands work on its selection.
     bool in3dWindow() const;
     BoardView* activeView() const;

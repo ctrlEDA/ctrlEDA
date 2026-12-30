@@ -464,6 +464,7 @@ MainWindow::MainWindow() {
     });
 
     m_session.onChange = [this] { sessionChanged(); };
+    m_session.shown = [this] { return shownToPrograms(); };
     FarModels::serve();
     connect(&FarModels::instance(), &FarModels::arrived, this, [this] {
         if (m_session.modelsArrived() > 0) m_session.notify();   // else it was for a preview
@@ -741,6 +742,59 @@ void MainWindow::editLibraryFolders() {
     }
     settings.save();
     readLibraries();
+}
+
+// What programs that work on the open board (plugins, agents) are told of the window.
+mcp::Session::Shown MainWindow::shownToPrograms() {
+    mcp::Session::Shown shown;
+    shown.page = onSchematic() ? "schematic" : onLibrary() ? "library" : "board";
+    shown.sheet = m_schematic->sheetPath();
+    const auto add = [&](const char* kind, int index) { shown.selected.push_back({kind, index}); };
+    if (onSchematic()) {
+        using Kind = SchematicView::Selection::Kind;
+        for (const SchematicView::Selection& item : m_schematic->selected()) {
+            switch (item.kind) {
+            case Kind::None: break;
+            case Kind::Symbol:
+            case Kind::Reference:
+            case Kind::Value: add("part", item.index); break;
+            case Kind::Wire: add("wire", item.index); break;
+            case Kind::Label: add("label", item.index); break;
+            case Kind::Text: add("text", item.index); break;
+            case Kind::NoConnect: add("no_connect", item.index); break;
+            case Kind::Sheet: add("sheet", item.index); break;
+            case Kind::Drawing: add("drawing", item.index); break;
+            case Kind::Image: add("image", item.index); break;
+            case Kind::Table: add("table", item.index); break;
+            }
+        }
+    } else if (!onLibrary()) {
+        using Kind = BoardView::Selection::Kind;
+        BoardView* view = activeView();
+        for (int index : view->selectedFootprints()) add("part", index);
+        for (int index : view->selectedTracks()) add("track", index);
+        for (int index : view->selectedVias()) add("via", index);
+        const BoardView::Selection one = view->selection();
+        const auto alone = [&](const char* kind) {
+            const bool there = std::any_of(shown.selected.begin(), shown.selected.end(), [&](const mcp::Session::Shown::Item& item) { return item.kind == kind && item.index == one.index; });
+            if (!there) add(kind, one.index);
+        };
+        switch (one.kind) {
+        case Kind::None: break;
+        case Kind::Footprint: alone("part"); break;
+        case Kind::Track: alone("track"); break;
+        case Kind::Via: alone("via"); break;
+        case Kind::Part: alone("body"); break;
+        case Kind::Dimension: alone("dimension"); break;
+        case Kind::Keepout: alone("keepout"); break;
+        case Kind::Drawing: alone("drawing"); break;
+        case Kind::Cutout: alone("cutout"); break;
+        case Kind::RuleArea: alone("rule_area"); break;
+        case Kind::Zone: alone("zone"); break;
+        case Kind::Outline: alone("outline"); break;
+        }
+    }
+    return shown;
 }
 
 void MainWindow::showSchematic() { showPage(m_schematicPage); }
@@ -1874,6 +1928,11 @@ void MainWindow::buildActions() {
     pluginMenu->setObjectName(QStringLiteral("pluginMenu"));
     const auto openPlugins = [this](const QString& id) {
         PluginsDialog dialog(m_session, plugins::folder(), this);
+        // A plugin for the schematic finds the schematic on the screen, one for the board the board.
+        connect(&dialog, &PluginsDialog::aboutToRun, this, [this](const QString& worksOn) {
+            if (worksOn == QLatin1String("schematic") && !onSchematic()) showSchematic();
+            if (worksOn == QLatin1String("board") && (onSchematic() || onLibrary())) showBoard();
+        });
         if (!id.isEmpty()) {
             const std::vector<plugins::Plugin> all = plugins::installed(plugins::folder());
             for (std::size_t i = 0; i < all.size(); ++i) {
