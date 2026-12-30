@@ -15,6 +15,8 @@ cp -R build/qt/app/ctrlEDA.app "$app"
 cp build/qt/cli/ctrleda-cli "$app/Contents/MacOS/"
 # The build copies libraries and examples beside the program already; again in case.
 for data in libraries examples; do cmake -DFROM=$data -DTO="$app/Contents/MacOS/$data" -P cmake/CopyData.cmake; done
+# A clone of the private repository of enclosures, where there is one, is not for others.
+rm -rf "$app/Contents/MacOS/libraries/Enclosures"
 packaging/licenses.sh "$app/Contents/Resources/licenses"
 mkdir -p "$app/Contents/MacOS/fonts"
 

@@ -47,6 +47,8 @@ def tree(source, stage):
     for name in ("bin/ctrlEDA", "bin/ctrleda-cli", "bin/libraries", "bin/licenses/LICENSE"):
         if not (source / name).exists():
             sys.exit("%s is not in %s" % (name, source))
+    if (source / "bin/libraries/Enclosures").exists():
+        sys.exit("libraries/Enclosures is a private repository and must not be packed")
     home = stage / HOME
     shutil.copytree(source, home, symlinks=True, ignore=lambda folder, names:
                     [name for name in names if pathlib.Path(folder) == source / "share" and name in ("applications", "icons")])

@@ -5,13 +5,6 @@
 //                            convert KiCad (and Altium) footprints and symbols to a ctrlEDA library
 //   ctrleda-cli --version  print the version
 
-#ifdef _WIN32
-#define NOMINMAX
-#include <windows.h>
-#elif defined(__APPLE__)
-#include <mach-o/dyld.h>
-#endif
-
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -24,6 +17,7 @@
 #include <string_view>
 #include <vector>
 
+#include "ProgramFolder.h"
 #include "ctrleda/core/BasicLibrary.h"
 #include "ctrleda/core/Schematic.h"
 #include "ctrleda/io/AltiumImport.h"
@@ -168,24 +162,6 @@ int runJobs(const std::string& input, const std::string& from, const std::vector
 
 void writeLibraryWithModels(const std::string& output, std::vector<ctrleda::core::Footprint> footprints,
                             const std::vector<ctrleda::core::SymbolDef>& symbols, ctrleda::io::ModelFileWriter* aside = nullptr);
-
-// The folder this program lies in, also when it was found through PATH or a link to it.
-std::filesystem::path programFolder(const char* calledAs) {
-    std::error_code error;
-#ifdef _WIN32
-    std::wstring name(32768, L'\0');
-    name.resize(GetModuleFileNameW(nullptr, name.data(), static_cast<DWORD>(name.size())));
-    if (!name.empty()) return std::filesystem::path(name).parent_path();
-#elif defined(__APPLE__)
-    std::string name(4096, '\0');
-    uint32_t size = static_cast<uint32_t>(name.size());
-    if (_NSGetExecutablePath(name.data(), &size) == 0) return std::filesystem::weakly_canonical(std::filesystem::path(name.c_str()), error).parent_path();
-#else
-    const std::filesystem::path self = std::filesystem::read_symlink("/proc/self/exe", error);
-    if (!error) return self.parent_path();
-#endif
-    return std::filesystem::weakly_canonical(std::filesystem::path(calledAs), error).parent_path();
-}
 
 // Where the desktop program keeps the user's libraries: installed library
 // packs and the user's own parts. Empty when the home folder is not known.
