@@ -5172,9 +5172,9 @@ struct Server::Impl {
             }});
 
         add("export_step", {"Write the board as a STEP file for a mechanical CAD program: the board as one solid with its cut-outs "
-                            "and drilled holes, and each component that has a 3D model with the shape of its model (planar faces, each "
-                            "model once as a part, each component an occurrence named by its reference), with the enclosure and "
-                            "other blocks. Millimetres, the bottom of the board at z = 0.",
+                            "and drilled holes, and each component that has a 3D model with the shape of its model (solids with "
+                            "planes, cylinders, cones, spheres and rounded edges found in its triangles; each model once as a part, "
+                            "each component an occurrence named by its reference), with the enclosure and other blocks. Millimetres, the bottom of the board at z = 0.",
             {{"path", str("File to write (.step)")},
              {"parts", boolean("Write the components and mechanical parts too. Default true; false = the bare board.")}},
             {"path"}, false, [this](const json& args) {

@@ -122,7 +122,10 @@ excluded with a note. Profiles of several manufacturers fill in their limits.
 - **Placement:** CSV and `.pos` for OpenPnP, top and bottom apart, corrections of rotation by package, fiducials.
 - **Board:** Gerber X2, Excellon, the netlist IPC-D-356, a ZIP for the manufacturer, ODB++, IPC-2581, panels with V-cuts or
   tabs.
-- **Others:** STEP, DXF, Specctra DSN, PDF, SVG, pictures, SPICE netlists, pins for firmware.
+- **STEP:** the board as a solid with its holes, and each component as a part of an assembly. The surfaces of its model are found again
+  in the triangles (planes, cylinders, cones, spheres, rounded edges), so a mechanical CAD program can measure a pin or put an axis into a
+  hole; free-form surfaces stay flat faces.
+- **Others:** DXF, Specctra DSN, PDF, SVG, pictures, SPICE netlists, pins for firmware.
 
 ## 10. 3D
 

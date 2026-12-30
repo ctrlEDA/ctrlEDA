@@ -1,5 +1,7 @@
 #include "ctrleda/step/Step.h"
 
+#include "ctrleda/core/Surfaces.h"
+
 #include "ctrleda/core/Model3d.h"
 
 #include <algorithm>
@@ -154,6 +156,8 @@ struct Reader {
             for (int t = 1; t <= triangles->NbTriangles(); ++t) {
                 int a, b, c;
                 triangles->Triangle(t).Get(a, b, c);
+                // The triangles run as the surface under the face does; the face may look the other way.
+                if ((face.Orientation() == TopAbs_REVERSED) != transform.IsNegative()) std::swap(b, c);
                 for (int node : {a, b, c}) {
                     const gp_Pnt p = triangles->Node(node).Transformed(transform);
                     mesh.vertices.push_back(static_cast<float>(p.X()));
@@ -284,10 +288,10 @@ std::shared_ptr<const core::Mesh3> readStepFile(const std::string& path, const P
 }  // namespace
 
 namespace {
-// The components as their models: the triangles of each model once, as a part of planar faces (each face a
-// triangle on its plane), and each component as an occurrence of its part in an assembly, placed and named by
-// its reference. Written by hand after the board: Open CASCADE turns every triangle into a full face with
-// edges (2.5 kB each); a face bounded by a poly loop takes a tenth of that. Returns how many were written.
+// The components as their models: the surfaces of each model once (findSurfaces: flat faces, cylinders, cones, spheres
+// and rounded edges, not the triangles the library keeps), as solids where they close, and each component as an
+// occurrence of its part in an assembly, placed and named by its reference. Written by hand after the board: Open
+// CASCADE would turn what stays a triangle into a full face with edges, 2.5 kB each. Returns how many were written.
 int appendComponents(const core::Board& board, const std::string& path) {
     using namespace ctrleda::core;
     std::string text;
@@ -322,9 +326,10 @@ int appendComponents(const core::Board& board, const std::string& path) {
     const auto ref = [](long id) { return '#' + std::to_string(id); };
     const auto number = [](double value) {
         if (std::abs(value) < 1e-9) value = 0;
-        // STEP wants a point in every real and no exponent of its own form here: fixed digits, trailing zeros off.
+        // STEP wants a point in every real and no exponent of its own form here: fixed digits, trailing zeros off. Nine of
+        // them, as with six the end of an arc is beside its vertex for a kernel that looks at 0.1 nm.
         char buffer[48];
-        std::snprintf(buffer, sizeof buffer, "%.6f", value);
+        std::snprintf(buffer, sizeof buffer, "%.9f", value);
         std::string s = buffer;
         while (!s.empty() && s.back() == '0') s.pop_back();
         if (s == "-0.") s = "0.";
@@ -378,44 +383,118 @@ int appendComponents(const core::Board& board, const std::string& path) {
         Part part;
         const long shape = product(clean(name), part.definition);
         part.origin = placement(0, 0, 0, 0, 0, 1, 1, 0, 0);
-        // The faces by colour: a surface model each, so that each can carry its colour.
-        std::map<std::uint32_t, std::vector<std::size_t>> byColour;
-        for (std::size_t t = 0; t < mesh.triangles(); ++t) byColour[mesh.colours[t]].push_back(t);
-        std::map<std::array<float, 3>, long> points;
-        std::map<std::array<long, 4>, long> planes;
+        const SolidModel solid = findSurfaces(mesh);
         std::vector<long> models;
-        for (const auto& [colour, triangles] : byColour) {
-            std::string faces;
-            for (const std::size_t t : triangles) {
-                const float* v = &mesh.vertices[t * 9];
-                long corner[3];
-                for (int k = 0; k < 3; ++k) {
-                    const std::array<float, 3> key{v[k * 3], v[k * 3 + 1], v[k * 3 + 2]};
-                    auto found = points.find(key);
-                    if (found == points.end()) found = points.emplace(key, point(key[0], key[1], key[2])).first;
-                    corner[k] = found->second;
-                }
-                if (corner[0] == corner[1] || corner[1] == corner[2] || corner[0] == corner[2]) continue;
-                const double ux = v[3] - v[0], uy = v[4] - v[1], uz = v[5] - v[2], wx = v[6] - v[0], wy = v[7] - v[1], wz = v[8] - v[2];
-                double nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
-                const double area = std::sqrt(nx * nx + ny * ny + nz * nz), along = std::sqrt(ux * ux + uy * uy + uz * uz);
-                if (area < 1e-12 || along < 1e-9) continue;
-                nx /= area, ny /= area, nz /= area;
-                // Triangles on one plane share it (the flat sides of a body are a few planes).
-                const double offset = nx * v[0] + ny * v[1] + nz * v[2];
-                const std::array<long, 4> planeKey{std::lround(nx * 1e5), std::lround(ny * 1e5), std::lround(nz * 1e5), std::lround(offset * 1e4)};
-                auto plane = planes.find(planeKey);
-                if (plane == planes.end()) {
-                    const long axis = direction(nx, ny, nz), across = direction(ux / along, uy / along, uz / along);
-                    const long frame = entity("AXIS2_PLACEMENT_3D(''," + ref(corner[0]) + ',' + ref(axis) + ',' + ref(across) + ')');
-                    plane = planes.emplace(planeKey, entity("PLANE(''," + ref(frame) + ')')).first;
-                }
-                const long loop = entity("POLY_LOOP('',(" + ref(corner[0]) + ',' + ref(corner[1]) + ',' + ref(corner[2]) + "))");
-                const long bound = entity("FACE_OUTER_BOUND(''," + ref(loop) + ",.T.)");
-                const long face = entity("FACE_SURFACE('',(" + ref(bound) + ")," + ref(plane->second) + ",.T.)");
-                faces += (faces.empty() ? "" : ",") + ref(face);
+        std::map<int, long> points, corners;
+        std::map<int, long> edges;
+        const auto pointOf = [&](int p) {
+            const auto [at, isNew] = points.try_emplace(p, 0);
+            if (isNew) at->second = point(solid.points[static_cast<std::size_t>(p)].x, solid.points[static_cast<std::size_t>(p)].y, solid.points[static_cast<std::size_t>(p)].z);
+            return at->second;
+        };
+        const auto cornerOf = [&](int p) {
+            const auto [at, isNew] = corners.try_emplace(p, 0);
+            if (isNew) at->second = entity("VERTEX_POINT(''," + ref(pointOf(p)) + ')');
+            return at->second;
+        };
+        // A frame with its third axis along `axis`, its first towards `along` (as far as that is square to it).
+        const auto frame = [&](Vec3 origin, Vec3 axis, Vec3 along) {
+            const double on = along.x * axis.x + along.y * axis.y + along.z * axis.z;
+            Vec3 x{along.x - on * axis.x, along.y - on * axis.y, along.z - on * axis.z};
+            double size = std::sqrt(x.x * x.x + x.y * x.y + x.z * x.z);
+            if (size < 1e-9) {
+                const Vec3 other = std::abs(axis.x) < 0.6 ? Vec3{1, 0, 0} : Vec3{0, 1, 0};
+                const double by = other.x * axis.x + other.y * axis.y;
+                x = {other.x - by * axis.x, other.y - by * axis.y, -by * axis.z};
+                size = std::sqrt(x.x * x.x + x.y * x.y + x.z * x.z);
             }
-            if (faces.empty()) continue;
+            return placement(origin.x, origin.y, origin.z, axis.x, axis.y, axis.z, x.x / size, x.y / size, x.z / size);
+        };
+        const auto edgeOf = [&](int e) {
+            const auto [at, isNew] = edges.try_emplace(e, 0);
+            if (!isNew) return at->second;
+            const Edge3& edge = solid.edges[static_cast<std::size_t>(e)];
+            const Vec3 a = solid.points[static_cast<std::size_t>(edge.from)], b = solid.points[static_cast<std::size_t>(edge.to)];
+            long curve = 0;
+            if (edge.round) {
+                const long where = frame(edge.centre, edge.axis, {a.x - edge.centre.x, a.y - edge.centre.y, a.z - edge.centre.z});
+                curve = entity("CIRCLE(''," + ref(where) + ',' + number(edge.radius) + ')');
+            } else {
+                const double size = std::sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y) + (b.z - a.z) * (b.z - a.z));
+                const long way = direction((b.x - a.x) / size, (b.y - a.y) / size, (b.z - a.z) / size);
+                const long vector = entity("VECTOR(''," + ref(way) + ",1.)");
+                curve = entity("LINE(''," + ref(pointOf(edge.from)) + ',' + ref(vector) + ')');
+            }
+            const long from = cornerOf(edge.from), to = cornerOf(edge.to);
+            return edges[e] = entity("EDGE_CURVE(''," + ref(from) + ',' + ref(to) + ',' + ref(curve) + ",.T.)");
+        };
+        std::map<std::uint32_t, std::vector<long>> looseFaces;   // of bodies that do not close, by colour
+        std::vector<std::pair<long, std::uint32_t>> shells(solid.bodies.size(), {0, 0});   // of the closed ones
+        for (std::size_t b = 0; b < solid.bodies.size(); ++b) {
+            const Body3& body = solid.bodies[b];
+            std::map<std::uint32_t, std::size_t> count;
+            for (const Face3& face : body.faces) ++count[face.colour];
+            const std::uint32_t main = std::max_element(count.begin(), count.end(), [](const auto& a, const auto& b) { return a.second < b.second; })->first;
+            // A body of thousands of odd facets is written the short way too: with loops of points, not edges.
+            const bool closed = body.closed && body.faces.size() <= 10000 && (body.hollowOf < 0 || solid.bodies[static_cast<std::size_t>(body.hollowOf)].faces.size() <= 10000);
+            std::string faces;
+            std::vector<std::pair<long, std::uint32_t>> others;
+            for (const Face3& face : body.faces) {
+                const Surface3& s = face.surface;
+                const Vec3 start = solid.points[static_cast<std::size_t>(solid.edges[static_cast<std::size_t>(face.loops[0][0].edge)].from)];
+                const long where = frame(s.origin, s.axis, {start.x - s.origin.x, start.y - s.origin.y, start.z - s.origin.z});
+                long surface = 0;
+                switch (s.kind) {
+                    case Surface3::Kind::Plane: surface = entity("PLANE(''," + ref(where) + ')'); break;
+                    case Surface3::Kind::Cylinder: surface = entity("CYLINDRICAL_SURFACE(''," + ref(where) + ',' + number(s.radius) + ')'); break;
+                    case Surface3::Kind::Cone: surface = entity("CONICAL_SURFACE(''," + ref(where) + ",0.," + number(s.second) + ')'); break;
+                    case Surface3::Kind::Sphere: surface = entity("SPHERICAL_SURFACE(''," + ref(where) + ',' + number(s.radius) + ')'); break;
+                    case Surface3::Kind::Torus: surface = entity("TOROIDAL_SURFACE(''," + ref(where) + ',' + number(s.radius) + ',' + number(s.second) + ')'); break;
+                }
+                bool straight = s.kind == Surface3::Kind::Plane;
+                for (const auto& loop : face.loops) {
+                    straight = straight && loop.size() > 2;
+                    for (const Face3::Use& use : loop) straight = straight && !solid.edges[static_cast<std::size_t>(use.edge)].round;
+                }
+                std::string bounds;
+                for (std::size_t l = 0; l < face.loops.size(); ++l) {
+                    std::string along;
+                    for (const Face3::Use& use : face.loops[l]) {
+                        const Edge3& edge = solid.edges[static_cast<std::size_t>(use.edge)];
+                        const long id = straight && !closed ? pointOf(use.forward ? edge.from : edge.to)
+                                                            : entity("ORIENTED_EDGE('',*,*," + ref(edgeOf(use.edge)) + (use.forward ? ",.T.)" : ",.F.)"));
+                        along += (along.empty() ? "" : ",") + ref(id);
+                    }
+                    const long loop = entity((straight && !closed ? "POLY_LOOP('',(" : "EDGE_LOOP('',(") + along + "))");
+                    const bool outer = s.kind == Surface3::Kind::Plane && l == 0;
+                    bounds += (bounds.empty() ? "" : ",") + ref(entity((outer ? "FACE_OUTER_BOUND(''," : "FACE_BOUND(''," ) + ref(loop) + ",.T.)"));
+                }
+                const long id = entity((straight && !closed ? "FACE_SURFACE('',(" : "ADVANCED_FACE('',(") + bounds + ")," + ref(surface) + (face.outward ? ",.T.)" : ",.F.)"));
+                if (closed) {
+                    faces += (faces.empty() ? "" : ",") + ref(id);
+                    if (face.colour != main) others.push_back({id, face.colour});
+                } else {
+                    looseFaces[face.colour].push_back(id);
+                }
+            }
+            if (!closed) continue;
+            shells[b] = {entity("CLOSED_SHELL('',(" + faces + "))"), main};
+            for (const auto& [id, colour] : others) style(id, colour);
+        }
+        for (std::size_t b = 0; b < solid.bodies.size(); ++b) {
+            if (!shells[b].first || solid.bodies[b].hollowOf >= 0) continue;
+            std::string hollows;
+            for (std::size_t h = 0; h < solid.bodies.size(); ++h) {
+                if (shells[h].first && solid.bodies[h].hollowOf == static_cast<int>(b)) hollows += (hollows.empty() ? "" : ",") + ref(entity("ORIENTED_CLOSED_SHELL('',*," + ref(shells[h].first) + ",.T.)"));
+            }
+            const long model = entity((hollows.empty() ? "MANIFOLD_SOLID_BREP('" : "BREP_WITH_VOIDS('") + clean(name) + "'," + ref(shells[b].first) + (hollows.empty() ? ")" : ",(" + hollows + "))"));
+            style(model, shells[b].second);
+            models.push_back(model);
+        }
+        // What does not close: a surface model for each colour.
+        for (const auto& [colour, list] : looseFaces) {
+            std::string faces;
+            for (const long id : list) faces += (faces.empty() ? "" : ",") + ref(id);
             const long shell = entity("OPEN_SHELL('',(" + faces + "))");
             const long model = entity("SHELL_BASED_SURFACE_MODEL('',(" + ref(shell) + "))");
             style(model, colour);

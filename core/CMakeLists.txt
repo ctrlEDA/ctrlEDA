@@ -23,6 +23,7 @@ add_library(ctrleda_core STATIC
   src/Length.cpp
   src/StrokeFont.cpp
   src/Arrange.cpp
+  src/Surfaces.cpp
   src/Teardrops.cpp
   src/Model3d.cpp
   src/BasicLibrary.cpp
