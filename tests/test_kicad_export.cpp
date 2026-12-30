@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <random>
 #include <set>
 
 #include <nlohmann/json.hpp>
@@ -24,8 +25,14 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// A folder of this very process: the tests run beside each other, each as a process of its own.
+fs::path folderFor(const std::string& name) {
+    static const std::string own = std::to_string(std::random_device{}());
+    return fs::temp_directory_path() / ("ctrleda-kicad-" + name + "-" + own);
+}
+
 Board back(const Board& board, int version, std::map<std::string, std::string>* files = nullptr, std::vector<std::string>* notes = nullptr) {
-    const fs::path folder = fs::temp_directory_path() / ("ctrleda-kicad-export-" + std::to_string(version));
+    const fs::path folder = folderFor("export-" + std::to_string(version));
     fs::remove_all(folder);
     fs::create_directories(folder);
     const auto made = io::kicadProjectFiles(board, "there", version, notes);
@@ -441,7 +448,7 @@ TEST_CASE("Everything a board can hold goes to KiCad and comes back", "[kicad-ex
 }
 
 TEST_CASE("A project for KiCad is not written over files that are there", "[kicad-export]") {
-    const fs::path folder = fs::temp_directory_path() / "ctrleda-kicad-there";
+    const fs::path folder = folderFor("there");
     fs::remove_all(folder);
     Board board;
     board.name = "x";

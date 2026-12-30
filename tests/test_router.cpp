@@ -1617,6 +1617,62 @@ TEST_CASE("A pad that is walled in does not cost the rest of its net, and is nam
     REQUIRE_FALSE(result.nets[0].walledIn);
 }
 
+TEST_CASE("A pad with its middle beyond the edge of the board is joined on the part that lies on it") {
+    // As on a module soldered by its edge: the pads reach from 2 mm on the board to 2.4 mm beyond it.
+    Board board;
+    board.setRectangularOutline(fromMm(20), fromMm(20));
+    Footprint module;
+    module.reference = "U1";
+    module.position = {fromMm(10), fromMm(20.2)};
+    for (int i = 0; i < 3; ++i) {
+        Pad pad;
+        pad.name = std::to_string(i + 1);
+        pad.width = fromMm(1);
+        pad.height = fromMm(4.4);
+        pad.offset = {fromMm(-3 + 3 * i), 0};
+        module.pads.push_back(pad);
+    }
+    board.footprints = {module, test::chip("R1", 5, 5), test::chip("R2", 10, 5), test::chip("R3", 15, 5)};
+    for (int i = 1; i <= 3; ++i) {
+        test::connect(board, "N" + std::to_string(i), "U1", std::to_string(i));
+        test::connect(board, "N" + std::to_string(i), "R" + std::to_string(i), "1");
+    }
+    const route::Result result = route::autoroute(board);
+    CHECK(result.failed == 0);
+    CHECK(findAirwires(board).empty());
+    for (const drc::Violation& violation : drc::check(board).violations) CHECK((violation.type != "edge_clearance" && violation.type != "clearance" && violation.type != "dangling_track"));
+}
+
+TEST_CASE("On a full board the last connections are made by laying the others around them") {
+    // Pads in a square, joined two and two at random. Taking whole nets out left one connection open on each of these.
+    std::size_t open = 0;
+    for (const unsigned seed : {1u, 2u, 7u}) {
+        std::mt19937 random(seed);
+        Board board;
+        board.setRectangularOutline(fromMm(15), fromMm(15));
+        board.rules.clearance = board.rules.trackWidth = board.rules.minTrackWidth = fromMm(0.2);
+        std::vector<int> order;
+        for (int net = 0; net < 28; ++net) {
+            const int index = board.addNet("N" + std::to_string(net));
+            order.push_back(index), order.push_back(index);
+        }
+        for (std::size_t i = order.size(); i-- > 1;) std::swap(order[i], order[random() % (i + 1)]);
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            const double step = 12.0 / 7;
+            Footprint part = padAt("P" + std::to_string(i + 1), 1.5 + step * static_cast<double>(i % 8), 1.5 + step * static_cast<double>(i / 8), 0.8, 0.8, order[i]);
+            board.footprints.push_back(part);
+        }
+        // Copper laid by hand is never taken out.
+        const Track mine{0, 0, {fromMm(13), fromMm(14)}, {fromMm(14), fromMm(14)}, fromMm(0.2)};
+        board.tracks.push_back(mine);
+        route::autoroute(board);
+        open += findAirwires(board).size();
+        CHECK(copperFaults(board) == 0);
+        CHECK(std::any_of(board.tracks.begin(), board.tracks.end(), [&](const Track& track) { return track.net == 0 && track.a == mine.a && track.b == mine.b; }));
+    }
+    CHECK(open <= 1);
+}
+
 TEST_CASE("A net with no way for all of its connections gets those there is room for") {
     // Two halves of a board with a wall of the user's copper between them on both layers: what is on one side is joined.
     Board board;
