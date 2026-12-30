@@ -1,6 +1,6 @@
 # ctrlEDA libraries
 
-Only a few libraries come with the program, to keep it small. Larger libraries of manufacturers are **library packs**, downloaded and installed apart.
+Only the basic and common parts come with the program, to keep it small. All other libraries are **library packs**: everybody downloads those they want.
 
 Every part carries fields: manufacturer, order number, link to the datasheet, parameters, licence, source. Fields can be added and changed.
 
@@ -12,10 +12,9 @@ The program reads all `.ctrllib` files of the folder `libraries` beside it (or o
 | --- | --- | --- |
 | basic (in the program, no file) | chip parts 0402 to 2512, SOT, SOIC, TSSOP, QFN, pin headers, mounting holes, a test point; symbols R, C, L, D, LED, GND, supply, connectors | CC0-1.0, own work of ctrlEDA |
 | `Basic/` | the footprints of the basic library with 3D models from the KiCad library | models CC-BY-SA 4.0 with the design exception, see `Basic/LICENSE_KiCad_models.md` |
-| `ctrlLIBRARY/` | the repository [ctrlEDA_library](https://github.com/ctrlEDA/ctrlEDA_library): over a hundred libraries named by kind as in KiCad (`STM32_MCU_F4`, `NXP_MCU_MCX_N`, `Regulator_Switching`, `Interface_CAN`, `Connector_USB`, `Package_SO`…) in packs: common parts, STM32, NXP MCX, power modules, GaN, open hardware projects, a selection of Würth Elektronik | of each pack, in its folder; see the README of that repository |
-| `Espressif/` | Espressif modules, chips and development boards with 3D models | CC-BY-SA 4.0 with the design exception, see `Espressif/LICENSE.md` |
+| `ctrlLIBRARY/packs/Common/` | the pack of common parts of the repository [ctrlEDA_library](https://github.com/ctrlEDA/ctrlEDA_library): passives, diodes, transistors, regulators, interfaces, sensors, connectors, modules and packages, in libraries named by kind as in KiCad (`Regulator_Switching`, `Interface_CAN`, `Connector_USB`, `Package_SO`…) | CC BY 4.0, see `LICENSE.txt` in its folder |
 
-`ctrlLIBRARY` is a git submodule: `git clone --recurse-submodules`, or `git submodule update --init` in a clone that lacks them. It also holds parts and 3D models of manufacturers, which remain their property and stay under their licence terms; the licence files in the packs say which.
+`ctrlLIBRARY` is a git submodule: `git clone --recurse-submodules`, or `git submodule update --init` in a clone that lacks them. A clone holds all its packs; a build copies only Common beside the program. The repository also holds parts and 3D models of manufacturers, which remain their property and stay under their licence terms; the licence files in the packs say which.
 
 Enclosures do not come with the program. A library of enclosures (`.ctrllib` with its `.ctrlmodels`) put into the folder of your own libraries is read like any other, and **3D → Save the Enclosure with Its Connectors…** makes one.
 
@@ -24,7 +23,8 @@ Enclosures do not come with the program. A library of enclosures (`.ctrllib` wit
 | Pack | Content | Licence |
 | --- | --- | --- |
 | Würth Elektronik | parts of Würth Elektronik by kind (capacitors, inductors, connectors, LEDs, transformers...) with 3D models | licence terms of Würth Elektronik eiSos, the file `License_Terms_WE_KiCad_library.pdf` in the pack |
-| the packs of `ctrlLIBRARY` | the newest state of what came with the program | see above |
+| STM32, Espressif, NXP MCX, GaN, power modules, DIL and hybrid modules, open hardware projects, a selection of Würth Elektronik | see the README of [ctrlEDA_library](https://github.com/ctrlEDA/ctrlEDA_library) | of each pack, in its folder |
+| Common | the newest state of what came with the program | CC BY 4.0 |
 
 Install a pack in the program: **File → Library Packs…** The program reads the list of packs from the repository [ctrlEDA_library](https://github.com/ctrlEDA/ctrlEDA_library), downloads the files, checks them with SHA-256 and puts them into a subfolder of the folder of your libraries; the libraries are read at once. The same window updates and removes a pack. It searches for a part in all packs, also in those not installed.
 
@@ -56,7 +56,7 @@ Verify the data against the datasheet of the manufacturer. The libraries come wi
 `ctrleda-cli` built with Open CASCADE is needed.
 
 ```
-tools/import_vendor_libraries.sh <ctrleda-cli> espressif <folder espressif/kicad-libraries> libraries/Espressif
+tools/import_vendor_libraries.sh <ctrleda-cli> espressif <folder espressif/kicad-libraries> <output folder of the pack>
 tools/import_vendor_libraries.sh <ctrleda-cli> wurth <folder WurthElektronik/KiCad-Library> <output folder of the pack>
 ctrleda-cli basic-models <folder with STEP files of kicad-packages3D> -o libraries/Basic/Basic_3D.ctrllib
 ```
