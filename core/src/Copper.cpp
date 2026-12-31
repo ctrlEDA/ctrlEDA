@@ -416,35 +416,38 @@ std::vector<Airwire> findAirwires(const Board& board) {
         if (groups.size() < 2) {
             continue;
         }
-        std::vector<const std::vector<int>*> open;
+        // The islands not joined yet, each with its shortest wire to what is joined so far.
+        struct Open {
+            const std::vector<int>* pads;
+            double best = 1e300;
+            int from = 0, to = 0;
+        };
+        std::vector<Open> open;
+        for (const auto& [group, pads] : groups) open.push_back({&pads});
+        std::map<int, Vec2> place;
         for (const auto& [group, pads] : groups) {
-            open.push_back(&pads);
+            for (int pad : pads) {
+                const Footprint& part = board.footprints[connectivity.items[pad].index];
+                place[pad] = toVec(padPosition(part, part.pads[connectivity.items[pad].padIndex]));
+            }
         }
-        // Grow one tree: always add the island nearest to what is joined so far.
-        std::vector<int> joined = *open.front();
+        // Grow one tree: always add the island nearest to what is joined so far. Only the pads joined last can bring
+        // another nearer.
+        std::vector<int> fresh = *open.front().pads;
         open.erase(open.begin());
         while (!open.empty()) {
-            double best = 1e300;
-            std::size_t bestIsland = 0;
-            int bestFrom = 0;
-            int bestTo = 0;
-            for (std::size_t o = 0; o < open.size(); ++o) {
-                for (int from : joined) {
-                    for (int to : *open[o]) {
-                        const Vec2 a = toVec(padPosition(board.footprints[connectivity.items[from].index],
-                            board.footprints[connectivity.items[from].index].pads[connectivity.items[from].padIndex]));
-                        const Vec2 b = toVec(padPosition(board.footprints[connectivity.items[to].index],
-                            board.footprints[connectivity.items[to].index].pads[connectivity.items[to].padIndex]));
+            for (Open& one : open) {
+                for (int from : fresh) {
+                    const Vec2 a = place.at(from);
+                    for (int to : *one.pads) {
+                        const Vec2 b = place.at(to);
                         const double d = std::hypot(a.x - b.x, a.y - b.y);
-                        if (d < best) {
-                            best = d;
-                            bestIsland = o;
-                            bestFrom = from;
-                            bestTo = to;
-                        }
+                        if (d < one.best) one.best = d, one.from = from, one.to = to;
                     }
                 }
             }
+            const auto nearest = std::min_element(open.begin(), open.end(), [](const Open& a, const Open& b) { return a.best < b.best; });
+            const int bestFrom = nearest->from, bestTo = nearest->to;
             const CopperItem& from = connectivity.items[bestFrom];
             const CopperItem& to = connectivity.items[bestTo];
             Airwire wire;
@@ -456,8 +459,8 @@ std::vector<Airwire> findAirwires(const Board& board) {
             wire.from = padPosition(board.footprints[from.index], board.footprints[from.index].pads[from.padIndex]);
             wire.to = padPosition(board.footprints[to.index], board.footprints[to.index].pads[to.padIndex]);
             airwires.push_back(wire);
-            joined.insert(joined.end(), open[bestIsland]->begin(), open[bestIsland]->end());
-            open.erase(open.begin() + static_cast<std::ptrdiff_t>(bestIsland));
+            fresh = *nearest->pads;
+            open.erase(nearest);
         }
     }
     return airwires;

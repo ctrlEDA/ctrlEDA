@@ -644,3 +644,53 @@ TEST_CASE("A pour keeps its own clearance, overlapping pours go by priority, and
     CHECK(covers(kept.zones[0], {rule + fromMm(0.3), fromMm(10)}));
     CHECK(!covers(kept.zones[0], {rule / 2, fromMm(10)}));
 }
+
+TEST_CASE("Only the pours of the layers asked for are poured again") {
+    Board board = poured();
+    Zone back = board.zones.front();
+    back.layer = board.copperLayers - 1;
+    board.zones.push_back(back);
+    fillZones(board, true);
+    const auto front = board.zones[0].filled, behind = board.zones[1].filled;
+    REQUIRE_FALSE(front.empty());
+    REQUIRE_FALSE(behind.empty());
+    // A track of another net on both sides: only the back is poured around it.
+    const int other = static_cast<int>(board.nets.size());
+    board.nets.push_back({"OTHER"});
+    for (int layer : {0, board.copperLayers - 1}) board.tracks.push_back({other, layer, {fromMm(3), fromMm(14)}, {fromMm(17), fromMm(14)}, fromMm(0.3)});
+    const std::set<int> only{board.copperLayers - 1};
+    fillZones(board, true, &only);
+    CHECK(board.zones[0].filled == front);
+    CHECK(board.zones[1].filled != behind);
+    const auto again = board.zones[1].filled;
+    fillZones(board, true);
+    CHECK(board.zones[0].filled != front);
+    CHECK(board.zones[1].filled == again);
+    requireClean(board);
+}
+
+TEST_CASE("A pour keeps its distance all around tracks, points and pads with round corners") {
+    Board board = poured();
+    const int other = static_cast<int>(board.nets.size());
+    board.nets.push_back({"OTHER"});
+    // In all directions, some crossing, and one that is only a point.
+    const double pi = 3.14159265358979323846;
+    for (int k = 0; k < 7; ++k) {
+        const double angle = k * pi / 7 + 0.1;
+        board.tracks.push_back({other, 0, {fromMm(12 - 4 * std::cos(angle)), fromMm(12 - 4 * std::sin(angle))}, {fromMm(12 + 4 * std::cos(angle)), fromMm(12 + 4 * std::sin(angle))}, fromMm(0.1 + 0.05 * k)});
+    }
+    board.tracks.push_back({other, 0, {fromMm(4), fromMm(15)}, {fromMm(4), fromMm(15)}, fromMm(1)});
+    fillZones(board);
+    REQUIRE_FALSE(board.zones[0].fill.empty());
+    double nearest = 1e300;
+    for (const Track& track : board.tracks) {
+        const Shape copper = Shape::capsule(toVec(track.a), toVec(track.b), static_cast<double>(track.width) / 2);
+        for (const auto& [a, b] : board.zones[0].fill) {
+            nearest = std::min(nearest, distance(copper, Shape::capsule(toVec(a), toVec(b), static_cast<double>(board.zones[0].minWidth) / 2)));
+        }
+    }
+    const double asked = static_cast<double>(std::max(board.zones[0].clearance, board.rules.clearance));
+    CHECK(nearest >= asked);
+    CHECK(nearest < asked + 20'000);
+    requireClean(board);
+}

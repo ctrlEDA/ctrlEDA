@@ -1,5 +1,7 @@
 #pragma once
 
+#include <set>
+
 #include "ctrleda/core/Board.h"
 #include "ctrleda/core/Copper.h"
 
@@ -16,7 +18,8 @@ namespace ctrleda::core {
 //   - has no piece that is not joined to a pad, track or via of its net,
 //     unless `keepLoosePieces` is set (the autorouter uses that to see where
 //     copper could be before it joins pads to it).
-void fillZones(Board& board, bool keepLoosePieces = false);
+// `layers`: only the pours on these; what is poured on the others stays as it is.
+void fillZones(Board& board, bool keepLoosePieces = false, const std::set<int>* layers = nullptr);
 
 // Removes the fill of every zone; the zones themselves stay.
 void clearZoneFills(Board& board);
