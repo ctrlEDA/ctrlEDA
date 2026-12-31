@@ -49,7 +49,8 @@ struct Options {
     // whole board gets no better by it (measured on ten boards): it is always done where a
     // finished net is laid once more (optimizePasses) and only the better way is kept, and everywhere when this is on.
     bool directions = false;
-    // Nets that found no way are looked for once more on a grid of half and then a quarter of the spacing.
+    // Nets that found no way are looked for once more on a grid of half and then a quarter of the spacing; tracks the first
+    // run laid may be moved for them. The board stays as it was when that leaves no fewer connections open.
     bool refine = true;
 };
 

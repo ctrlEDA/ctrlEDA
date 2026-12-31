@@ -84,6 +84,8 @@ The schematic is part of the board file, so one file holds the whole design and 
 - **A net that cannot be completed** gets the connections there is room for. A pad with no way out between the copper around it is
   found at once and left out, so it does not cost the rest of its net; it is named in the result.
 - Short tracks into the pours give way to a signal that finds no other path, and are joined again afterwards.
+- **The last connections** are forced through one at a time: the pieces of other tracks in the way are taken out and laid around, and
+  the board goes back when more is open than before. The tries run on several cores; the result does not depend on how many there are.
 - Tracks drawn by hand stay and are continued. A connection that could not be made comes back with the reason.
 
 ## 6. Schematic
