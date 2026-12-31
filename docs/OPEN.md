@@ -2,7 +2,7 @@
 
 One list of what is missing, limited or unverified in ctrlEDA. Every item has a mark (such as `R-07`) so it can be referred to. Size:
 **S** small (hours), **M** medium (a day or two), **L** large (several days). A finished item is deleted here and written into
-[CHANGELOG.md](../CHANGELOG.md). As of 30 December 2026.
+[CHANGELOG.md](../CHANGELOG.md). As of 31 December 2026.
 
 ## Libraries
 
@@ -23,7 +23,7 @@ One list of what is missing, limited or unverified in ctrlEDA. Every item has a 
 | Mark | Size | What |
 | --- | --- | --- |
 | R-06 | L | Controlled impedance: check against a field solver and a manufacturer's calculator. |
-| R-07 | M | Autorouter: speed. Dense boards of 205 to 372 connections take one to five minutes on a computer with two cores (0 or 1 connection stays open). On ctrl32 eval S3 (43 × 23 mm, 96 parts) 47 of 278 stay open; at least 38 cannot be made at all, the parts stand too close to the pins. |
+| R-07 | M | Autorouter: speed. Dense boards of 205 to 372 connections take a quarter of a minute to three minutes on a computer with two cores (0 to 2 connections stay open). On ctrl32 eval S3 (43 × 23 mm, 96 parts) 45 to 47 of 278 stay open; at least 38 cannot be made at all, the parts stand too close to the pins. |
 | R-14 | S | Try the external router with FreeRouting itself; so far tested with a stand-in script. |
 | C-04 | S | Manufacturer profiles: Elecrow and Eurocircuits give no copper-to-edge distance, the values are careful guesses; thicker copper of the other manufacturers. |
 

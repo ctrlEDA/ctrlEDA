@@ -11,6 +11,7 @@
 #include <functional>
 #include <map>
 #include <numeric>
+#include <set>
 
 #include "ctrleda/core/Copper.h"
 #include "ctrleda/core/CustomRules.h"
@@ -50,8 +51,8 @@ Path64 pathOf(const std::vector<Point>& polygon) {
 // Shapes grown by distances, put together by distance so that each distance is grown in one go.
 struct Grower {
     struct Group {
-        Paths64 open;    // lines and points, grown with round ends
-        Paths64 closed;  // outlines, grown with round corners
+        std::vector<std::vector<Vec2>> convex;   // points, lines and rectangles, counter-clockwise
+        Paths64 closed;                          // other outlines, grown with round corners
     };
     std::map<int64_t, Group> groups;  // by the distance grown, in nm
 
@@ -59,15 +60,18 @@ struct Grower {
     void add(const Shape& shape, double grow) {
         if (shape.kind == Shape::Kind::Capsule) {
             Group& group = groups[std::llround(shape.r + grow + kMargin)];
-            Path64 line{at(shape.a)};
-            if (std::hypot(shape.b.x - shape.a.x, shape.b.y - shape.a.y) > 1) line.push_back(at(shape.b));
-            group.open.push_back(line);
+            group.convex.push_back({shape.a});
+            if (std::hypot(shape.b.x - shape.a.x, shape.b.y - shape.a.y) > 1) group.convex.back().push_back(shape.b);
         } else if (shape.kind == Shape::Kind::Rect) {
             // A rectangle with round corners is the rectangle inside them grown by their radius.
             const double r = std::min({shape.r, (shape.b.x - shape.a.x) / 2, (shape.b.y - shape.a.y) / 2});
             const Vec2 low{shape.a.x + r, shape.a.y + r}, high{shape.b.x - r, shape.b.y - r};
             Group& group = groups[std::llround(r + grow + kMargin)];
-            group.closed.push_back({at(low), at({high.x, low.y}), at(high), at({low.x, high.y})});
+            std::vector<Vec2>& corners = group.convex.emplace_back();
+            for (const Vec2 corner : {low, Vec2{high.x, low.y}, high, Vec2{low.x, high.y}}) {
+                if (corners.empty() || std::hypot(corner.x - corners.back().x, corner.y - corners.back().y) > 1) corners.push_back(corner);
+            }
+            if (corners.size() > 1 && std::hypot(corners.front().x - corners.back().x, corners.front().y - corners.back().y) <= 1) corners.pop_back();
         } else if (shape.points.size() >= 3) {
             Group& group = groups[std::llround(grow + kMargin)];
             Path64 path;
@@ -83,12 +87,43 @@ struct Grower {
         if (Clipper2Lib::Area(path) < 0) std::reverse(path.begin(), path.end());
         groups[std::llround(grow + kMargin)].closed.push_back(path);
     }
+    // A point, a line or a convex outline grown by `r` is the outline moved out with an arc around each corner. It is
+    // written down here; Clipper would put all of them together first, which for the tracks of a board takes as long as
+    // cutting them out of the pour does, and that puts them together anyway.
+    static Path64 grownConvex(const std::vector<Vec2>& corners, double r) {
+        // The arcs stand off the true ones by kArc at the most, as Clipper's.
+        const double turn = 2 * std::acos(1 - std::min(kArc, r / 4) / r);
+        const std::size_t n = corners.size();
+        Path64 out;
+        const auto direction = [&](std::size_t from) {
+            const Vec2 a = corners[from % n], b = corners[(from + 1) % n];
+            return std::atan2(b.y - a.y, b.x - a.x);
+        };
+        constexpr double kPi = 3.14159265358979323846;
+        for (std::size_t i = 0; i < n; ++i) {
+            const double start = n == 1 ? 0 : direction(i + n - 1) - kPi / 2;
+            double sweep = n == 1 ? 2 * kPi : direction(i) - kPi / 2 - start;
+            while (sweep < 0) sweep += 2 * kPi;
+            while (sweep > 2 * kPi) sweep -= 2 * kPi;
+            const int steps = std::max(1, static_cast<int>(std::ceil(sweep / turn)));
+            for (int k = 0; k < steps + (n == 1 ? 0 : 1); ++k) {
+                const double angle = start + sweep * k / steps;
+                const Point64 p = at({corners[i].x + r * std::cos(angle), corners[i].y + r * std::sin(angle)});
+                if (out.empty() || out.back() != p) out.push_back(p);
+            }
+        }
+        return out;
+    }
+    // Everything grown. The pieces may lie over each other: to be used with FillRule::NonZero.
     Paths64 result() const {
         Paths64 all;
         for (const auto& [delta, group] : groups) {
+            for (const std::vector<Vec2>& corners : group.convex) {
+                if (delta > 0) all.push_back(grownConvex(corners, static_cast<double>(delta)));
+            }
+            if (group.closed.empty()) continue;
             Clipper2Lib::ClipperOffset offset(2.0, kArc);
-            if (!group.open.empty()) offset.AddPaths(group.open, Clipper2Lib::JoinType::Round, Clipper2Lib::EndType::Round);
-            if (!group.closed.empty()) offset.AddPaths(group.closed, Clipper2Lib::JoinType::Round, Clipper2Lib::EndType::Polygon);
+            offset.AddPaths(group.closed, Clipper2Lib::JoinType::Round, Clipper2Lib::EndType::Polygon);
             Paths64 grown;
             offset.Execute(static_cast<double>(delta), grown);
             all.insert(all.end(), grown.begin(), grown.end());
@@ -299,8 +334,10 @@ void fillZone(Board& board, std::size_t index, bool keepLoosePieces, const std::
                     whole.add(item.shape, 0);
                 }
             }
-            Paths64 enclosed = whole.result();
-            enclosed.insert(enclosed.end(), kept.begin(), kept.end());
+            // Put together first: a piece of a track may lie in an opening its whole track runs through.
+            Paths64 enclosed = Clipper2Lib::Union(whole.result(), Clipper2Lib::FillRule::NonZero);
+            const Paths64 around = Clipper2Lib::Union(kept, Clipper2Lib::FillRule::NonZero);
+            enclosed.insert(enclosed.end(), around.begin(), around.end());
             std::vector<Clipper2Lib::Rect64> boxes;
             for (const Path64& ring : enclosed) boxes.push_back(Clipper2Lib::GetBounds(ring));
             std::erase_if(cut, [&](const Path64& opening) {
@@ -428,8 +465,10 @@ void clearZoneFills(Board& board) {
     }
 }
 
-void fillZones(Board& board, bool keepLoosePieces) {
-    clearZoneFills(board);
+void fillZones(Board& board, bool keepLoosePieces, const std::set<int>* layers) {
+    for (Zone& zone : board.zones) {
+        if (!layers || layers->count(zone.layer)) zone.fill.clear(), zone.filled.clear();
+    }
     std::vector<Paths64> poured(board.zones.size());
     // The higher priority first; equal ones in the order of the list.
     std::vector<std::size_t> order(board.zones.size());
@@ -439,7 +478,9 @@ void fillZones(Board& board, bool keepLoosePieces) {
     // Zones not poured yet count as nothing for one (their fill is cleared): only those before it in the order. Pours
     // of different layers have nothing to do with each other, so each layer is a piece of work of its own.
     std::map<int, std::vector<std::size_t>> byLayer;
-    for (std::size_t i : order) byLayer[board.zones[i].layer].push_back(i);
+    for (std::size_t i : order) {
+        if (!layers || layers->count(board.zones[i].layer)) byLayer[board.zones[i].layer].push_back(i);
+    }
     std::vector<const std::vector<std::size_t>*> work;
     for (const auto& [layer, zones] : byLayer) work.push_back(&zones);
     std::atomic<std::size_t> next{0};

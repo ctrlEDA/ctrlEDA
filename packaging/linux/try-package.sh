@@ -1,15 +1,28 @@
 #!/bin/sh
 # Installs the package in /packages on a clean system (a container), starts both programs and removes it again.
 set -eu
+# The mirrors of the systems fail now and then, and while they are renewed a list names packages that are gone: the lists
+# are fetched anew and it is tried again. What is wrong with our package fails each time.
+insist() {
+  for wait in 20 60 120 0; do
+    if "$@" >/tmp/log 2>&1; then return 0; fi
+    if [ "$wait" -gt 0 ]; then echo "Not installed, once more in $wait s"; sleep "$wait"; $renew >/dev/null 2>&1 || true; fi
+  done
+  tail -40 /tmp/log
+  return 1
+}
 if command -v apt-get >/dev/null; then
-  apt-get update -q >/dev/null
-  apt-get install -y -q --no-install-recommends /packages/*.deb >/tmp/log 2>&1 || { tail -40 /tmp/log; exit 1; }
+  renew="apt-get update -q"
+  $renew >/dev/null 2>&1 || true
+  insist apt-get install -y -q --no-install-recommends /packages/*.deb
   take_away="apt-get remove -y -q ctrleda"
 elif command -v dnf >/dev/null; then
-  dnf install -y -q /packages/*.rpm >/tmp/log 2>&1 || { tail -40 /tmp/log; exit 1; }
+  renew="dnf makecache -q --refresh"
+  insist dnf install -y -q /packages/*.rpm
   take_away="dnf remove -y -q ctrleda"
 else
-  zypper --non-interactive install --allow-unsigned-rpm /packages/*.rpm >/tmp/log 2>&1 || { tail -40 /tmp/log; exit 1; }
+  renew="zypper --non-interactive refresh --force"
+  insist zypper --non-interactive install --allow-unsigned-rpm /packages/*.rpm
   take_away="zypper --non-interactive remove ctrleda"
 fi
 cd /tmp

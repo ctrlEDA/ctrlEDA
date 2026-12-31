@@ -52,12 +52,16 @@ constexpr int kNegotiatePatience = 8;   // rounds without fewer nets overlapping
 constexpr float kNegotiateMax = 2000.0f;
 constexpr float kReservePenalty = 6.0f;  // a step through the way out of another net's pad between close neighbours
 constexpr double kReserveLength = 0.8e6;  // that way out reaches this far from the end of the pad, nm
-constexpr int kImproveTries = 4;   // improve: tries for each open net without fewer open before it ends
-constexpr int kImproveMost = 40;   // and so many at most
+constexpr int kImproveTries = 8;   // improve: tries for each open net without fewer open before it ends
+constexpr int kImproveMost = 80;   // and so many at most
 constexpr int kTogether = 4;       // tries that start from one board
 constexpr float kTurn45 = 0.3f;
 constexpr float kTurn90 = 1.0f;
+constexpr std::size_t kPoursKept = 3;   // pours of each layer kept (Router::pour)
 constexpr double kSlack = 2.0;
+constexpr int kBlock = 4;              // cells across a block of the survey (Router::surveyFrom)
+constexpr float kSurveySlack = 4.0f;   // steps the survey may be off by
+constexpr float kSurveyFrom = 40;      // steps to go from which a survey is worth its while
 constexpr double kWindowMargin = 8e6;   // routeNet: room around the pads of a net in its first try, nm  // nanometres kept beyond every rule, against rounding
 
 const int kDx[8] = {1, 1, 0, -1, -1, -1, 0, 1};
@@ -1043,6 +1047,7 @@ private:
 
     // Fills the grids with everything the tracks and vias of `net` must keep away from.
     void buildGrids(int net) {
+        m_blocksFor = -1;
         m_net = net;
         const double g = static_cast<double>(m_grid);
         // A net whose class asks for an impedance is as wide on each layer as that takes there.
@@ -1354,7 +1359,12 @@ private:
                 if (inTheWay(i)) return false;
             }
         }
+        // Most of an outline is far from a short track: told by the boxes, without measuring.
+        const auto far = [&](Vec2 p, Vec2 q, double gap) {
+            return std::min(p.x, q.x) > highX + gap || std::max(p.x, q.x) < lowX - gap || std::min(p.y, q.y) > highY + gap || std::max(p.y, q.y) < lowY - gap;
+        };
         for (const Shape& hole : m_holes) {
+            if (far(hole.min(), hole.max(), static_cast<double>(m_board.rules.holeClearance) + kSlack)) continue;
             if (core::distance(stub, hole) < static_cast<double>(m_board.rules.holeClearance) + kSlack) {
                 return false;
             }
@@ -1363,9 +1373,13 @@ private:
         // a cell may cross one that lies between them.
         const auto crosses = [&](const std::vector<Point>& outline, double gap) {
             if (outline.size() < 3) return false;
+            const auto [left, right] = std::minmax_element(outline.begin(), outline.end(), [](Point p, Point q) { return p.x < q.x; });
+            const auto [top, bottom] = std::minmax_element(outline.begin(), outline.end(), [](Point p, Point q) { return p.y < q.y; });
+            if (far({static_cast<double>(left->x), static_cast<double>(top->y)}, {static_cast<double>(right->x), static_cast<double>(bottom->y)}, gap + kSlack)) return false;
             if (core::insidePolygon(a, outline) || core::insidePolygon(b, outline)) return true;
             for (std::size_t i = 0; i < outline.size(); ++i) {
-                if (core::segmentDistance(a, b, core::toVec(outline[i]), core::toVec(outline[(i + 1) % outline.size()])) < gap + half + kSlack) return true;
+                const Vec2 from = core::toVec(outline[i]), to = core::toVec(outline[(i + 1) % outline.size()]);
+                if (!far(from, to, gap + kSlack) && core::segmentDistance(a, b, from, to) < gap + half + kSlack) return true;
             }
             return false;
         };
@@ -1378,8 +1392,9 @@ private:
         if (m_board.outline.size() >= 3) {
             const double edge = static_cast<double>(m_board.rules.edgeClearance);
             for (std::size_t i = 0; i < m_board.outline.size(); ++i) {
-                const Shape side = Shape::capsule(core::toVec(m_board.outline[i]),
-                    core::toVec(m_board.outline[(i + 1) % m_board.outline.size()]), 0);
+                const Vec2 from = core::toVec(m_board.outline[i]), to = core::toVec(m_board.outline[(i + 1) % m_board.outline.size()]);
+                if (far(from, to, edge + kSlack)) continue;
+                const Shape side = Shape::capsule(from, to, 0);
                 if (core::distance(stub, side) < edge + kSlack) {
                     return false;
                 }
@@ -1562,6 +1577,151 @@ private:
     std::vector<std::uint32_t> m_closeStamp;   // closedIn: which nodes it saw
     std::uint32_t m_closeGeneration = 0;
 
+    // ---- the survey: the board seen from afar -------------------------------------------------------------------
+
+    // Before a search the board is looked at in blocks of kBlock by kBlock cells: which of them can be passed, how dear
+    // a step in them is at least (another net's pour, the copper of others, a layer that is to be avoided) and what the
+    // way from each block to the targets then costs. A search that knows only the distance spreads over all of the board
+    // as soon as the way is dearer than its length; with the survey it goes where the way will be.
+    struct Block {
+        float step = std::numeric_limits<float>::infinity();   // the cheapest cell in it, infinite = closed
+        bool right = false, down = false;                      // can the next block that way be entered
+        bool corner = false, corner2 = false;                  // and the one down right, down left
+    };
+    std::vector<Block> m_blocks;          // by layer
+    std::vector<char> m_blockVia;         // 0 no via in the block, 1 one that lifts other nets, 2 a free one
+    std::vector<float> m_surveyed;        // by layer and block: what is left to the targets
+    std::vector<int> m_surveyTouched;
+    float m_surveyFront = 0;              // blocks not looked at are at least this far
+    int m_blocksAcross = 0, m_blocksDown = 0;
+    int m_blocksFor = -1;                 // the level of copper the blocks were made for, -1 = the grids are new
+
+    void makeBlocks(std::uint8_t allowed) {
+        if (m_blocksFor == allowed) return;
+        m_blocksFor = allowed;
+        m_blocksAcross = (m_width + kBlock - 1) / kBlock, m_blocksDown = (m_height + kBlock - 1) / kBlock;
+        const std::size_t blocks = static_cast<std::size_t>(m_blocksAcross) * m_blocksDown;
+        m_blocks.assign(blocks * m_layers, {});
+        m_blockVia.assign(blocks, 0);
+        const int x0 = windowed() ? m_winX0 : 0, x1 = windowed() ? m_winX1 : m_width - 1, y0 = windowed() ? m_winY0 : 0, y1 = windowed() ? m_winY1 : m_height - 1;
+        for (int y = y0; y <= y1; ++y) {
+            for (int x = x0; x <= x1; ++x) {
+                const int cell = y * m_width + x;
+                char& via = m_blockVia[static_cast<std::size_t>(y / kBlock * m_blocksAcross + x / kBlock)];
+                if (!m_spans.empty()) via = 2;
+                else if (m_via[cell] <= allowed) via = std::max(via, static_cast<char>(m_via[cell] == kSoft ? 1 : 2));
+            }
+        }
+        for (int layer = 0; layer < m_layers; ++layer) {
+            const std::uint8_t* track = m_track.data() + static_cast<std::size_t>(layer) * m_cells;
+            Block* of = m_blocks.data() + static_cast<std::size_t>(layer) * blocks;
+            const auto open = [&](int x, int y) { return x >= x0 && y >= y0 && x <= x1 && y <= y1 && track[y * m_width + x] <= allowed; };
+            for (int y = y0; y <= y1; ++y) {
+                for (int x = x0; x <= x1; ++x) {
+                    const int cell = y * m_width + x;
+                    if (track[cell] > allowed) continue;
+                    const std::size_t node = static_cast<std::size_t>(layer) * m_cells + cell;
+                    Block& block = of[y / kBlock * m_blocksAcross + x / kBlock];
+                    float step = (!m_pour.empty() && m_pour[node] ? kPourLayerCost : m_layerCost[layer]) + m_history[node];
+                    if (track[cell] == kSoft) step += m_softPenalty * (1 + kFought * m_history[node]);
+                    if (!m_reserve.empty() && m_reserve[node] > 0 && m_reserve[node] != m_net) step += kReservePenalty;
+                    block.step = std::min(block.step, step);
+                    const bool lastX = x % kBlock == kBlock - 1, lastY = y % kBlock == kBlock - 1, firstX = x % kBlock == 0;
+                    if (lastX && !block.right) block.right = open(x + 1, y) || (y % kBlock > 0 && open(x + 1, y - 1)) || (!lastY && open(x + 1, y + 1));
+                    if (lastY && !block.down) block.down = open(x, y + 1) || (!firstX && open(x - 1, y + 1)) || (!lastX && open(x + 1, y + 1));
+                    if (lastY && lastX) block.corner = open(x + 1, y + 1);
+                    if (lastY && firstX) block.corner2 = open(x - 1, y + 1);
+                }
+            }
+        }
+    }
+
+    // The cost from every block to the nearest target, until the sources nearest to them are reached.
+    void surveyFrom(const std::vector<Seed>& targets, const std::vector<Seed>& sources, std::uint8_t allowed, float viaCost) {
+        makeBlocks(allowed);
+        const int blocks = m_blocksAcross * m_blocksDown;
+        constexpr float kFar = std::numeric_limits<float>::infinity();
+        if (m_surveyed.size() != m_blocks.size()) m_surveyed.assign(m_blocks.size(), kFar), m_surveyTouched.clear();
+        for (int at : m_surveyTouched) m_surveyed[static_cast<std::size_t>(at)] = kFar;
+        m_surveyTouched.clear();
+        using Entry = std::pair<float, int>;
+        std::priority_queue<Entry, std::vector<Entry>, std::greater<>> open;
+        const auto blockOf = [&](int node) {
+            const int cell = node % m_cells;
+            return node / m_cells * blocks + cell / m_width / kBlock * m_blocksAcross + cell % m_width / kBlock;
+        };
+        const auto reach = [&](int at, float cost) {
+            float& known = m_surveyed[static_cast<std::size_t>(at)];
+            if (cost >= known) return;
+            if (known == kFar) m_surveyTouched.push_back(at);
+            known = cost;
+            open.emplace(cost, at);
+        };
+        for (const Seed& seed : targets) reach(blockOf(seed.node), seed.cost);
+        std::set<int> wanted;
+        for (const Seed& seed : sources) wanted.insert(blockOf(seed.node));
+        m_surveyFront = 0;
+        float enough = kFar;
+        while (!open.empty()) {
+            const auto [cost, at] = open.top();
+            open.pop();
+            if (cost > m_surveyed[static_cast<std::size_t>(at)]) continue;
+            m_surveyFront = cost;
+            // A little further than the first source: the way starts there or at one that is hardly dearer.
+            if (cost > enough) break;
+            if (enough == kFar && wanted.count(at)) enough = 1.1f * cost + 4 * kBlock;
+            const int layer = at / blocks, block = at % blocks, x = block % m_blocksAcross, y = block / m_blocksAcross;
+            const Block* of = m_blocks.data() + static_cast<std::size_t>(layer) * blocks;
+            const float here = of[block].step;
+            if (m_layerUse[layer] != core::LayerUse::Plane && here < kFar) {
+                for (int d = 0; d < 8; ++d) {
+                    const int nx = x + kDx[d], ny = y + kDy[d];
+                    if (nx < 0 || ny < 0 || nx >= m_blocksAcross || ny >= m_blocksDown) continue;
+                    const int next = ny * m_blocksAcross + nx;
+                    const Block& there = of[next];
+                    if (there.step == kFar) continue;
+                    const auto across = [&](int bx, int by) { return of[by * m_blocksAcross + bx].right; };
+                    const auto along = [&](int bx, int by) { return of[by * m_blocksAcross + bx].down; };
+                    const int lowX = std::min(x, nx), lowY = std::min(y, ny);
+                    bool way = false;
+                    if (kDy[d] == 0) way = across(lowX, y);
+                    else if (kDx[d] == 0) way = along(x, lowY);
+                    else {
+                        way = (across(lowX, y) && along(nx, lowY)) || (along(x, lowY) && across(lowX, ny));
+                        way = way || (kDx[d] == kDy[d] ? of[lowY * m_blocksAcross + lowX].corner : of[lowY * m_blocksAcross + lowX + 1].corner2);
+                    }
+                    if (!way) continue;
+                    float step = ((d & 1) ? 1.41421356f : 1.0f) * kBlock * (here + there.step) / 2;
+                    if (m_layerUse[layer] == core::LayerUse::Horizontal && kDy[d] != 0) step *= kDx[d] != 0 ? kAslant : kAcross;
+                    else if (m_layerUse[layer] == core::LayerUse::Vertical && kDx[d] != 0) step *= kDy[d] != 0 ? kAslant : kAcross;
+                    reach(layer * blocks + next, cost + step);
+                }
+            }
+            if (m_layers > 1 && m_blockVia[static_cast<std::size_t>(block)] > 0) {
+                const float step = viaCost + (m_blockVia[static_cast<std::size_t>(block)] == 1 ? std::max(kSoftPenalty, m_softPenalty) : 0.0f);
+                for (int other = 0; other < m_layers; ++other) {
+                    if (other != layer && m_blocks[static_cast<std::size_t>(other) * blocks + block].step < kFar) reach(other * blocks + block, cost + step);
+                }
+            }
+        }
+    }
+
+    // What the survey says is left from a node: by the block next to it that is the best way on.
+    float surveyed(int node) const {
+        const int blocks = m_blocksAcross * m_blocksDown, layer = node / m_cells, cell = node % m_cells;
+        const int x = cell % m_width, y = cell / m_width, bx = x / kBlock, by = y / kBlock;
+        float best = std::numeric_limits<float>::infinity();
+        const float mine = std::min(m_blocks[static_cast<std::size_t>(layer) * blocks + by * m_blocksAcross + bx].step, kPourLayerCost);
+        for (int ny = std::max(0, by - 1); ny <= std::min(m_blocksDown - 1, by + 1); ++ny) {
+            for (int nx = std::max(0, bx - 1); nx <= std::min(m_blocksAcross - 1, bx + 1); ++nx) {
+                const float there = std::min(m_surveyFront, m_surveyed[static_cast<std::size_t>(layer * blocks + ny * m_blocksAcross + nx)]);
+                const float dx = std::abs(static_cast<float>(x) + 0.5f - (static_cast<float>(nx) + 0.5f) * kBlock), dy = std::abs(static_cast<float>(y) + 0.5f - (static_cast<float>(ny) + 0.5f) * kBlock);
+                best = std::min(best, there + mine * (std::max(dx, dy) + 0.41421356f * std::min(dx, dy)));
+            }
+        }
+        return std::max(0.0f, best - kSurveySlack * mine);
+    }
+
     // Cheapest path from any source to any target, as nodes from source to target.
     std::vector<int> search(const std::vector<Seed>& sources, const std::vector<Seed>& targets, bool soft) {
         const std::uint8_t allowed = soft ? kSoft : kFree;
@@ -1582,49 +1742,39 @@ private:
 
         // The arrays are as large as the board and a search usually touches a small part of them: a node
         // is made new the first time a search touches it, not all of them before every search.
-        if (m_stamp.size() != states) {
-            m_stamp.assign(states, 0);
-            m_nodeStamp.assign(nodes, 0);
-            m_cheapest.resize(nodes);
-            m_cost.resize(states);
-            m_parent.resize(states);
-            m_direction.resize(states);
-            m_targetCost.resize(nodes);
-            m_finished.resize(nodes);
+        if (m_states.size() != states || m_nodes.size() != nodes) {
+            m_states.assign(states, {});
+            m_nodes.assign(nodes, {});
             m_generation = 0;
         }
         if (++m_generation == 0) {
-            std::fill(m_stamp.begin(), m_stamp.end(), 0u);
-            std::fill(m_nodeStamp.begin(), m_nodeStamp.end(), 0u);
+            std::fill(m_states.begin(), m_states.end(), SearchState{});
+            std::fill(m_nodes.begin(), m_nodes.end(), SearchNode{});
             m_generation = 1;
         }
-        const auto touchNode = [&](int node) {
-            if (m_nodeStamp[node] == m_generation) return;
-            m_nodeStamp[node] = m_generation;
-            m_cheapest[node] = std::numeric_limits<float>::infinity();
-            m_targetCost[node] = -1.0f;
-            m_finished[node] = 0;
+        const auto nodeAt = [&](int node) -> SearchNode& {
+            SearchNode& at = m_nodes[static_cast<std::size_t>(node)];
+            if (at.stamp != m_generation) at = {m_generation, std::numeric_limits<float>::infinity(), -1.0f, -1.0f, false};
+            return at;
         };
-        const auto touch = [&](int state) {
-            if (m_stamp[state] == m_generation) return;
-            m_stamp[state] = m_generation;
-            m_cost[state] = std::numeric_limits<float>::infinity();
-            m_parent[state] = -1;
-            m_direction[state] = -1;
-            touchNode(state / ways);
+        const auto stateAt = [&](int state) -> SearchState& {
+            SearchState& at = m_states[static_cast<std::size_t>(state)];
+            if (at.stamp != m_generation) at = {m_generation, std::numeric_limits<float>::infinity(), -1, -1};
+            return at;
         };
 
         int minX = m_width, minY = m_height, maxX = -1, maxY = -1;
+        std::vector<char> targetOn(static_cast<std::size_t>(m_layers), 0);
         for (const Seed& seed : targets) {
-            touchNode(seed.node);
-            m_targetCost[seed.node] = seed.cost;
+            nodeAt(seed.node).targetCost = seed.cost;
+            targetOn[static_cast<std::size_t>(seed.node / m_cells)] = 1;
             const int cell = seed.node % m_cells;
             minX = std::min(minX, cell % m_width);
             maxX = std::max(maxX, cell % m_width);
             minY = std::min(minY, cell / m_width);
             maxY = std::max(maxY, cell / m_width);
         }
-        const auto estimate = [&](int cell) {
+        const auto apart = [&](int cell) {
             const int x = cell % m_width;
             const int y = cell / m_width;
             const int dx = std::max({minX - x, 0, x - maxX});
@@ -1632,18 +1782,34 @@ private:
             return static_cast<float>(std::max(dx, dy)) + 0.41421356f * static_cast<float>(std::min(dx, dy));
         };
 
+        // What is left at least: on a layer without a pad to reach a via has to come, and on one that is dear to run on
+        // either the whole way is dear or a via leads to a cheaper one.
+        const float cheapestLayer = *std::min_element(m_layerCost.begin(), m_layerCost.end());
+        const auto estimate = [&](int node) {
+            const std::size_t layer = static_cast<std::size_t>(node / m_cells);
+            const float steps = apart(node % m_cells), elsewhere = viaCost + cheapestLayer * steps;
+            return targetOn[layer] ? std::min(m_layerCost[layer] * steps, elsewhere) : elsewhere;
+        };
+
         using Entry = std::pair<float, int>;
-        std::priority_queue<Entry, std::vector<Entry>, std::greater<>> open;
         float nearest = std::numeric_limits<float>::infinity();
+        for (const Seed& seed : sources) nearest = std::min(nearest, seed.cost + apart(seed.node % m_cells));
+        const bool survey = nearest >= kSurveyFrom;
+        if (survey) surveyFrom(targets, sources, allowed, viaCost);
+        const auto left = [&](int node) {
+            SearchNode& at = nodeAt(node);
+            if (at.left < 0) at.left = survey ? std::max(estimate(node), surveyed(node)) : estimate(node);
+            return at.left;
+        };
+        std::priority_queue<Entry, std::vector<Entry>, std::greater<>> open;
         for (const Seed& seed : sources) {
             const int state = stateOf(seed.node, -1);
-            touch(state);
-            if (seed.cost < m_cost[state]) {
-                m_cost[state] = seed.cost;
-                m_cheapest[seed.node] = std::min(m_cheapest[seed.node], seed.cost);
-                open.emplace(seed.cost + estimate(seed.node % m_cells), state);
+            if (SearchState& at = stateAt(state); seed.cost < at.cost) {
+                at.cost = seed.cost;
+                SearchNode& there = nodeAt(seed.node);
+                there.cheapest = std::min(there.cheapest, seed.cost);
+                open.emplace(seed.cost + left(seed.node), state);
             }
-            nearest = std::min(nearest, seed.cost + estimate(seed.node % m_cells));
         }
         // The longest way a bounded search still takes: three times the straight one and 25 mm more,
         // with room for some vias.
@@ -1654,13 +1820,15 @@ private:
         // the start of a better one: the cheapest turns and is ahead.
         const auto reach = [&](int node, int direction, float cost, int from) {
             const int state = stateOf(node, direction);
-            touch(state);
-            if (cost >= m_cost[state] || (ways > 1 && cost >= m_cheapest[node] + kTurn90)) return;
-            m_cost[state] = cost;
-            m_cheapest[node] = std::min(m_cheapest[node], cost);
-            m_parent[state] = from;
-            m_direction[state] = static_cast<std::int8_t>(direction);
-            open.emplace(cost + estimate(node % m_cells), state);
+            SearchNode& there = nodeAt(node);
+            if (ways > 1 && cost >= there.cheapest + kTurn90) return;
+            SearchState& at = stateAt(state);
+            if (cost >= at.cost) return;
+            at.cost = cost;
+            at.parent = from;
+            at.direction = static_cast<std::int8_t>(direction);
+            there.cheapest = std::min(there.cheapest, cost);
+            open.emplace(cost + left(node), state);
         };
 
         int found = -1;
@@ -1680,20 +1848,21 @@ private:
             const int node = state / ways;
             const int cell = node % m_cells;
             const int layer = node / m_cells;
-            const float cost = m_cost[state];
-            if (priority > cost + estimate(cell) + 1e-2f) {
+            const float cost = m_states[static_cast<std::size_t>(state)].cost;
+            const int came = m_states[static_cast<std::size_t>(state)].direction;
+            if (priority > cost + left(node) + 1e-2f) {
                 continue;  // an older, worse entry for this node
             }
-            if (ways > 1 && cost >= m_cheapest[node] + kTurn90) continue;   // a cheaper way got there since
-            if (m_targetCost[node] >= 0 && !m_finished[node]) {
+            SearchNode& here = m_nodes[static_cast<std::size_t>(node)];
+            if (ways > 1 && cost >= here.cheapest + kTurn90) continue;   // a cheaper way got there since
+            if (here.targetCost >= 0 && !here.finished) {
                 // Reaching the cell is not the end: the short track from here
                 // to the pad counts too, so pads are entered the short way.
-                m_finished[node] = 1;
-                open.emplace(cost + m_targetCost[node], -1 - state);
+                here.finished = true;
+                open.emplace(cost + here.targetCost, -1 - state);
             }
             const int x = cell % m_width;
             const int y = cell / m_width;
-            const int came = m_direction[state];
             // A plane carries no tracks: a via passes it, and its own net is joined where it meets the pour.
             for (int d = m_layerUse[layer] == core::LayerUse::Plane ? 8 : 0; d < 8; ++d) {
                 const int nx = x + kDx[d];
@@ -1724,12 +1893,12 @@ private:
                 reach(next, d, cost + step, state);
             }
             // Change layer through a via - not right after one: one via takes the track to any layer it joins.
-            const bool afterVia = m_direction[state] == kByVia;
+            const bool afterVia = came == kByVia;
             // Not a second via a step or two after the last one of this very track: the two holes
             // would be drilled into each other. The way back is short, so this costs little.
             const auto viaNearBy = [&]() {
-                for (int back = state, steps = 0; steps < viaReach && m_parent[back] >= 0; ++steps) {
-                    const int before = m_parent[back];
+                for (int back = state, steps = 0; steps < viaReach && m_states[static_cast<std::size_t>(back)].parent >= 0; ++steps) {
+                    const int before = m_states[static_cast<std::size_t>(back)].parent;
                     const int there = before / ways % m_cells;
                     if (there == back / ways % m_cells && there != cell) return true;  // a layer change close by
                     back = before;
@@ -1776,7 +1945,7 @@ private:
         }
 
         std::vector<int> path;
-        for (int state = found; state >= 0; state = m_parent[state]) {
+        for (int state = found; state >= 0; state = m_states[static_cast<std::size_t>(state)].parent) {
             path.push_back(state / ways);
         }
         std::reverse(path.begin(), path.end());
@@ -2200,31 +2369,55 @@ private:
 
     // ---- poured copper -------------------------------------------------------
 
-    // Pours the copper; not again when nothing it runs around has changed since: on a board with several pours that is
-    // most of the time a small job takes.
+    // Pours the copper, on each layer only when something on it has changed since: with several pours that is most of the
+    // time a small job takes. The last few pours of a layer are kept, for tries that start from the same board.
+    struct Poured {
+        std::size_t key = 0;
+        std::vector<std::pair<std::size_t, core::Zone>> zones;
+    };
+    std::map<int, std::deque<Poured>> m_pouredLayers;
+
     void pour(bool keepLoosePieces) {
-        std::size_t key = 1469598103934665603ull;
-        const auto mix = [&](std::int64_t value) { key = (key ^ static_cast<std::size_t>(value)) * 1099511628211ull; };
-        mix(keepLoosePieces ? 1 : 2);
+        std::map<int, std::size_t> keys;
+        for (const core::Zone& zone : m_board.zones) keys.try_emplace(zone.layer, 1469598103934665603ull);
+        const auto mix = [](std::size_t& key, std::initializer_list<std::int64_t> values) {
+            for (std::int64_t value : values) key = (key ^ static_cast<std::size_t>(value)) * 1099511628211ull;
+        };
+        for (auto& [layer, key] : keys) mix(key, {keepLoosePieces ? 1 : 2});
         for (const core::Track& t : m_board.tracks) {
-            for (std::int64_t value : {t.a.x, t.a.y, t.b.x, t.b.y, t.width, t.bow, static_cast<Coord>(t.layer), static_cast<Coord>(t.net)}) mix(value);
+            const auto on = keys.find(t.layer);
+            if (on != keys.end()) mix(on->second, {t.a.x, t.a.y, t.b.x, t.b.y, t.width, t.bow, t.net});
         }
-        mix(3);
         for (const core::Via& v : m_board.vias) {
-            for (std::int64_t value : {v.position.x, v.position.y, v.diameter, v.drill, static_cast<Coord>(core::viaFirstLayer(m_board, v)),
-                                       static_cast<Coord>(core::viaLastLayer(m_board, v)), static_cast<Coord>(v.net)}) mix(value);
+            const int first = core::viaFirstLayer(m_board, v), last = core::viaLastLayer(m_board, v);
+            for (auto& [layer, key] : keys) {
+                if (layer >= first && layer <= last) mix(key, {-1, v.position.x, v.position.y, v.diameter, v.drill, v.net});
+            }
         }
-        if (m_poured && m_pouredKey == key) return;
-        core::fillZones(m_board, keepLoosePieces);
-        m_poured = true;
-        m_pouredKey = key;
+        std::set<int> anew;
+        for (const auto& [layer, key] : keys) {
+            std::deque<Poured>& kept = m_pouredLayers[layer];
+            const auto found = std::find_if(kept.begin(), kept.end(), [&, key = key](const Poured& one) { return one.key == key; });
+            if (found == kept.end()) {
+                anew.insert(layer);
+                continue;
+            }
+            for (const auto& [index, zone] : found->zones) m_board.zones[index].fill = zone.fill, m_board.zones[index].filled = zone.filled;
+        }
+        if (anew.empty()) return;
+        core::fillZones(m_board, keepLoosePieces, &anew);
+        for (int layer : anew) {
+            std::deque<Poured>& kept = m_pouredLayers[layer];
+            if (kept.size() == kPoursKept) kept.pop_back();
+            kept.push_front({keys[layer], {}});
+            for (std::size_t i = 0; i < m_board.zones.size(); ++i) {
+                if (m_board.zones[i].layer == layer) kept.front().zones.emplace_back(i, m_board.zones[i]);
+            }
+        }
     }
     void unpour() {
         core::clearZoneFills(m_board);
-        m_poured = false;
     }
-    bool m_poured = false;
-    std::size_t m_pouredKey = 0;
 
     // Joins every pad of the net that is not on its poured copper to the
     // nearest copper of the net: usually a short track and a via into the pour.
@@ -2427,7 +2620,7 @@ private:
             Board board;
             std::optional<Router> router;
         };
-        const double bytes = 32.0 * m_cells * m_layers;   // what the search keeps for each node, about
+        const double bytes = 48.0 * m_cells * m_layers;   // what the search keeps for each node, about
         const int threads = std::clamp(static_cast<int>(std::min<double>(kTogether, 1.5e9 / bytes)), 1, std::max(1, static_cast<int>(std::thread::hardware_concurrency())));
         std::vector<Worker> workers(static_cast<std::size_t>(threads));
         const auto worse = [](const Attempt& a, const Attempt& b) { return a.open > b.open || (a.open == b.open && !a.changed && b.changed); };
@@ -3268,7 +3461,7 @@ private:
     std::vector<std::uint8_t> m_via;    // per cell: may a via centre be here
     std::vector<std::uint8_t> m_viaOn;  // the same per layer and cell, for blind and buried vias (only with m_spans)
     std::vector<std::pair<int, int>> m_spans;   // the blind and buried vias of the rules, first and last layer
-    static constexpr std::int8_t kByVia = -2;   // m_direction of a node reached through a via
+    static constexpr std::int8_t kByVia = -2;   // direction of a state reached through a via
     std::vector<CopperItem> m_copper;   // the copper of the board when the current net started
     std::vector<std::size_t> m_zoneItems;   // the pieces of poured copper among m_copper
     std::optional<std::set<int>> m_heldNets;   // nets whose vias slideVias() leaves: pairs, length groups, pours
@@ -3327,15 +3520,24 @@ private:
     std::vector<float> m_history;    // per node: extra cost of cells nets have fought over
 
     // By state: a node, or a node and the direction it was reached in (search).
-    std::vector<float> m_cost;
-    std::vector<int> m_parent;
-    std::vector<std::int8_t> m_direction;
-    std::vector<float> m_cheapest;    // per node: the cheapest way to it so far, in whatever direction
-    std::vector<std::uint32_t> m_nodeStamp;   // per node: the search that last touched it
-    static constexpr std::size_t kMostTurnNodes = 12'000'000;   // about 1.4 GB with a state for each direction
-    std::vector<float> m_targetCost;  // per node: cost of ending here, -1 = not a target
-    std::vector<std::uint8_t> m_finished;
-    std::vector<std::uint32_t> m_stamp;   // per state: the search that last touched it
+    // What a search keeps of each node and of each direction a node is reached in, together: a search goes through memory
+    // all over, and what it needs of one place it then finds in one place. Made new when the stamp is of another search.
+    struct SearchState {
+        std::uint32_t stamp = 0;
+        float cost = 0;
+        int parent = -1;
+        std::int8_t direction = -1;
+    };
+    struct SearchNode {
+        std::uint32_t stamp = 0;
+        float cheapest = 0;       // the cheapest way to it so far, in whatever direction
+        float targetCost = -1;    // cost of ending here, -1 = not a target
+        float left = -1;          // what is left from here, as far as can be told (search), -1 = not asked yet
+        bool finished = false;
+    };
+    std::vector<SearchState> m_states;
+    std::vector<SearchNode> m_nodes;
+    static constexpr std::size_t kMostTurnNodes = 12'000'000;   // about 1.9 GB with a state for each direction
     std::uint32_t m_generation = 0;
     bool m_everyDirection = false;        // this search keeps a cell once for each direction (Options::directions)
 };
