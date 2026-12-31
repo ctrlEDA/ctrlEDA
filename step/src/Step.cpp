@@ -218,13 +218,16 @@ Damage damageOf(const Handle(StepData_StepModel)& model) {
         const Handle(Interface_Check) check = model->Check(i, true);
         if (!check->HasFailed()) continue;
         const std::string kind = model->Value(i)->DynamicType()->Name();
-        // A relation of two parts without a name ($ for its text), as Autodesk Inventor writes it, says all the same.
-        bool nameless = kind.rfind("StepRepr_", 0) == 0;
-        for (int f = 1; f <= check->NbFails() && nameless; ++f) {
+        // What the shapes do without: the name of a relation of two parts or of a solid ($ or * for its text, as Autodesk
+        // Inventor and others write it), and in what context a product is meant - the only thing a product refers to.
+        const bool named = kind.rfind("StepRepr_", 0) == 0 || kind.rfind("StepShape_", 0) == 0, product = kind == "StepBasic_Product";
+        bool harmless = named || product;
+        for (int f = 1; f <= check->NbFails() && harmless; ++f) {
             const std::string words = check->CFail(f);
-            nameless = words.find("not a quoted String") != std::string::npos && (words.find("name)") != std::string::npos || words.find("description)") != std::string::npos);
+            const auto says = [&](const char* text) { return words.find(text) != std::string::npos; };
+            harmless = (says("not a quoted String") && (says("name)") || says("description)"))) || (product && (says("(product_context)") || says("reference to another entity")));
         }
-        if (nameless) continue;
+        if (harmless) continue;
         if (kind.rfind("StepVisual_", 0) == 0) damage.colours = true;
         else if (kind.rfind("StepBasic_", 0) != 0 || kind.find("Unit") == std::string::npos) damage.shapes = true;
     }
